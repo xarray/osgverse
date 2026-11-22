@@ -215,7 +215,12 @@ namespace game
                        crateColor, texCrate.get());
         }
 
-        // Targets scattered around the arena
+        // Targets: a few right in front of the spawn so enemies are visible
+        // immediately, plus scattered ones around the arena for exploration
+        spawnTarget(ctx, osg::Vec3(0.0f, -1.0f, 0.0f));
+        spawnTarget(ctx, osg::Vec3(-4.0f, 2.0f, 0.0f));
+        spawnTarget(ctx, osg::Vec3(4.0f, 2.0f, 0.0f));
+        spawnTarget(ctx, osg::Vec3(0.0f, 7.0f, 0.0f));
         spawnTarget(ctx, osg::Vec3(-12.0f, 6.0f, 0.0f));
         spawnTarget(ctx, osg::Vec3(0.0f, 14.0f, 0.0f));
         spawnTarget(ctx, osg::Vec3(12.0f, 8.0f, 0.0f));

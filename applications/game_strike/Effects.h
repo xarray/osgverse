@@ -38,7 +38,7 @@ namespace game
 #endif
         }
 
-        void tracer(const osg::Vec3& from, const osg::Vec3& to, float life = 0.06f)
+        void tracer(const osg::Vec3& from, const osg::Vec3& to, float life = 0.18f)
         {
             osg::Vec3 dir = to - from;
             float len = dir.length();
@@ -47,7 +47,7 @@ namespace game
 
             osg::Matrix rotM = osg::Matrix::rotate(osg::Vec3(0.0f, 0.0f, 1.0f), dir);
             osg::ref_ptr<osg::ShapeDrawable> sd = new osg::ShapeDrawable(
-                new osg::Box(osg::Vec3(), 0.02f, 0.02f, 1.0f));
+                new osg::Box(osg::Vec3(), 0.045f, 0.045f, 1.0f));
             sd->setColor(osg::Vec4(1.0f, 0.9f, 0.5f, 1.0f));
             osg::ref_ptr<osg::Geode> geode = new osg::Geode;
             geode->addDrawable(sd.get());

@@ -35,7 +35,7 @@ namespace game
 
             _scoreText = addText(osg::Vec3(0.02f, 0.95f, 0.0f), "Score: 0", 0.035f);
             addText(osg::Vec3(0.02f, 0.06f, 0.0f),
-                    "WASD move / Space jump / Shift sprint / LMB or F shoot / ESC quit", 0.02f);
+                    "WASD move / Mouse look / Space jump / LMB, F or Ctrl shoot / ESC quit", 0.02f);
             _messageText = addText(osg::Vec3(0.5f, 0.72f, 0.0f), "", 0.03f);
             _messageText->setAlignment(osgText::Text::CENTER_BOTTOM);
         }

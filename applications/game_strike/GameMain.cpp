@@ -8,6 +8,8 @@
 #include <pipeline/Utilities.h>
 #include <readerwriter/Utilities.h>
 #include <animation/PhysicsEngine.h>
+#include <windows.h>
+#include <imm.h>
 
 #include "Ecs.h"
 #include "GameContext.h"
@@ -20,6 +22,26 @@ USE_VERSE_PLUGINS()
 #endif
 
 using namespace game;
+
+/** Detach the input-method context from the OSG window: with an IME active
+    (e.g. Chinese Pinyin) letter keys arrive as key=0 and shooting/moving breaks.
+    A game that never needs text input should always do this. */
+static BOOL CALLBACK detachImeCallback(HWND hwnd, LPARAM)
+{
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != GetCurrentProcessId()) return TRUE;
+    char cls[128] = {};
+    GetClassNameA(hwnd, cls, 128);
+    if (strncmp(cls, "OSG Graphics Window", 19) != 0) return TRUE;
+    ImmAssociateContext(hwnd, NULL);
+    return FALSE;  // found it
+}
+
+static void detachImeFromGameWindow()
+{
+    EnumWindows(detachImeCallback, 0);
+}
 
 int main(int argc, char** argv)
 {
@@ -72,6 +94,7 @@ int main(int argc, char** argv)
 
     viewer.setUpViewOnSingleScreen(0);
     viewer.realize();
+    detachImeFromGameWindow();
     osgVerse::configureViewerForAgent(arguments, &viewer);
 
     // Camera projection for a first-person view

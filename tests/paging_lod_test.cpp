@@ -18,12 +18,16 @@
 #include <mutex>
 #include <condition_variable>
 #include <queue>
+#include <set>
+#include <map>
+#include <cstring>
 #include <ghc/filesystem.hpp>
 #include <nanoid/nanoid.h>
 
 #include <VerseCommon.h>
 #include <readerwriter/DatabasePager.h>
 #include <readerwriter/OsgbTileOptimizer.h>
+#include <readerwriter/OsgbTileCreator.h>
 #include <readerwriter/DracoProcessor.h>
 
 #include <wrappers/Export.h>
@@ -167,6 +171,174 @@ public:
     bool beBetter;
 };
 
+/* Verification helpers: confirm osgb tiles can be paged and that shared border
+   vertices (exact cut-plane coordinates) survive every LOD level. */
+struct VertexKey
+{
+    unsigned int bits[3];
+    bool operator<(const VertexKey& rhs) const
+    {
+        for (int i = 0; i < 3; ++i) { if (bits[i] != rhs.bits[i]) return bits[i] < rhs.bits[i]; }
+        return false;
+    }
+};
+
+static VertexKey makeVertexKey(const osg::Vec3& v)
+{
+    VertexKey k;
+    for (int i = 0; i < 3; ++i)
+    {
+        float f = v[i]; unsigned int u = 0;
+        if (f != 0.f) memcpy(&u, &f, 4);
+        k.bits[i] = u;
+    }
+    return k;
+}
+
+class VertexKeyCollector : public osg::NodeVisitor
+{
+public:
+    VertexKeyCollector(std::set<VertexKey>& keys) : _keys(keys)
+    { setTraversalMode(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN); }
+
+    void apply(osg::Geometry& geom)
+    {
+        osg::Vec3Array* va = dynamic_cast<osg::Vec3Array*>(geom.getVertexArray());
+        if (va) { for (size_t i = 0; i < va->size(); ++i) _keys.insert(makeVertexKey((*va)[i])); }
+    }
+protected:
+    std::set<VertexKey>& _keys;
+};
+
+class PlodRefCollector : public osg::NodeVisitor
+{
+public:
+    PlodRefCollector(std::vector<std::string>& refs) : _refs(refs)
+    { setTraversalMode(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN); }
+
+    void apply(osg::PagedLOD& plod)
+    {
+        for (unsigned int i = 0; i < plod.getNumFileNames(); ++i)
+        { std::string f = plod.getFileName(i); if (!f.empty()) _refs.push_back(f); }
+        traverse(plod);
+    }
+protected:
+    std::vector<std::string>& _refs;
+};
+
+static int verifyTiles(const std::string& dir)
+{
+    std::vector<std::string> queue;
+    std::set<std::string> visited;
+    std::map<std::string, std::set<VertexKey>> vertices;
+    queue.push_back("Tile_+000_+000.osgb");
+    int numRefs = 0, numMissing = 0;
+    while (!queue.empty())
+    {
+        std::string name = queue.back(); queue.pop_back();
+        if (!visited.insert(name).second) continue;
+        osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(osgDB::concatPaths(dir, name));
+        if (!node.valid())
+        { std::cout << "[Verify] Cannot load " << name << "\n"; numMissing++; continue; }
+
+        std::set<VertexKey> keys;
+        VertexKeyCollector vkc(keys); node->accept(vkc);
+        vertices[name] = keys;
+        std::vector<std::string> refs;
+        PlodRefCollector prc(refs); node->accept(prc);
+        numRefs += (int)refs.size();
+        queue.insert(queue.end(), refs.begin(), refs.end());
+    }
+
+    // Group files of one tile (base + its _LOD0.._LODk chain)
+    std::map<std::string, std::vector<std::string>> groups;
+    for (std::map<std::string, std::set<VertexKey>>::const_iterator itr = vertices.begin();
+        itr != vertices.end(); ++itr)
+    {
+        std::string base = itr->first.substr(0, itr->first.size() - 5);  // strip .osgb
+        std::string::size_type pos = base.rfind("_LOD");
+        if (pos != std::string::npos)
+        {
+            bool digits = true;
+            for (size_t i = pos + 4; i < base.size(); ++i)
+                if (!isdigit((unsigned char)base[i])) { digits = false; break; }
+            if (digits && pos + 4 < base.size()) base = base.substr(0, pos);
+        }
+        groups[base].push_back(itr->first);
+    }
+
+    // Finest level of each leaf tile group (>=2 files = a real LOD chain)
+    std::vector<std::string> leafBases;
+    std::map<std::string, std::string> finestFile;
+    for (std::map<std::string, std::vector<std::string>>::const_iterator
+        itr = groups.begin(); itr != groups.end(); ++itr)
+    {
+        if (itr->second.size() < 2) continue;
+        std::string finest = itr->first + ".osgb";
+        for (size_t i = 0; i < itr->second.size(); ++i)
+            if (itr->second[i] == itr->first + "_LOD0.osgb") finest = itr->second[i];
+        finestFile[itr->first] = finest;
+        leafBases.push_back(itr->first);
+    }
+
+    // Vertices shared by >=2 leaf tiles are (by construction) cut-plane vertices
+    std::map<VertexKey, std::set<std::string>> shared;
+    for (size_t i = 0; i < leafBases.size(); ++i)
+    {
+        const std::set<VertexKey>& vs = vertices[finestFile[leafBases[i]]];
+        for (std::set<VertexKey>::const_iterator itr = vs.begin(); itr != vs.end(); ++itr)
+            shared[*itr].insert(leafBases[i]);
+    }
+    size_t numShared = 0;
+    for (std::map<VertexKey, std::set<std::string>>::iterator itr = shared.begin();
+        itr != shared.end();)
+    {
+        if (itr->second.size() < 2) { shared.erase(itr++); }
+        else { numShared++; ++itr; }
+    }
+
+    // Every LOD file of a tile must keep all of its shared border vertices
+    size_t checked = 0, missingBorder = 0;
+    int printed = 0;
+    for (std::map<VertexKey, std::set<std::string>>::const_iterator itr = shared.begin();
+        itr != shared.end(); ++itr)
+    {
+        for (std::set<std::string>::const_iterator b = itr->second.begin();
+            b != itr->second.end(); ++b)
+        {
+            const std::vector<std::string>& files = groups[*b];
+            for (size_t f = 0; f < files.size(); ++f)
+            {
+                checked++;
+                if (vertices[files[f]].find(itr->first) == vertices[files[f]].end())
+                {
+                    missingBorder++;
+                    if (printed++ < 8)
+                    {
+                        float v[3];
+                        for (int i = 0; i < 3; ++i) memcpy(&v[i], &itr->first.bits[i], 4);
+                        std::cout << "  [lost] " << files[f] << " : "
+                                  << v[0] << " " << v[1] << " " << v[2] << "\n";
+                    }
+                }
+            }
+        }
+    }
+
+    std::cout << "[Verify] files=" << vertices.size()
+              << ", plod refs=" << numRefs << ", unreadable=" << numMissing
+              << ", leaf tiles=" << leafBases.size()
+              << ", shared border vertices=" << numShared
+              << ", LOD border checks=" << checked
+              << ", lost=" << missingBorder << "\n";
+    bool noSplit = (leafBases.size() <= 1);  // no spatial split: no borders to check
+    if (noSplit) std::cout << "[Verify] No spatial split, checking file references only\n";
+    bool ok = (numMissing == 0 && numRefs > 0 && missingBorder == 0 &&
+               (noSplit || numShared > 0));
+    std::cout << "[Verify] " << (ok ? "PASSED" : "FAILED") << "\n";
+    return ok ? 0 : 1;
+}
+
 struct DataMergeCallback : public osgVerse::DatabasePager::DataMergeCallback
 {
     virtual FilterResult filter(osg::PagedLOD* parent, const std::string& name, osg::Node*)
@@ -262,7 +434,11 @@ int main(int argc, char** argv)
     }
 
     osgVerse::fixOsgBinaryWrappers();
-    if (argc > 3 && std::string(argv[1]) == "adj")
+    if (argc > 2 && std::string(argv[1]) == "verify")
+    {
+        return verifyTiles(argv[2]);
+    }
+    else if (argc > 3 && std::string(argv[1]) == "adj")
     {
         std::string srcDir = std::string(argv[2]), dstDir = std::string(argv[3]);
         osg::ref_ptr<osgVerse::TileOptimizer> opt = new osgVerse::TileOptimizer(dstDir);
@@ -284,7 +460,46 @@ int main(int argc, char** argv)
     // Before: Data size: 419MB, CPU memory 185.7MB, GPU memory: 0.6GB
     // After : Data size: 154MB, CPU memory 150.1MB, GPU memory: 0.4GB
     osgViewer::Viewer viewer;
-    if (argc > 4 && std::string(argv[1]) == "opt")
+    if (argc > 3 && std::string(argv[1]) == "create")
+    {
+        // Create a tiled, LOD-ed osgb pyramid from an arbitrary model, then view it
+        std::string input = argv[2], outDir = argv[3];
+        osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(input);
+        if (!node.valid()) { std::cout << "[Error] Cannot read " << input << "\n"; return 1; }
+
+        osgVerse::OsgbTileCreator::Parameters params;
+        int tmp = 0; float tmpf = 0.f;
+        if (arguments.read("--tri-per-tile", tmp)) params.maxTrianglesPerTile = tmp;
+        if (arguments.read("--min-tris", tmp)) params.minTrianglesToSplit = tmp;
+        if (arguments.read("--max-level", tmp)) params.maxSplitLevels = tmp;
+        if (arguments.read("--lod-levels", tmp)) params.maxLodLevels = tmp;
+        if (arguments.read("--pixel", tmpf)) params.pixelSizeThreshold = tmpf;
+        if (arguments.read("--no-weld")) params.weldVertices = false;
+        if (arguments.read("--draco")) params.withDraco = true;
+        if (arguments.read("--octree")) params.useOctree = true;
+
+        osg::ref_ptr<osgVerse::OsgbTileCreator> creator = new osgVerse::OsgbTileCreator;
+        creator->setParameters(params);
+        std::cout << "Creating tiles of " << input << " => " << outDir << "...\n";
+        if (!creator->run(node.get(), outDir))
+        {
+            std::cout << "[Error] Tile creation failed\n"; return 1;
+        }
+        std::cout << creator->getNumTiles() << " tile files created ("
+                  << creator->getNumTriangles() << " source triangles)\n";
+
+        osg::ref_ptr<osg::Node> tileRoot = osgDB::readNodeFile(creator->getRootTileFileName());
+        if (tileRoot.valid())
+        {
+            root->addChild(tileRoot.get());
+            viewer.getDatabasePager()->setDrawablePolicy(osgDB::DatabasePager::USE_VERTEX_BUFFER_OBJECTS);
+            viewer.getDatabasePager()->setUnrefImageDataAfterApplyPolicy(true, true);
+            viewer.getDatabasePager()->setTargetMaximumNumberOfPageLOD(1000);
+        }
+        else
+            std::cout << "[Error] Cannot reload root tile: " << creator->getRootTileFileName() << "\n";
+    }
+    else if (argc > 4 && std::string(argv[1]) == "opt")
     {
         std::string prefix = std::string(argv[2]), dbBase = std::string(argv[3]);
         std::string outputFile = std::string(argv[4]);
@@ -369,7 +584,9 @@ int main(int argc, char** argv)
     }
     else
     {
-        std::cout << "Usage: " << argv[0] << " 'adj/top/opt' <input_osgb_path> <output_path> <total_file>\n";
+        std::cout << "Usage: " << argv[0] << " create <input_model> <output_dir> [--tri-per-tile N] [--octree] ...\n";
+        std::cout << "       " << argv[0] << " verify <output_dir>   (check PagedLOD refs & LOD border vertices)\n";
+        std::cout << "       " << argv[0] << " 'adj/top/opt' <input_osgb_path> <output_path> <total_file>\n";
         std::cout << "      To save to database, set <output_path> to 'leveldb://factory.db/'";
         return 1;
     }

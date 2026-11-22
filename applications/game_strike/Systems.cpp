@@ -34,13 +34,13 @@ namespace game
     void updateCombat(GameContext& ctx)
     {
         if (!ctx.input->consumeFire()) return;
-        ctx.time = ctx.time;  // fire rate limiting may be added here later
 
         osg::Vec3 eye, center, up;
         ctx.camera->getViewMatrixAsLookAt(eye, center, up);
         osg::Vec3 dir = ctx.input->viewDirection();
         osg::Vec3 muzzle = eye + dir * 0.7f;
         osg::Vec3 end = eye + dir * 100.0f;
+        ctx.hud->showMessage("FIRE", 0.3f);
         ctx.effects->flash(muzzle);
 
         osgVerse::PhysicsEngine::QueryFilter filter;
@@ -71,6 +71,7 @@ namespace game
         if (hp != NULL && hp->hp > 0.0f)
         {
             hp->hp -= 1.0f;
+            ctx.hud->showMessage("HIT!", 0.6f);
             if (hp->hp <= 0.0f)
             {
                 TargetTag* t = ctx.registry->find<TargetTag>(hitEntity);
