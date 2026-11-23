@@ -4,6 +4,9 @@ uniform sampler2D DiffuseMap, NormalMap, SpecularMap, ShininessMap;
 uniform sampler2D AmbientMap, EmissiveMap, ReflectionMap;
 VERSE_FS_IN vec4 texCoord0, texCoord1, color;
 VERSE_FS_IN vec3 eyeNormal, eyeTangent, eyeBinormal;
+#ifndef VERSE_VRMODE
+VERSE_FS_IN vec4 clipPosNow, clipPosPrev;
+#endif
 VERSE_SRCIPT_DEF
 
 #if defined(VERSE_GLES3) || defined(VERSE_FS_MRT)
@@ -11,6 +14,11 @@ layout(location = 0) VERSE_FS_OUT vec4 fragData0;
 layout(location = 1) VERSE_FS_OUT vec4 fragData1;
 layout(location = 2) VERSE_FS_OUT vec4 fragData2;
 layout(location = 3) VERSE_FS_OUT vec4 fragData3;
+// VelocityBuffer exists only when the pipeline declares it (desktop builds, see
+// PipelineStandard.cpp); on GLES3 the MRT is already full, so the output is not declared there
+#if defined(VERSE_FS_MRT) && !defined(VERSE_GLES3)
+layout(location = 4) VERSE_FS_OUT vec4 fragData4;
+#endif
 #endif
 
 void main()
@@ -45,6 +53,16 @@ void main()
     fragData1/*DiffuseMetallicBuffer*/ = vec4(diffuse.rgb, metalRough.b);
     fragData2/*SpecularRoughnessBuffer*/ = vec4(specular, metalRough.g);
     fragData3/*EmissionBuffer*/ = vec4(emission);
+#if defined(VERSE_FS_MRT) && !defined(VERSE_GLES3) && !defined(VERSE_VRMODE)
+    // VelocityBuffer: the per-pixel UV displacement (current - previous) which the temporal
+    // anti-aliasing resolve (std_taa.frag.glsl) uses to reproject its history. Both clip
+    // positions come from varyings of the same world point, so a background pixel or a first
+    // frame (identity matrix) simply reports a large motion and gets treated as invalid
+    // history by the TAA resolve
+    vec2 uvNow = (clipPosNow.xy / clipPosNow.w) * 0.5 + 0.5;
+    vec2 uvPrev = (clipPosPrev.xy / clipPosPrev.w) * 0.5 + 0.5;
+    fragData4 = vec4(uvNow - uvPrev, 0.0, 1.0);
+#endif
 #else
     gl_FragData[0]/*NormalBuffer*/ = vec4(octNormal, 0.0, metalRough.r);
     gl_FragData[1]/*DiffuseMetallicBuffer*/ = vec4(diffuse.rgb, metalRough.b);

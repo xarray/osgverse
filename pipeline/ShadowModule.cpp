@@ -137,6 +137,7 @@ namespace osgVerse
         _planeBiasParams = new osg::Uniform("ShadowPlaneBiasParams",
             osg::Vec4(_planeFixedBias, _planeBiasClamp, 0.0f, 0.0f));
         _mainLightDir = new osg::Uniform("MainLightDirection", osg::Vec3(0.0f, 0.0f, 1.0f));
+        _poissonRadius = new osg::Uniform("ShadowPoissonRadius", 0.0f);
         _contactShadow = new osg::Uniform("ContactShadowParams", osg::Vec4());
         // Defaults reproduce the original hardcoded constants 0.0008 / 0.33 / 15.0 / 0.33 / 15.0
         _esmExponents = new osg::Uniform("ShadowESMExponents",
@@ -205,8 +206,11 @@ namespace osgVerse
         // and every frame updateInDraw() converts this to a per-cascade texel radius via the
         // cascade's texel size (texelRadius = worldRadius / cascadeTexelSize), so a single
         // value stays meaningful across shadow resolutions. 0 (or negative) means no blur.
-        // Must be called before createStages() so the chain exists in the first place
+        // Must be called before createStages() so the chain exists in the first place.
+        // For the Poisson-PCF technique this same world radius sizes the receiver-side
+        // sampling disk (see ShadowPoissonRadius in shadowing.module.glsl)
         _shadowFilterSize = (worldRadius > 0.0f) ? worldRadius : 0.0f;
+        if (_poissonRadius.valid()) _poissonRadius->set(_shadowFilterSize);
     }
 
     void ShadowModule::setShadowESMExponents(float vsmEpsilon, float esmOverDarkening,
@@ -581,6 +585,7 @@ namespace osgVerse
         stage->applyUniform(_texelSizes.get());
         stage->applyUniform(_planeBiasParams.get());
         stage->applyUniform(_mainLightDir.get());
+        stage->applyUniform(_poissonRadius.get());
         stage->applyUniform(_contactShadow.get());
         stage->applyUniform(_esmExponents.get());
         stage->applyUniform(_evsmExponents.get());
@@ -806,13 +811,39 @@ namespace osgVerse
 
     void ShadowModule::operator()(osg::Node* node, osg::NodeVisitor* nv)
     {
+        // Collect the reference points which the cascades are fitted to. Prefer the scene-data
+        // root (see setSceneDataNode): the scene is not a child of the camera this callback is
+        // attached to, so falling back to the camera's children would collapse the reference
+        // points onto a small helper node and fit the cascades to a tiny world-space slab
+        bool hasPoints = false;
+        if (_sceneDataNode.valid())
+        {
+            const osg::BoundingSphere& bs = _sceneDataNode->getBound();
+            if (bs.valid())
+            {
+                // Center + one extreme point per axis: enough to bound the scene in any
+                // light/view space, and computed from the cached bound so it is free
+                std::vector<osg::Vec3d> pts;
+                pts.push_back(bs.center());
+                double r = bs.radius();
+                pts.push_back(bs.center() + osg::Vec3d(r, 0.0, 0.0));
+                pts.push_back(bs.center() - osg::Vec3d(r, 0.0, 0.0));
+                pts.push_back(bs.center() + osg::Vec3d(0.0, r, 0.0));
+                pts.push_back(bs.center() - osg::Vec3d(0.0, r, 0.0));
+                pts.push_back(bs.center() + osg::Vec3d(0.0, 0.0, r));
+                pts.push_back(bs.center() - osg::Vec3d(0.0, 0.0, r));
+                addReferencePoints(pts, true);
+                hasPoints = true;
+            }
+        }
+
         if (node->asGroup())
         {
             osg::Group* group = node->asGroup();
             for (size_t i = 0; i < group->getNumChildren(); ++i)
             {
                 osg::ComputeBoundsVisitor cbv; group->getChild(i)->accept(cbv);
-                addReferenceBound(cbv.getBoundingBox(), i == 0);
+                addReferenceBound(cbv.getBoundingBox(), i == 0 && !hasPoints);
             }
         }
 

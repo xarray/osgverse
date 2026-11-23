@@ -50,6 +50,12 @@ namespace osgVerse
         return (itr != _previousViewProj.end()) ? itr->second : osg::Matrixf();
     }
 
+    osg::Matrixf DeferredRenderCallback::getPreviousWorldToClip(osg::Camera* cam) const
+    {
+        std::map<osg::Camera*, osg::Matrixf>::const_iterator itr = _previousWorldToClip.find(cam);
+        return (itr != _previousWorldToClip.end()) ? itr->second : osg::Matrixf();
+    }
+
     osg::FrameBufferObject* DeferredRenderCallback::getFboOfCamera(osg::Camera* cam) const
     {
         for (FboQueryMap::const_iterator itr = _fboQueryMap.begin(); itr != _fboQueryMap.end(); ++itr)
@@ -88,8 +94,29 @@ namespace osgVerse
                 matrices.push_back(sv->getViewMatrix());
                 matrices.push_back(osg::Matrix::inverse(matrices.back()));
                 matrices.push_back(sv->getProjectionMatrix());
+                // The projection clamp callback applies the temporal-anti-aliasing jitter to the
+                // CullVisitor's projection STACK copy only, so the recorded projection has to
+                // get it back explicitly (the same 2x UV-to-NDC scaling as the clamp callback)
+                if (_jitterEnabled && _jitteredCamera.valid() && cam == _jitteredCamera.get())
+                    matrices.back().postMult(osg::Matrix::translate(
+                        2.0f * _jitterOffset.x(), 2.0f * _jitterOffset.y(), 0.0f));
                 matrices.push_back(osg::Matrix::inverse(matrices.back()));
                 std::get<1>(itr->second) = matrices;
+
+                // Also compose the previous view-projection with the CURRENT inverse view, so
+                // the g-buffer vertex shader can rebuild the previous clip position from the
+                // eye-space vertex with a single multiplication. It MUST be delivered through
+                // the SceneView's local state set (like the "Matrices" uniforms below):
+                // uniforms set on the stage camera's own StateSet do not reach the program of
+                // an input stage's draw, so "PreviousViewProj" (delivered that way) was read
+                // as all zeros by the g-buffer vertex shader, silently breaking reprojection
+                if (oldMatrices.size() > 2)
+                {
+                    _previousWorldToClip[cam] = matrices[1] * _previousViewProj[cam];
+                    if (sv->getLocalStateSet() != NULL)
+                        sv->getLocalStateSet()->getOrCreateUniform(
+                            "PrevWorldToClip", osg::Uniform::FLOAT_MAT4)->set(_previousWorldToClip[cam]);
+                }
             }
 
             if (sv->getLocalStateSet() == NULL) continue;

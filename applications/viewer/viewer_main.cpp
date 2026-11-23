@@ -328,6 +328,11 @@ int main(int argc, char** argv)
     if (arguments.read("--no-posteffects")) params.enablePostEffects = false;
     if (arguments.read("--no-bloom")) params.enableBloom = false;
     if (arguments.read("--no-shadows")) params.shadowNumber = 0;
+    // Penumbra radius of the shadow in world units: wider is softer and much less prone to
+    // edge crawling while the camera moves (0 = the hard-edged legacy kernel)
+    float shadowBlur = 0.0f;
+    arguments.read("--shadow-blur", shadowBlur);
+    if (shadowBlur > 0.0f) params.shadowFilterSize = shadowBlur;
 
     // Temporal anti-aliasing is opt-in: it is disabled by default and also skipped
     // automatically on low-performance devices (see setupStandardPipeline). Without it the

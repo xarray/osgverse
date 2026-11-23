@@ -67,6 +67,11 @@ float getCascadeShadowValue(in sampler2D shadowMap, in mat4 shadowMatrix, in vec
 
     float texelDepthDelta = getShadowBiasScale(cascade);
     float depth = lightProjVec.z / lightProjVec.w;  // real depth in light space
+    // Per-cascade Poisson disk radius: the world-unit radius (ShadowPoissonRadius) becomes
+    // more texels on the coarse distant cascades, keeping the penumbra width stable in the
+    // world space. It is clamped to bound the sparseness of the fixed 16-tap estimate
+    g_poissonRadiusUV = (ShadowPoissonRadius > 0.0) ?
+        min(ShadowPoissonRadius / max(getShadowTexelSize(cascade), 1e-6), 12.0) * InvShadowMapSize.x : 0.0;
     // Receiver-plane depth bias: the surface rarely faces the shadow map squarely, so its
     // light-space depth changes across the filter kernel. Projecting the receiver depth onto
     // the surface plane at every tap removes the acne of grazing surfaces without the

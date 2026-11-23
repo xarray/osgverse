@@ -149,14 +149,35 @@ namespace
     {
     public:
         AgentFrameHandler(osgViewer::View* viewer, ScreenSnapshotCallback* cb,
-                          int captureFrame, const std::vector<int>& keys, bool toQuit)
+                          int captureFrame, const std::vector<int>& keys, bool toQuit,
+                          bool captureAll = false)
         :   _viewer(viewer), _callback(cb), _captureFrame(captureFrame), _keys(keys),
-            _toQuit(toQuit), _frame(0), _keysSent(false), _capturing(false), _finished(false) {}
+            _toQuit(toQuit), _frame(0), _keysSent(false), _capturing(false), _finished(false),
+            _captureAll(captureAll) {}
 
         virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter& aa)
         {
             if (ea.getEventType() != osgGA::GUIEventAdapter::FRAME || _finished) return false;
             if (!_callback.valid()) return false; else _frame++;
+
+            // Record every frame from frame 10 on (--agent-record), so inter-frame
+            // differences can be measured during camera motion, not only at the final pose
+            if (_captureAll)
+            {
+                if (_frame == 10 && !_capturing) { _callback->setCapturing(true); _capturing = true; }
+                if (_frame >= _captureFrame + 4 && _capturing)
+                {
+                    _callback->setCapturing(false); _callback->flush(""); _finished = true;
+                    OSG_NOTICE << "[Agent] Recorded frames saved as '" << _callback->getFilePrefix()
+                               << "_<index>.png'" << std::endl;
+                    if (_toQuit)
+                    {
+                        osgViewer::ViewerBase* vb = dynamic_cast<osgViewer::ViewerBase*>(&aa);
+                        if (vb) vb->setDone(true);
+                    }
+                }
+                return false;
+            }
 
             // Keys are sent a couple of frames before the capture, so their effects (which may
             // need a frame each: state switching, buffer resizing, TAA history dropping...) are
@@ -196,6 +217,45 @@ namespace
         std::vector<int> _keys;
         int _captureFrame, _frame;
         bool _toQuit, _keysSent, _capturing, _finished;
+        bool _captureAll;
+    };
+
+    // Per-frame camera orbit for dynamic testing (--agent-orbit DEG):
+    // the eye rotates around the center about the world Z axis, DEG degrees per frame, between
+    // frames 30 and 130, and stays still afterwards (a "settle" window follows the motion)
+    class AgentOrbitHandler : public osgGA::GUIEventHandler
+    {
+    public:
+        AgentOrbitHandler(osgViewer::View* viewer, const osg::Vec3d& eye, const osg::Vec3d& center,
+                          const osg::Vec3d& up, double degPerFrame)
+        :   _viewer(viewer), _center(center), _up(up), _deg(degPerFrame), _angle(0.0)
+        {
+            osg::Vec3d r = eye - center;
+            _radius = r.length();
+            _startAzimuth = osg::PI_2;
+            if (r.x() != 0.0 || r.y() != 0.0) _startAzimuth = atan2(r.y(), r.x());
+            _startZ = r.z();
+        }
+
+        virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
+        {
+            if (ea.getEventType() != osgGA::GUIEventAdapter::FRAME) return false;
+            _frame++;
+            if (_frame < 30 || _frame >= 130 || !_viewer.valid()) return false;
+            _angle += _deg;
+            double a = (_startAzimuth + _angle * osg::PI / 180.0);
+            osg::Vec3d eye(_center.x() + _radius * cos(a), _center.y() + _radius * sin(a),
+                           _center.z() + _startZ);
+            if (_viewer->getCamera())
+                _viewer->getCamera()->setViewMatrix(osg::Matrixd::lookAt(eye, _center, _up));
+            return false;
+        }
+
+    protected:
+        osg::observer_ptr<osgViewer::View> _viewer;
+        osg::Vec3d _center, _up;
+        double _deg, _angle, _radius, _startAzimuth, _startZ;
+        int _frame = 0;
     };
 }
 
@@ -215,6 +275,8 @@ bool osgVerse::configureViewerForAgent(osg::ArgumentParser& arguments, osgViewer
     arguments.read("--agent-fps", fps);
     arguments.read("--agent-size", winW, winH);
     arguments.read("--agent-keys", keyString);
+    double orbitDeg = 0.0;
+    arguments.read("--agent-orbit", orbitDeg);  // dynamic camera motion for testing
     bool keep = arguments.read("--agent-keep");
     if (!enabled || viewer == NULL) return false;
     if (frames < 1) frames = 1;
@@ -295,7 +357,10 @@ bool osgVerse::configureViewerForAgent(osg::ArgumentParser& arguments, osgViewer
     }
 
     // 5) Automation driver
-    viewer->addEventHandler(new AgentFrameHandler(viewer, callback.get(), frames, keys, !keep));
+    bool record = arguments.read("--agent-record");  // per-frame recording for delta analysis
+    viewer->addEventHandler(new AgentFrameHandler(viewer, callback.get(), frames, keys, !keep, record));
+    if (orbitDeg != 0.0 && hasEye)
+        viewer->addEventHandler(new AgentOrbitHandler(viewer, eye, center, up, orbitDeg));
     OSG_NOTICE << "[Agent] Automation enabled: capture after " << frames << " frame(s) as '"
                << output << "_<index>.png'" << (keep ? " (window kept open)" : ", then quit")
                << std::endl;

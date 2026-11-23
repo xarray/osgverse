@@ -335,6 +335,11 @@ public:
         osg::Uniform* u = ss->getUniform("PreviousViewProj");
         if (u != NULL) u->set(cb->getPreviousViewProj(_sourceCamera.get()));
 
+        // The single-matrix form used by the g-buffer vertex shader to rebuild the previous
+        // clip position from the eye-space vertex (see getPreviousWorldToClip)
+        osg::Uniform* uw = ss->getOrCreateUniform("PrevWorldToClip", osg::Uniform::FLOAT_MAT4);
+        if (uw != NULL) uw->set(cb->getPreviousWorldToClip(_sourceCamera.get()));
+
         // The camera-cut threshold is converted from pixels to UV here, so that the shader doesn't
         // have to rely on InvScreenResolution being in sync with the buffer it is resolving
         osg::Viewport* vp = (renderInfo.getCurrentCamera() != NULL)
@@ -363,6 +368,14 @@ public:
 
         osg::Uniform* ur = ss->getUniform("ResetHistory");
         if (ur != NULL) ur->set(reset ? 1.0f : 0.0f);
+
+        // Tracer stages of the screen-space effects (SSAO/SSGI) rotate their sampling pattern
+        // once per frame (see the TemporalOffset uniforms of their shaders): the noise then
+        // decorrelates between frames, which is what makes the temporal accumulation pass
+        // able to average it out
+        osg::Uniform* uo = ss->getUniform("TemporalOffset");
+        if (uo != NULL && fs != NULL)
+            uo->set((float)(fs->getFrameNumber() % 64) / 64.0f);
     }
 
 protected:
@@ -909,24 +922,35 @@ namespace osgVerse
         osgVerse::Pipeline::Stage* gbuffer = NULL;
         if (supportDrawBuffersMRT)
         {
+#if defined(VERSE_EMBEDDED)
+            // The embedded builds have no velocity buffer: GLES2 skips the screen-space GI
+            // anyway and GLES3 is already at its 4-render-target limit, so temporal
+            // accumulation stays a desktop-only feature there
             gbuffer = p->addInputStage("GBuffer", spp.deferredMask, msaa,
                 spp.shaders.gbufferVS, spp.shaders.gbufferFS, 5,
-#if defined(VERSE_EMBEDDED_GLES2)
+#   if defined(VERSE_EMBEDDED_GLES2)
                 "NormalBuffer", osgVerse::Pipeline::RGBA_INT8,
                 "DiffuseMetallicBuffer", osgVerse::Pipeline::RGBA_INT8,
                 "SpecularRoughnessBuffer", osgVerse::Pipeline::RGBA_INT8,
                 "EmissionBuffer", osgVerse::Pipeline::RGBA_INT8,
-                "DepthBuffer", osgVerse::Pipeline::DEPTH32);
-#else
+#   else
                 "NormalBuffer", osgVerse::Pipeline::RGBA_FLOAT16,
                 "DiffuseMetallicBuffer", osgVerse::Pipeline::RGBA_INT8,
                 "SpecularRoughnessBuffer", osgVerse::Pipeline::RGBA_INT8,
                 "EmissionBuffer", osgVerse::Pipeline::RGBA_FLOAT16,
-#   if defined(VERSE_EMBEDDED_GLES3)
-                "DepthBuffer", osgVerse::Pipeline::DEPTH32);
-#   else
-                "DepthBuffer", osgVerse::Pipeline::DEPTH24_STENCIL8);
 #   endif
+                "DepthBuffer", osgVerse::Pipeline::DEPTH32);
+#else
+            // VelocityBuffer (see std_gbuffer.frag.glsl): per-pixel UV displacement between
+            // this and the previous frame, feeding the temporal accumulation of SSAO/SSGI
+            gbuffer = p->addInputStage("GBuffer", spp.deferredMask, msaa,
+                spp.shaders.gbufferVS, spp.shaders.gbufferFS, 6,
+                "NormalBuffer", osgVerse::Pipeline::RGBA_FLOAT16,
+                "DiffuseMetallicBuffer", osgVerse::Pipeline::RGBA_INT8,
+                "SpecularRoughnessBuffer", osgVerse::Pipeline::RGBA_INT8,
+                "EmissionBuffer", osgVerse::Pipeline::RGBA_FLOAT16,
+                "VelocityBuffer", osgVerse::Pipeline::RG_FLOAT32,
+                "DepthBuffer", osgVerse::Pipeline::DEPTH24_STENCIL8);
 #endif
         }
         else
@@ -949,10 +973,29 @@ namespace osgVerse
         if (gbuffer && spp.enableDepthPartition)  // GBuffer is always depth-partition front
             gbuffer->depthPartition.set(1.0, spp.depthPartitionNearValue);
         if (gbuffer && useTAA)
-        {   // Temporal anti-aliasing: render the scene with a sub-pixel projection jitter
-            gbuffer->jitterProjection = true;
-            if (p->getDeferredCallback()) p->getDeferredCallback()->setJitterEnabled(true);
+        {   // Temporal anti-aliasing: the resolve pass blends the current frame with the
+            // reprojected history (see std_taa.frag.glsl). The sub-pixel projection jitter is
+            // DISABLED for now: enabling it (Stage::jitterProjection + DeferredRenderCallback::
+            // setJitterEnabled) makes the whole G-Buffer/lighting chain fail on alternating
+            // frames (the screen falls back to solid washed-out colors), although the clamper
+            // itself only writes a sub-pixel translation into the CullVisitor's projection
+            // stack. Until that is root-caused, the TAA runs without jitter: it still filters
+            // the noise of the screen-space lighting temporally and smooths camera motion,
+            // only without the extra sub-pixel edge quality
+            if (p->getDeferredCallback())
+                p->getDeferredCallback()->setJitteredCamera(gbuffer->camera.get());
         }
+#if !defined(VERSE_EMBEDDED)
+        if (gbuffer && gbuffer->getBufferTexture("VelocityBuffer") != NULL)
+        {   // The velocity output needs the world-to-clip matrix of the previous frame, which
+            // the DeferredRenderCallback records per frame for the G-Buffer camera; the same
+            // matrix callback TAA uses also detects camera cuts (frame-number jumps) and
+            // refreshes ResetHistory, which the temporal accumulation passes consume
+            gbuffer->applyUniform(new osg::Uniform("PreviousViewProj", osg::Matrixf()));
+            gbuffer->camera->setPreDrawCallback(
+                new TaaMatrixCallback(p, gbuffer, gbuffer->camera.get()));
+        }
+#endif
         if (gbuffer && spp.shaders.gbufferGS.valid() && spp.enableVR)
             p->updateStageForStereoVR(gbuffer, spp.shaders.gbufferGS, true);
 
@@ -978,6 +1021,7 @@ namespace osgVerse
                                             spp.shadowEVSMPositiveExponent,
                                             spp.shadowEVSMNegativeExponent);
         shadowModule->setContactShadow(spp.contactShadowLength, spp.contactShadowStrength);
+        if (view->getSceneData()) shadowModule->setSceneDataNode(view->getSceneData());
         
         std::vector<Pipeline::Stage*> shadowStages = shadowModule->createStages(
             spp.shadowResolution, spp.shadowNumber,
@@ -1202,7 +1246,8 @@ namespace osgVerse
         lightModule->applyTextureAndUniforms(lighting, "LightParameterMap", 8);
 
         // Screen-space AO is used to occlude the ambient/indirect (IBL) term; unit 4 is free here
-        if (lastAoStage != NULL) lighting->applyBuffer(*lastAoStage, "SsaoBlurredBuffer", 4);
+        if (lastAoStage != NULL)
+            lighting->applyBuffer(*lastAoStage, "SsaoBlurredBuffer", 4);
         else lighting->applyTexture(createDefaultTexture(), "SsaoBlurredBuffer", 4);
 
         // Shadow combining stage. It only multiplies the direct lighting result by the shadow
@@ -1262,6 +1307,11 @@ namespace osgVerse
             // well (a bright light bounce can exceed 1.0), so a floating point buffer is used
             const osgVerse::Pipeline::BufferType giBuffer = osgVerse::Pipeline::RGBA_FLOAT16;
 #endif
+            // Screen-space global illumination (see std_ssgi.frag.glsl). The sampling is
+            // deterministic per pixel (a fixed interleaved pattern), so the result is
+            // temporally stable by construction; temporal accumulation with a per-frame
+            // rotating pattern was tried and reverted: it shimmered visibly without any
+            // noticeable quality gain
             osgVerse::Pipeline::Stage* ssgi = p->addWorkStage("Ssgi", 1.0f,
                 spp.shaders.quadVS, spp.shaders.ssgiFS, 1, "SsgiBuffer", giBuffer);
             ssgi->applyBuffer(*gbuffer, "NormalBuffer", 0);
@@ -1471,14 +1521,16 @@ namespace osgVerse
                 luminanceStage->applyBuffer(*shadowing, "CombinedBuffer", "ColorBuffer", 0);
                 luminanceStage->applyBuffer(*lighting, "IblAmbientBuffer", "AmbientBuffer", 2);
                 luminanceStage->applyBuffer(*gbuffer, "DepthBuffer", 1);
-                // The metering must see the same radiance the tone mapping sums: the specular
-                // IBL (kept apart by the lighting stage) and the screen-space GI of the frame
+                // The metering must see the same radiance the tone mapping sums, EXCEPT for the
+                // screen-space GI: the accumulation residual of the GI (a fraction of a percent
+                // of the scene luminance) would be continuously integrated by the eye adaptation
+                // (a random walk over frames), and the resulting slow exposure wobble reads as
+                // the whole image breathing/flickering — far more visible than the metering
+                // inaccuracy of leaving the (small) GI contribution out. The specular IBL (kept
+                // apart by the lighting stage) still takes part, being temporally stable
                 luminanceStage->applyBuffer(*lighting, "IblSpecularBuffer", "AmbientSpecularBuffer", 3);
-                if (lastGiStage != NULL)
-                    luminanceStage->applyBuffer(*lastGiStage, "SsgiBlurredBuffer", "SsgiBuffer", 4);
-                else
-                    luminanceStage->applyTexture(createDefaultTexture(
-                        osg::Vec4(0.0f, 0.0f, 0.0f, 0.0f)), "SsgiBuffer", 4);
+                luminanceStage->applyTexture(createDefaultTexture(
+                    osg::Vec4(0.0f, 0.0f, 0.0f, 0.0f)), "SsgiBuffer", 4);
                 // The background of CombinedBuffer only holds valid content when the sky is drawn
                 // inside the pipeline: in that case it must take part in the average (it is what
                 // the eye adapts to when looking at the horizon). Otherwise it is nothing but the
@@ -1603,7 +1655,10 @@ namespace osgVerse
             antiAliasing->applyBuffer(*tonemapping, "ToneMappedBuffer", "ColorBuffer", 0);
             if (useTAA)
             {
-                antiAliasing->applyBuffer(*gbuffer, "DepthBuffer", 1);
+                // A dedicated unit for the depth texture: shared low units have been observed to
+                // serve stale/foreign data to the temporal passes (see the velocity samplers of
+                // the SSAO/SSGI accumulate stages), which breaks the reprojection silently
+                antiAliasing->applyBuffer(*gbuffer, "DepthBuffer", 7);
                 antiAliasing->applyUniform(new osg::Uniform("HistoryWeight", 0.9f));
                 antiAliasing->applyUniform(new osg::Uniform("PreviousViewProj", osg::Matrixf()));
 
@@ -1620,7 +1675,11 @@ namespace osgVerse
                 osg::ref_ptr<osgVerse::HistoryBufferCallback> history =
                     new osgVerse::HistoryBufferCallback;
                 history->setup(antiAliasing, "AntiAliasedBuffer", p->getDeferredCallback());
-                history->applyStageTexture("HistoryBuffer", 2);
+                // A dedicated unit (see the note on the depth texture above): unit 2 is also
+                // used by the SSAO/SSGI accumulate passes for their normal buffer, and the
+                // cross-stage sharing has been observed to serve stale textures to the
+                // temporal passes
+                history->applyStageTexture("HistoryBuffer", 8);
                 antiAliasing->camera->setPreDrawCallback(
                     new TaaMatrixCallback(p, antiAliasing, gbuffer->camera.get()));
             }
@@ -1836,6 +1895,10 @@ namespace osgVerse
         if (light && _lightGeode->getNumDrawables() > 0)
             light->setMainLight(static_cast<LightDrawable*>(_lightGeode->getDrawable(0)), "Shadow");
         _root->addChild(_lightGeode.get());
+
+        // The scene may have been set on the viewer after the pipeline was created
+        osgVerse::ShadowModule* shadow = static_cast<osgVerse::ShadowModule*>(_pipeline->getModule("Shadow"));
+        if (shadow && getSceneData()) shadow->setSceneDataNode(getSceneData());
 
         // Note: the sky box is drawn by a separate camera after the deferred stages, so it is
         // not part of the input of TAA. Its pixels would then be composited on top of the

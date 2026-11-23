@@ -41,8 +41,24 @@ namespace osgVerse
             are able to reproject the history data */
         void setJitterEnabled(bool b) { _jitterEnabled = b; }
         bool isJitterEnabled() const { return _jitterEnabled; }
+
+        /** Set the stage camera whose projection is sub-pixel jittered at draw time (e.g. the
+            G-Buffer camera of temporal anti-aliasing). The jitter is applied by the projection
+            clamp callback to the CullVisitor's projection STACK copy, so neither the camera's
+            own projection matrix nor the matrices recorded here contain it; this recording
+            adds it back explicitly so that reprojection passes (TAA resolve, velocity) see
+            exactly the matrices used by the actual draw */
+        void setJitteredCamera(osg::Camera* cam) { _jitteredCamera = cam; }
         const osg::Vec2& getJitterOffset() const { return _jitterOffset; }  // in UV units
         osg::Matrixf getPreviousViewProj(osg::Camera* cam) const;
+
+        /** Get the previous frame's world-to-clip matrix (previous view-projection composed
+            with the current inverse view), so a shader can turn the current vertex's EYE-space
+            position (gl_ModelViewMatrix * vertex) into the previous frame's clip position with a
+            single multiplication. Unlike osg_ViewMatrixInverse / GBufferMatrices, this matrix is
+            recorded from the same SceneView that draws the geometry, so it always matches
+            VERSE_MATRIX_MV of that draw */
+        osg::Matrixf getPreviousWorldToClip(osg::Camera* cam) const;
 
         /** Ask the temporal anti-aliasing resolve pass to drop its history on the next frame:
             the recorded data does not describe the current scene anymore. The pipeline can only
@@ -139,7 +155,9 @@ namespace osgVerse
         double _clearDepth, _clearStencil;
         unsigned int _cullFrameNumber, _forwardMask;
         osg::observer_ptr<osg::Camera> _runnerCamera, _blitCamera;
+        osg::observer_ptr<osg::Camera> _jitteredCamera;
         std::map<osg::Camera*, osg::Matrixf> _previousViewProj;
+        std::map<osg::Camera*, osg::Matrixf> _previousWorldToClip;
         osg::Vec2 _jitterOffset;
         int _jitterIndex; bool _jitterEnabled;
         bool _historyResetRequest;

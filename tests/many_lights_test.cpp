@@ -275,8 +275,9 @@ namespace
             osgVerse::Pipeline::Stage* blur2 = _pipeline->getStage("SsgiBlur2");
             osgVerse::Pipeline::Stage* tonemap = _pipeline->getStage("ToneMapping");
             osgVerse::Pipeline::Stage* luminance = _pipeline->getStage("LogLuminance");
-            if (blur1 == NULL || blur1->camera == NULL || blur2->camera == NULL ||
-                tonemap == NULL) { _giAvailable = false; return; }
+            if (blur1 == NULL || blur1->camera == NULL || blur2 == NULL ||
+                blur2->camera == NULL || tonemap == NULL)
+            { _giAvailable = false; return; }
 
             // A zero node mask makes the cull visitor skip the stage camera entirely, so the
             // disabled stages stop updating (and stop clearing) their buffers. The consumers

@@ -1,10 +1,12 @@
 #include <osg/TextureRectangle>
 #include <osg/Texture3D>
+#include <osg/FrameBufferObject>
+#include <osg/Texture2D>
 #include "HistoryBufferCallback.h"
 using namespace osgVerse;
 
 HistoryBufferCallback::HistoryBufferCallback(unsigned int size)
-: CameraDrawCallback(), _lastHistoryIndex(0) { setHistorySize(size); }
+: CameraDrawCallback(), _srcFboGl(0), _lastHistoryIndex(0) { setHistorySize(size); }
 
 HistoryBufferCallback::~HistoryBufferCallback() {}
 
@@ -40,16 +42,31 @@ void HistoryBufferCallback::operator()(osg::RenderInfo& renderInfo) const
         {   // Note: osg unbinds the FBO of the stage before calling this post-draw callback
             // (see RenderStage::draw()), while copyTexSubImage2D always reads from the
             // currently bound read framebuffer: without binding the stage's FBO explicitly,
-            // wrong data (usually the default framebuffer) would be recorded as history
-            osg::FrameBufferObject* srcFbo = NULL;
-            if (_deferredCallback.valid() && _stage.valid())
-                srcFbo = _deferredCallback->getFboOfCamera(_stage->camera.get());
+            // wrong data (usually the default framebuffer) would be recorded as history.
+            // The stage FBO is rebuilt here from the buffer texture itself rather than looked
+            // up in the deferred callback's query map: that map is filled during culling and
+            // gets overwritten whenever osg reuses an FBO object for another camera (which
+            // happens as soon as deferred stages of the post chain exist), so the lookup
+            // returns NULL or a foreign FBO and silently breaks the temporal accumulation
 #if OSG_VERSION_GREATER_THAN(3, 3, 2)
             osg::GLExtensions* ext = state.get<osg::GLExtensions>();
 #else
             osg::FBOExtensions* ext = osg::FBOExtensions::instance(renderInfo.getContextID(), true);
 #endif
-            if (srcFbo) srcFbo->apply(state, osg::FrameBufferObject::READ_FRAMEBUFFER);
+            if (_srcFboGl == 0)
+            {   // Build the read framebuffer manually: osg::FrameBufferObject::apply proved
+                // unreliable here (the READ binding stayed 0 after it), and the query map of
+                // the deferred callback can not be trusted either (see the comment above)
+                GLuint texId = 0;
+                auto texObj = srcTexture->getTextureObject(state.getContextID());
+                if (texObj != NULL) texId = texObj->id();
+                ext->glGenFramebuffers(1, &_srcFboGl);
+                ext->glBindFramebuffer(0x8D40 /*GL_FRAMEBUFFER*/, _srcFboGl);
+                ext->glFramebufferTexture2D(0x8D40, 0x8CE0 /*GL_COLOR_ATTACHMENT0*/,
+                    GL_TEXTURE_2D, texId, 0);
+                ext->glBindFramebuffer(0x8D40, 0);
+            }
+            ext->glBindFramebuffer(0x8CA8 /*GL_READ_FRAMEBUFFER*/, _srcFboGl);
 
             osg::Texture1D* texture1D = 0; osg::Texture2D* texture2D = 0;
             osg::TextureRectangle* textureRec = 0;
@@ -76,7 +93,6 @@ void HistoryBufferCallback::operator()(osg::RenderInfo& renderInfo) const
 
             // Restore the default framebuffer as the read buffer, so that this callback
             // doesn't change the FBO binding expected by the following draw calls
-            if (srcFbo)
             {
                 GLuint fboId = state.getGraphicsContext()
                              ? state.getGraphicsContext()->getDefaultFboId() : 0;

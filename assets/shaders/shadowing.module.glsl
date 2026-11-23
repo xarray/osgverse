@@ -31,6 +31,18 @@ uniform vec4 ShadowPlaneBiasParams;
 // other transform, so the CPU and the GPU can not disagree about the matrix convention
 uniform vec3 MainLightDirection;
 
+// Radius of the Poisson-PCF sampling disk, in world units (ShadowModule::setShadowFilterSize).
+// It is converted to a per-cascade texel radius, so the penumbra keeps a stable world width
+// across cascades: a wide enough disk keeps the shadow edge several pixels wide even for a
+// distant receiver, which is what stops the edge from crawling when the camera moves. 0 (the
+// default) keeps the legacy fixed ~2.8-texel disk. The other techniques ignore it (VSM/EVSM
+// blur their shadow maps by the same world radius instead)
+uniform float ShadowPoissonRadius;
+
+// The per-cascade disk radius in UV units, set by the combine shader for the cascade it is
+// currently sampling (see getCascadeShadowValue); 0 means "use the legacy fixed disk"
+float g_poissonRadiusUV = 0.0;
+
 vec3 getEyeSpaceLightDirection(in mat4 worldToView)
 {
     return normalize((worldToView * vec4(MainLightDirection, 0.0)).xyz);
@@ -248,12 +260,21 @@ vec3 getShadowValue_EVSM(in sampler2D shadowMap, in vec2 lightProjUV, in float d
 vec3 getShadowValue_PossionPCF(in sampler2D shadowMap, in sampler2D randomMap, in vec2 lightProjUV,
                                in float depth, in vec2 invMapSize, in float bias, in vec2 planeBias)
 {
-    float shadowed = 0.0, inv = 1.0 / 16.0, radius = length(invMapSize) * 2.0;
+    float shadowed = 0.0, inv = 1.0 / 16.0;
+    // The disk radius: the caller provides a per-cascade world-scaled one when configured;
+    // otherwise the legacy fixed disk of ~2.8 texels is used
+    float radius = (g_poissonRadiusUV > 0.0) ? g_poissonRadiusUV : length(invMapSize) * 2.0;
     vec2 mapSize = vec2(1.0) / invMapSize;
+    // Rotate the disk per pixel with interleaved gradient noise: a fixed 16-tap pattern makes
+    // the banding of the penumbra crawl along the shadow edge when the camera moves, while a
+    // per-pixel rotation decorrelates it into high-frequency grain (deterministic per pixel,
+    // so a still camera still shows a stable image)
+    float angle = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    mat2 diskRotation = mat2(cos(angle), -sin(angle), sin(angle), cos(angle));
     for (int i = 0; i < 16; i++)
     {
         vec2 dir = VERSE_TEX2D(randomMap, vec2(float(i) * inv, 0.25)).xy * 2.0 - vec2(1.0);
-        vec2 uvOffset = dir * vec2(radius);
+        vec2 uvOffset = diskRotation * (dir * vec2(radius));
         // The receiver depth is projected onto its plane at the tap position; the offset is
         // converted to texels, which is the unit of getReceiverPlaneBias()
         float tapDepth = depth + dot(uvOffset * mapSize, planeBias);

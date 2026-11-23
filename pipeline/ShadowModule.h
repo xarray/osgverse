@@ -52,6 +52,16 @@ namespace osgVerse
         void addReferenceBound(const osg::BoundingBoxd& bb, bool toReset);
         void addReferenceBound(const osg::BoundingBoxf& bb, bool toReset);
         void addReferencePoints(const std::vector<osg::Vec3d>& pt, bool toReset);
+
+        /** Provide the scene-data root so the cascaded shadow maps can be fitted to the whole
+            scene: the update callback used to collect reference points from the main camera's
+            children only, but the scene is not a child of that camera (the slave cameras render
+            the view's scene data instead), so the reference points collapsed onto whatever small
+            helper node happened to hang under the camera -- the cascades then covered only a tiny
+            world-space slab around it, making sun shadows pop in/out and flicker as the camera
+            moves. The bound is the node's cached bounding sphere, so refreshing it per frame is
+            free once the scene has computed its bound */
+        void setSceneDataNode(osg::Node* node) { _sceneDataNode = node; }
         void clearReferencePoints() { _referencePoints.clear(); }
 
         int applyTextureAndUniforms(Pipeline::Stage* stage, const std::string& prefix, int startU);
@@ -193,6 +203,7 @@ namespace osgVerse
 
         osg::observer_ptr<Pipeline> _pipeline;
         osg::observer_ptr<osg::Camera> _updatedCamera;
+        osg::observer_ptr<osg::Node> _sceneDataNode;  // reference points source, see setter
         osg::ref_ptr<osg::Geode> _shadowFrustum;
         osg::ref_ptr<osg::CullFace> _cullFace;
         osg::ref_ptr<osg::PolygonOffset> _polygonOffset;
@@ -207,6 +218,7 @@ namespace osgVerse
         osg::ref_ptr<osg::Uniform> _texelSizes;  // vec4: world size of one texel, per cascade
         osg::ref_ptr<osg::Uniform> _planeBiasParams;  // vec4: (fixed, clamp, -, -)
         osg::ref_ptr<osg::Uniform> _mainLightDir;  // vec3: world-space dir to the main light
+        osg::ref_ptr<osg::Uniform> _poissonRadius;  // float: Poisson-PCF disk radius, world units
         osg::ref_ptr<osg::Uniform> _contactShadow;  // vec4: (length, thickness, bias, strength)
         osg::ref_ptr<osg::Uniform> _esmExponents;  // vec4: (vsm eps, esm beta, esm alpha, -)
         osg::ref_ptr<osg::Uniform> _evsmExponents;  // vec2: (positive, negative)

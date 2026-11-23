@@ -500,8 +500,10 @@ ambient in *separate* MRT buffers on purpose: screen-space effects can then be c
 tone mapping time as `indirectDiffuse = ssgi.rgb + (1 - ssgi.a) * iblDiffuse`, where
 `ssgi.a` is hemisphere *coverage* (how much of the pixel's hemisphere actually sees other
 geometry). Where nothing is traced, the IBL stays — this is the pluggable chain
-screen-space → (future: probes/DDGI) → IBL. The exposure (luminance) stage meters the same
-radiance the tone mapping sums, including the specular IBL and GI buffers.
+screen-space → (future: probes/DDGI) → IBL. The exposure (luminance) stage meters the
+specular IBL but deliberately leaves the GI out of the average: the GI radiance field
+carries per-frame sampling noise, and metering it made the exposure wander slowly enough
+to read as the whole image breathing/flickering.
 
 **Pipeline masks** decide which pass draws which node — set them with
 `Pipeline::setPipelineMask(node, mask)`; several masks can be OR-ed:
@@ -598,30 +600,62 @@ depth); with `GIRadius <= 0` (the default) a constant on-screen radius (~40 px, 
 viewport height) is used and the corresponding world radius is derived per pixel — osgVerse
 scenes range from centimeter objects to a globe, so no single world radius fits all.
 
+Resolution policy: the GI chain (Ssgi → SsgiBlur1 → SsgiBlur2) runs at **full render
+resolution**. A half-resolution variant with a joint bilateral upsample
+(`SsgiUpsample`, `std_ssgi_upsample.frag.glsl`) existed and was **reverted** together with
+the temporal accumulation (below): the half-res chain visibly sharpened the noise after
+upsampling and the whole scheme showed no quality gain the user could see, while its
+residual flicker was unacceptable.
+
+**REVERTED: temporal accumulation of SSAO/SSGI** (was plan item 1, `std_temporal_accumulate
+.frag.glsl`, `SsgiTemporal`/`SsaoTemporal`/`SsgiUpsample` stages, per-frame `TemporalOffset`
+pattern rotation). The full machinery worked (velocity reprojection via `PrevWorldToClip`
+in the g-buffer vertex shader, AABB clip, history double-buffering) and reduced the
+frame-to-frame noise statistically, but the user rejected it: the per-frame rotating
+sampling pattern makes the noise field itself churn every frame, and any history rejection
+(fast-moving edges, nDot weighting, AABB clip) leaks it to the screen as visible flicker —
+the frozen per-pixel noise of the plain tracer has none. With `--no-ssgi` the flicker
+disappeared instantly, which identified the chain. Lesson recorded: **for a temporal
+filter to be invisible, the history weight must effectively dominate (≥0.9 in *every*
+pixel, every frame) — any systematic rejection turns a frozen-grain artifact into a
+flicker artifact**, and a screen-space effect without temporal accumulation should keep
+its noise pattern frozen in screen space. The `VelocityBuffer` MRT output and the
+`PrevWorldToClip` delivery in `DeferredRenderCallback::applyAndUpdateCameraUniforms` are
+KEPT — the TAA resolve still needs them. Uniform-set-on-stage-camera-StateSet never
+reaches an input stage's draw (see git history for the readback proof); the
+`TaaMatrixCallback` `TemporalOffset` update remains as harmless generic code.
+
+**TAA (--taa) note**: the TAA resolve runs WITHOUT the
+   sub-pixel projection jitter for now — enabling the jitter (`setJitterEnabled` +
+   `Stage::jitterProjection`) makes the whole G-Buffer/lighting chain fail on alternating
+   frames (solid washed-out colors, frame delta ~44/255), although the clamper only writes a
+   sub-pixel translation into the CullVisitor's projection stack copy (the recorded matrices
+   never see it — verified by probe); even recording the jitter explicitly
+   (`DeferredRenderCallback::setJitteredCamera`) does not fix it, so the jitter path needs a
+   proper root-cause pass. Without jitter the TAA is perfectly stable: static/settle frame
+   delta 0.000, motion 0.5-1.8 (measured with `--agent-record` + `--agent-orbit`, per-frame
+
 **Next steps planned for the lighting system (see TODO_cn.md for tracking).** The A/B
 harness for all of this is `many_lights_test`: keys **1-6** switch at runtime between
 forward/deferred x no-lights/many-lights x no-GI/GI (or `--mode N` head-less), so every
 plan item can be validated against the same view with one keypress:
-1. **Temporal reprojection (prerequisite: velocity buffer).** The screen-space effects are
-   noisy at 16 samples and flicker in motion; TAA already has a history chain, but there is
-   no per-pixel motion vector buffer yet. Add a `VelocityBuffer` output in the G-buffer
-   (previous-frame clip-space position via a previous-view matrix), then give SSAO/SSGI a
-   temporal accumulation pass and TAA proper motion handling (removes ghosting too).
-2. **Forward output into the post chain.** The forward pass draws to the back buffer after
+1. **Forward output into the post chain.** The forward pass draws to the back buffer after
    the display stage, so forward results skip tone mapping/exposure (visible as blown-out
    highlights in modes 1/2 of `many_lights_test`). Either render the forward scene into a
    buffer that the tone mapping reads, or append a tonemap pass after the forward pass;
    until then, forward modes are for structural comparison only, not photometric A/B.
-3. **Half-resolution SSGI + joint bilateral upsample** (upsample with depth+normal guides,
-   like the blur) — the tracer is the most expensive full-res pass at the moment.
-4. **Second bounce / bent normals**: the Ssgi stage output is already a pluggable slot in
+2. ~~**Half-resolution SSGI + joint bilateral upsample**~~ — **implemented then reverted**
+   (see the resolution policy above): the upsample hid the noise at half the cost but
+   sharpened it as well, and without temporal accumulation (also reverted, see above) the
+   half-res chain read as worse than the stable full-res one.
+3. **Second bounce / bent normals**: the Ssgi stage output is already a pluggable slot in
    the fallback chain; a second trace reading the blurred GI buffer (or feeding GI into
    the specular occlusion) can build on it without touching tone mapping again.
-5. **Deferred contact shadows** for point lights (screen-space raymarch against the depth
+4. **Deferred contact shadows** for point lights (screen-space raymarch against the depth
    buffer in the lighting stage) — a cheap win on top of the existing cluster lighting.
-6. **Fallback chain level 2 — probe-based GI (DDGI-style)**: replace/augment the IBL
+5. **Fallback chain level 2 — probe-based GI (DDGI-style)**: replace/augment the IBL
    diffuse fallback for pixels with low screen-space coverage.
-7. `standard_pipeline*.json` still embed the old shader sources (2-MRT ambient, RGB
+6. `standard_pipeline*.json` still embed the old shader sources (2-MRT ambient, RGB
    normals, no GI); they are self-consistent variants but drift further with every shader
    change — either regenerate them from the .glsl files or drop the embedding.
 

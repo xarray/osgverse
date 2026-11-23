@@ -86,6 +86,9 @@ void main()
         
         float texelDepthDelta = getShadowBiasScale(i);
         float depth = lightProjVec.z / lightProjVec.w;  // real depth in light space
+        // The same per-cascade Poisson disk radius as the pipeline shadow combining shader
+        g_poissonRadiusUV = (ShadowPoissonRadius > 0.0) ?
+            min(ShadowPoissonRadius / max(getShadowTexelSize(i), 1e-6), 12.0) * InvShadowMapSize.x : 0.0;
         // The same receiver-plane depth bias as the pipeline shadow combining shader, so that
         // both variants produce identical results
         vec2 planeBias = getReceiverPlaneBias(

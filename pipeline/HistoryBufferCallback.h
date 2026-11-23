@@ -2,6 +2,7 @@
 #define MANA_PP_HISTORYBUFFER_CALLBACK_HPP
 
 #include <osg/Camera>
+#include <osg/FrameBufferObject>
 #include "Pipeline.h"
 
 namespace osgVerse
@@ -28,6 +29,10 @@ namespace osgVerse
         virtual ~HistoryBufferCallback();
         osg::Texture* createTexture(osg::Texture* src, unsigned int index, unsigned int contextID);
 
+        // The read framebuffer built manually from the buffer texture at the first copy (see
+        // the operator() comment: neither osg::FrameBufferObject::apply nor the deferred
+        // callback's FBO query map proved reliable here)
+        mutable GLuint _srcFboGl;
         std::vector<osg::ref_ptr<osg::Texture>> _historyTextures;
         std::map<unsigned int, std::pair<std::string, unsigned int>> _applyTextureMap;
         osg::observer_ptr<Pipeline::Stage> _stage;
