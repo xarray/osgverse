@@ -16,6 +16,13 @@
 - many_lights_test 新增 1-6 渲染模式切换（HUD 提示按键）：forward/deferred × 无灯/多灯 × 无GI/GI 六种组合运行时可切（也可 `--mode N` 无头指定）；模式 1/2 验证中发现 **forward 输出不经过色调映射**的架构缺口，已列为 P1 计划项。
 - 光照计划重排（见 AGENTS.md "Screen-Space Lighting Effects"）：① velocity buffer + 时域重投影 → ② forward 输出接入后处理 → ③ SSGI 半分辨率 → ④ 二次弹射/弯曲法线 → ⑤ 点光源接触阴影 → ⑥ 探针 GI → ⑦ JSON 内嵌 shader 再生成。
 
+#### 更新说明（2026-11-23）
+- **SSAO/SSGI 时域累积实验已实现后回退**（每帧旋转采样 + std_temporal_accumulate + 半分辨率链）：用户实测闪烁不可接受且无可见质量收益。保留两件产物：GBuffer `VelocityBuffer` MRT + `PrevWorldToClip` 投递（TAA 重投影依赖）、SSGI tracer 萤火虫钳制（绝对亮度上限 4.0 + 8×滑动均值——无它则 16-tap 打到亮光池的尖峰经 bloom 变成亮色方块）。教训：时间滤波要不可见，历史权重须每帧每像素 ≥0.9 且无系统性拒绝。
+- **TAA 投影 jitter 禁用**（它使 gbuffer/光照链交替帧整帧失效，深层根因未定位）；TAA 无 jitter 运行（静止 delta 0.000）。修复 velocity/PrevWorldToClip 投递后 TAA 历史重投影首次真正生效。
+- **阴影边缘运动爬行**：新增 `--shadow-blur 世界单位`（Poisson PCF 盘按级联纹素换算 + 逐像素 IGN 旋转）。
+- 阴影参考点采集修复（原从主相机子节点采集恒为空，改 setSceneDataNode(场景根)）；曝光亮度计剔除 GI（防曝光呼吸）；many_lights GI 运行时开关适配回退后的链。
+- 光照计划更新：① **TAA jitter 根因定位**（恢复亚像素抗锯齿）→ ② forward 输出接入后处理 → ③ 模式切换历史重置 → ④ SSGI 增强（半分辨率+联合双边上采样可重评；二次弹射/弯曲法线；时间累积仅在满足硬约束时重试）→ ⑤ PCSS 自适应软阴影（`--shadow-blur` 固定半径版已就绪）→ ⑥ 点光源接触阴影 → ⑦ 探针 GI（DDGI）→ ⑧ JSON 内嵌 shader 再生成。
+
 #### 本次审视说明（2026-11-20）
 - 范围：光照/屏幕空间效果（前向光照簇、SSAO 应用位置、法线编码、SSGI 初版）、shader 目录重组、AGENTS.md 测试经验补充；以 RTX 4080 桌面 GL2 兼容模式运行验证为主（1280×720 截图逐像素 A/B）。
 - 已完成并验证：Forward 光照簇、SSAO 间接光遮蔽、八面体法线、SSGI 初版（回退链第一级）、shaders 目录 deferred//forward/ 重组。

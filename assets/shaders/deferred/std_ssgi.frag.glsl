@@ -79,6 +79,18 @@ void main()
 
     vec3 bounceSum = vec3(0.0);
     float occlusionSum = 0.0;
+    // Firefly control: the running mean of the accepted samples, used below to bound the
+    // contribution of a single sample. A 16-tap pattern hitting a bright light pool in some
+    // pixels and missing it in the neighbors injects huge radiance spikes with a blocky
+    // spatial structure (the interleaved noise correlates 4x4 blocks), which the bloom then
+    // amplifies into bright square patches. Clamping each sample to a multiple of the running
+    // mean of the accepted ones (plus an absolute cap) keeps the average behavior while
+    // bounding those spikes; a bounce contribution is indirect light anyway and stays well
+    // below the direct illumination of the scene, so the caps only trade invisible energy
+    // for stability. (Part of the reverted temporal-accumulation experiment, kept because it
+    // fixes the patches without any temporal machinery)
+    vec3 bounceMean = vec3(0.0);
+    float bounceCount = 0.0;
     float minDistSquare = radiusWorld * 0.05; minDistSquare *= minDistSquare;
     float maxDistSquare = radiusWorld * radiusWorld;
     for (float i = 0.0; i < NUM_SAMPLES; ++i)
@@ -102,9 +114,20 @@ void main()
 
         // The sample occludes the hemisphere direction towards it, and bounces its own
         // (already shadowed, already colored) radiance back to this pixel
+        vec3 radiance = VERSE_TEX2D(CombinedBuffer, uv).rgb;
+        float lumAbs = dot(radiance, vec3(0.2126, 0.7152, 0.0722));
+        radiance *= clamp(4.0 / max(lumAbs, 1e-5), 0.0, 1.0);
+        if (bounceCount > 0.0)
+        {
+            float lumMean = dot(bounceMean, vec3(0.2126, 0.7152, 0.0722)) / bounceCount;
+            float lumSample = dot(radiance, vec3(0.2126, 0.7152, 0.0722));
+            radiance *= clamp(lumMean * 8.0 / max(lumSample, 1e-5), 0.0, 1.0);
+        }
         float w = cosT * falloff(distSquare, radiusWorld);
         occlusionSum += w;
-        bounceSum += VERSE_TEX2D(CombinedBuffer, uv).rgb * w;
+        bounceSum += radiance * w;
+        bounceMean += radiance * w;
+        bounceCount += w;
     }
 
     // Uniform hemisphere sampling estimates the diffuse irradiance integral as

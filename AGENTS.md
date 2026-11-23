@@ -621,7 +621,12 @@ pixel, every frame) — any systematic rejection turns a frozen-grain artifact i
 flicker artifact**, and a screen-space effect without temporal accumulation should keep
 its noise pattern frozen in screen space. The `VelocityBuffer` MRT output and the
 `PrevWorldToClip` delivery in `DeferredRenderCallback::applyAndUpdateCameraUniforms` are
-KEPT — the TAA resolve still needs them. Uniform-set-on-stage-camera-StateSet never
+KEPT — the TAA resolve still needs them. One piece of the experiment stayed even after the
+revert: the **firefly clamp in the SSGI tracer** (each sample radiance clamped to an
+absolute luminance cap 4.0 and 8x the running mean of the accepted samples). Without it
+the 16-tap pattern hits bright light pools in some pixels and not the neighbors, and the
+blocky radiance spikes come out of the bloom as bright square patches on white surfaces.
+Uniform-set-on-stage-camera-StateSet never
 reaches an input stage's draw (see git history for the readback proof); the
 `TaaMatrixCallback` `TemporalOffset` update remains as harmless generic code.
 
