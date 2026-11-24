@@ -91,6 +91,7 @@ osgVerse, a complete 3D engine solution based on OpenSceneGraph.
   - 5.15 FFmpeg 6.0 or later, for video parsing and CPU based decoding/encoding. (https://github.com/FFmpeg/FFmpeg)
   - 5.16 GGML 0.13 or later, for AI/LLM based functionalities like human body reconstruction. (https://github.com/ggml-org/ggml)
   - 5.17 Vulkan 1.3 or later, for the VkSplat-based 3D Gaussian Splatting trainer (desktop Linux/Windows only). (https://vulkan.lunarg.com/sdk/home)
+  - 5.18 OIDN 2.0 or later, for real-time denoising of the path-tracing pipeline. (https://github.com/RenderKit/oidn)
 
 #### Supported Hardware
 To use osgVerse libraries and applications, OpenGL version must be higher than 2.0. Both core profile and compatible profile will work. Our project uses the GLSL functionality, and supports from GLSL 120 to the latest GLSL version.

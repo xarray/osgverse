@@ -8,6 +8,13 @@
 #include <osgViewer/View>
 #include <sstream>
 #include <ctime>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+#ifdef VERSE_WITH_OIDN
+#   include <OpenImageDenoise/oidn.h>
+#endif
 
 #include <split_bvh/split_bvh.h>
 #include <split_bvh/bvh_translator.h>
@@ -423,6 +430,146 @@ namespace osgVerse
         osg::observer_ptr<osg::Camera> _mainCamera;
         unsigned int _lastFrameNumber;
     };
+
+    /** OIDN worker state: one CPU device, one RT filter and a small job queue fed from
+        the render thread (GL readback of the accumulation) and drained by a background
+        thread, so the denoising runs in parallel with the GPU path tracing.
+        Compiled only when the OIDN dependency was found; without it the pipeline
+        falls back to the plain progressive display */
+#ifdef VERSE_WITH_OIDN
+    struct PipelinePathTracing::OidnData
+    {
+        OIDNDevice device = nullptr;
+        OIDNFilter filter = nullptr;
+        int w = 0, h = 0;
+        float jobScale = 1.0f;          // 1 / sample count of the queued snapshot
+        float jobPos[3] = { 0, 0, 0 };  // camera pose of the queued snapshot, used to
+        float jobFwd[3] = { 0, 0, 0 };  // detect results that are too old to be shown
+
+        std::vector<float> rgbaBuf;     // RGBA32F snapshot as read back from the GPU
+        std::vector<float> inBuf;       // RGB32F snapshot fed to the filter (color)
+        std::vector<float> outBuf;      // RGB32F denoised output of the filter
+        std::vector<float> result;      // last finished denoised snapshot (handoff)
+
+        std::thread worker;
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool quit = false;
+        bool hasJob = false;            // inBuf holds an unprocessed snapshot
+        bool executing = false;         // worker is inside oidnExecuteFilter
+        bool hasResult = false;         // result holds an unconsumed output
+        bool setupFailed = false;       // last ensureFilter() attempt failed
+        int failedW = 0, failedH = 0;   // dimensions of the failed attempt
+
+        ~OidnData()
+        {
+            if (worker.joinable())
+            {
+                { std::lock_guard<std::mutex> lk(mutex); quit = true; }
+                cv.notify_all(); worker.join();
+            }
+            releaseFilter();
+            if (device) oidnReleaseDevice(device);
+        }
+
+        void releaseFilter()
+        {
+            if (filter) { oidnReleaseFilter(filter); filter = nullptr; }
+        }
+
+        /** (Re)create the filter for the given dimensions; main/render thread only,
+            caller must hold the mutex and make sure the worker is idle */
+        bool ensureFilter(int nw, int nh)
+        {
+            if (setupFailed && failedW == nw && failedH == nh)
+                return false;   // already tried and failed with the same dimensions
+            if (filter && w == nw && h == nh) return true;
+            releaseFilter();
+            inBuf.clear(); inBuf.resize((size_t)nw * nh * 3);
+            outBuf.clear(); outBuf.resize((size_t)nw * nh * 3);
+            result.clear(); result.resize((size_t)nw * nh * 3);
+            rgbaBuf.clear(); rgbaBuf.resize((size_t)nw * nh * 4);
+            filter = oidnNewFilter(device, "RT");
+            if (!filter) return false;
+            // OIDN 2.x requires a separate output image and accepts only FLOAT3
+            // color/output; the denoised radiance is written to outBuf
+            oidnSetSharedFilterImage(filter, "color", inBuf.data(), OIDN_FORMAT_FLOAT3,
+                                     (size_t)nw, (size_t)nh, 0, sizeof(float) * 3, 0);
+            oidnSetSharedFilterImage(filter, "output", outBuf.data(), OIDN_FORMAT_FLOAT3,
+                                     (size_t)nw, (size_t)nh, 0, sizeof(float) * 3, 0);
+            oidnSetFilterInt(filter, "quality", OIDN_QUALITY_FAST);
+            oidnCommitFilter(filter);
+            const char* cm = NULL;
+            OIDNError err = oidnGetDeviceError(device, &cm);
+            if (err != OIDN_ERROR_NONE)
+            {
+                OSG_WARN << "[PipelinePathTracing] OIDN filter setup failed: "
+                         << (cm ? cm : "unknown error") << std::endl;
+                releaseFilter();
+                setupFailed = true; failedW = nw; failedH = nh;
+                return false;
+            }
+            setupFailed = false;
+            w = nw; h = nh;
+            return true;
+        }
+
+        void run()
+        {
+            for (;;)
+            {
+                std::unique_lock<std::mutex> lk(mutex);
+                cv.wait(lk, [this] { return quit || hasJob; });
+                if (quit) return;
+                hasJob = false; executing = true;
+                lk.unlock();
+
+                if (jobScale != 1.0f)
+                {   // turn the accumulation sum into the averaged radiance OIDN expects
+                    const size_t n = inBuf.size();
+                    for (size_t i = 0; i < n; ++i) inBuf[i] *= jobScale;
+                }
+                oidnExecuteFilter(filter);
+                const char* em = NULL;
+                OIDNError err = oidnGetDeviceError(device, &em);
+
+                lk.lock();
+                executing = false;
+                if (err == OIDN_ERROR_NONE)
+                {
+                    std::copy(outBuf.begin(), outBuf.end(), result.begin());
+                    hasResult = true;
+                }
+                else
+                {
+                    static bool warned = false;
+                    if (!warned)
+                    {
+                        OSG_WARN << "[PipelinePathTracing] OIDN denoising failed: "
+                                 << (em ? em : "unknown error") << std::endl;
+                        warned = true;
+                    }
+                }
+            }
+        }
+    };
+#endif  // VERSE_WITH_OIDN
+
+    /** Pre-draw callback of the display stage: uploads the finished denoised snapshot
+        into the texture shown by the display shader, then queues a new snapshot.
+        Only installed when the denoiser is available, so without OIDN it never runs
+        and denoiseFrame() below compiles to an empty body */
+    class PathTracingDenoiseCallback : public osg::Camera::DrawCallback
+    {
+    public:
+        explicit PathTracingDenoiseCallback(PipelinePathTracing* p) : _pipeline(p) {}
+        virtual void operator()(const osg::Camera& camera) const
+        {
+            if (_pipeline.valid()) _pipeline->denoiseFrame(camera.getGraphicsContext());
+        }
+    protected:
+        osg::observer_ptr<PipelinePathTracing> _pipeline;
+    };
 }
 
 /* ------------------------------------------------------------------ */
@@ -432,13 +579,155 @@ namespace osgVerse
 PipelinePathTracing::PipelinePathTracing(int glContextVer, int glslVer)
     : Pipeline(glContextVer, glslVer), _numTris(0), _numMaterials(0), _numLights(0),
       _lightTotalArea(0.0f), _frameCount(0), _maxBounces(4), _exposure(1.0f),
-      _sceneDirty(false), _ready(false)
+      _sceneDirty(false), _ready(false),
+      _oidn(NULL), _denoiseEnabled(true), _denoiseSampleLimit(32),
+      _denoiseShow(false), _denoiseUpload(false), _denoiseRequest(false),
+      _stageW(0), _stageH(0)
 {
     _lastCamPos.set(1.0e12f, 1.0e12f, 1.0e12f);
     _lastCamFwd.set(1.0e12f, 1.0e12f, 1.0e12f);
 }
 
-PipelinePathTracing::~PipelinePathTracing() {}
+PipelinePathTracing::~PipelinePathTracing()
+{
+#ifdef VERSE_WITH_OIDN
+    delete _oidn;   // OidnData is a complete type only when OIDN is compiled in
+#endif
+}
+
+bool PipelinePathTracing::isDenoiseAvailable() const
+{
+#ifdef VERSE_WITH_OIDN
+    return true;    // compiled with OIDN support; available even before setup()
+#else
+    return false;   // no OIDN dependency: the pipeline keeps the plain progressive path
+#endif
+}
+
+void PipelinePathTracing::setDenoiseEnabled(bool b)
+{
+    if (b && !isDenoiseAvailable())
+    {
+        OSG_WARN << "[PipelinePathTracing] Denoising requested but the OIDN dependency "
+                 << "was not found at build time; ignoring" << std::endl;
+        return;
+    }
+    _denoiseEnabled = b;
+}
+
+bool PipelinePathTracing::initDenoiser()
+{
+#ifdef VERSE_WITH_OIDN
+    if (_oidn) return true;
+    OidnData* d = new OidnData;
+    d->device = oidnNewDevice(OIDN_DEVICE_TYPE_CPU);
+    if (!d->device)
+    {
+        OSG_WARN << "[PipelinePathTracing] OIDN CPU device creation failed; "
+                 << "denoising will be disabled" << std::endl;
+        delete d; return false;
+    }
+    oidnCommitDevice(d->device);
+    d->worker = std::thread([d] { d->run(); });
+    _oidn = d;
+    OSG_NOTICE << "[PipelinePathTracing] OIDN denoiser started (CPU device, "
+               << "show denoised output while samples <= " << _denoiseSampleLimit << ")"
+               << std::endl;
+    return true;
+#else
+    return false;
+#endif
+}
+
+void PipelinePathTracing::denoiseFrame(const osg::GraphicsContext* gc)
+{
+#ifdef VERSE_WITH_OIDN
+    if (!_oidn || !gc || !gc->getState()) return;
+    int ctx = gc->getState()->getContextID();
+    OidnData* d = _oidn;
+
+    // 1) Upload the finished result of the previous frame into the display texture
+    if (_denoiseUpload)
+    {
+        _denoiseUpload = false;
+        osg::Image* img = _denoiseTexture->getImage();
+        if (!img || img->s() != d->w || img->t() != d->h)
+        {
+            img = new osg::Image;
+            img->allocateImage(d->w, d->h, 1, GL_RGB, GL_FLOAT);
+            img->setInternalTextureFormat(GL_RGB32F_ARB);
+            _denoiseTexture->setImage(img);
+        }
+        {
+            std::lock_guard<std::mutex> lk(d->mutex);
+            std::copy(d->result.begin(), d->result.end(), (float*)img->data());
+            d->hasResult = false;
+        }
+        img->dirty();
+    }
+
+    // 2) Maybe queue a new snapshot: worker must be completely idle
+    if (_denoiseRequest)
+    {
+        {
+            std::lock_guard<std::mutex> lk(d->mutex);
+            if (d->quit || d->hasJob || d->executing || d->hasResult) return;
+            if (!d->ensureFilter(_stageW, _stageH)) return;
+        }
+        osg::Texture* accum1 = _traceStage1.valid()
+            ? _traceStage1->getBufferTexture("PathTraceAccum1") : NULL;
+        osg::Texture::TextureObject* to = accum1 ? accum1->getTextureObject(ctx) : NULL;
+        if (!to) return;
+
+        GLint prevTex = 0; glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+        glBindTexture(GL_TEXTURE_2D, to->id());
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, d->rgbaBuf.data());
+        glBindTexture(GL_TEXTURE_2D, prevTex);
+
+        // Drop the alpha channel: the RT filter accepts FLOAT3 color only
+        {
+            const size_t n = (size_t)d->w * d->h;
+            const float* src = d->rgbaBuf.data();
+            float* dst = d->inBuf.data();
+            for (size_t i = 0; i < n; ++i)
+            {
+                dst[i * 3] = src[i * 4];
+                dst[i * 3 + 1] = src[i * 4 + 1];
+                dst[i * 3 + 2] = src[i * 4 + 2];
+            }
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(d->mutex);
+            int samples = _frameCount;   // total samples of the frame being displayed
+            d->jobScale = (samples > 0) ? 1.0f / (float)samples : 1.0f;
+            d->jobPos[0] = _lastCamPos.x(); d->jobPos[1] = _lastCamPos.y();
+            d->jobPos[2] = _lastCamPos.z();
+            d->jobFwd[0] = _lastCamFwd.x(); d->jobFwd[1] = _lastCamFwd.y();
+            d->jobFwd[2] = _lastCamFwd.z();
+            d->hasJob = true;
+        }
+        d->cv.notify_one();
+    }
+#endif
+}
+
+bool PipelinePathTracing::snapshotMatchesView() const
+{
+#ifdef VERSE_WITH_OIDN
+    const OidnData* d = _oidn;
+    if (!d) return false;
+    osg::Vec3 jobPos(d->jobPos[0], d->jobPos[1], d->jobPos[2]);
+    osg::Vec3 jobFwd(d->jobFwd[0], d->jobFwd[1], d->jobFwd[2]);
+    // Both vectors are written/read on the render thread only (the worker never
+    // touches them), so reading them without the mutex is safe here
+    if ((jobPos - _lastCamPos).length2() > 1.0e-4f) return false;
+    if (jobFwd.length2() <= 0.0f) return false;
+    return (jobFwd * _lastCamFwd) > 0.9999f;   // both are normalized
+#else
+    return false;   // no denoiser, no snapshots
+#endif
+}
 
 void PipelinePathTracing::setSunLight(const osg::Vec3& dir, const osg::Vec3& radiance)
 {
@@ -784,6 +1073,31 @@ bool PipelinePathTracing::setup(osgViewer::View* view, int w, int h,
     applyCommonUniforms(_traceStage1.get(), false);
     applyCommonUniforms(_displayStage.get(), true);
 
+    // OIDN real-time denoising (optional dependency): the display stage reads both the
+    // raw accumulation and the denoised snapshot of the previous frame; a pre-draw
+    // callback uploads/queues snapshots on the render thread while a CPU worker denoises.
+    // Without VERSE_WITH_OIDN nothing here is created: the display shader's
+    // PTDenoiseEnabled uniform then stays at its default 0 and the plain progressive
+    // average of the accumulation is shown, exactly as before
+    _stageW = w; _stageH = h;
+#ifdef VERSE_WITH_OIDN
+    _ptDenoiseEnabled = new osg::Uniform("PTDenoiseEnabled", 0.0f);
+    _displayStage->applyUniform(_ptDenoiseEnabled.get());
+    _denoiseTexture = new osg::Texture2D;
+    _denoiseTexture->setInternalFormat(GL_RGB32F_ARB);
+    // The denoised snapshot has the stage dimensions (e.g. 2560x1600): keep it NPOT,
+    // OSG's default resize hint would scale it to a power-of-two square, destroying
+    // the aspect ratio of the shown image
+    _denoiseTexture->setResizeNonPowerOfTwoHint(false);
+    _denoiseTexture->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR);
+    _denoiseTexture->setFilter(osg::Texture::MAG_FILTER, osg::Texture::LINEAR);
+    _denoiseTexture->setWrap(osg::Texture::WRAP_S, osg::Texture::CLAMP_TO_EDGE);
+    _denoiseTexture->setWrap(osg::Texture::WRAP_T, osg::Texture::CLAMP_TO_EDGE);
+    _displayStage->applyTexture(_denoiseTexture.get(), "DenoisedBuffer", 1);
+    if (initDenoiser() && _denoiseEnabled)
+        _displayStage->camera->setPreDrawCallback(new PathTracingDenoiseCallback(this));
+#endif  // VERSE_WITH_OIDN
+
     _updater = new PathTracingUpdater(this, view->getCamera());
     view->getCamera()->addUpdateCallback(_updater.get());
 
@@ -856,5 +1170,43 @@ void PipelinePathTracing::updateFrame(osg::Camera* mainCam)
 
     _ptFrameCountTrace->set(_frameCount);
     _ptFrameCountDisplay->set(_frameCount + 2);
+
+    // Denoising decision (all flags are consumed later in the same frame, before the
+    // cull of the display stage): show the denoised snapshot only while the progressive
+    // accumulation has not converged yet, then hand back to the raw average.
+    // Without VERSE_WITH_OIDN the flags just stay false: the display shader's
+    // PTDenoiseEnabled uniform is absent (default 0), so the raw average is shown
+#ifdef VERSE_WITH_OIDN
+    int totalSamples = _frameCount + 2;
+    bool denoiseActive = (_oidn && _denoiseEnabled && _denoiseSampleLimit > 0);
+    _denoiseShow = false; _denoiseUpload = false; _denoiseRequest = false;
+    float dnWeight = 0.0f;
+    if (denoiseActive)
+    {
+        if (totalSamples <= _denoiseSampleLimit) _denoiseRequest = true;
+        bool fresh = false;
+        { std::lock_guard<std::mutex> lk(_oidn->mutex); fresh = _oidn->hasResult; }
+        if (fresh)
+        {
+            if (snapshotMatchesView())
+            {
+                // Blend the denoised snapshot out smoothly as the raw average converges:
+                // a hard switch at the sample limit would pop between the smooth and the
+                // noisy image. The snapshot is one frame old but the view is static then
+                float t = (2.0f * _denoiseSampleLimit - totalSamples) / (float)_denoiseSampleLimit;
+                dnWeight = (t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t));
+                if (dnWeight > 0.0f) _denoiseShow = _denoiseUpload = true;
+            }
+            else
+            {   // Stale snapshot from an older camera pose (denoising takes much longer
+                // than a frame while dragging): showing it would make the image jump
+                // back to the old view. Drop it and keep the raw progressive average
+                std::lock_guard<std::mutex> lk(_oidn->mutex);
+                _oidn->hasResult = false;
+            }
+        }
+    }
+    if (_ptDenoiseEnabled.valid()) _ptDenoiseEnabled->set(dnWeight);
+#endif  // VERSE_WITH_OIDN
     _frameCount += 2;
 }

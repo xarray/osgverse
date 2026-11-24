@@ -7,6 +7,7 @@
 | Effekseer        | Depended | > 1.70e   | Animation          | MIT          | https://github.com/effekseer/Effekseer |
 | FFmpeg           | Depended | > 6.0     | verse_ffmpeg       | LGPL         | https://github.com/FFmpeg/FFmpeg |
 | GGML             | Depended | > 0.13    | AI                 | MIT          | https://github.com/ggml-org/ggml |
+| OIDN             | Depended | > 2.0     | Pipeline (path tracing) | Apache2 | https://github.com/RenderKit/oidn |
 | libDraco         | Depended | > 1.5     | ReaderWriter       | Apache2      | https://github.com/google/draco |
 | libCEF           | Depended | > 127.3   | Animation          | BSD          | https://github.com/chromiumembedded/cef |
 | libosmium        | Depended | > 2.11    | verse_osm          | Boost        | https://github.com/osmcode/libosmium |
@@ -134,6 +135,7 @@
 | mimalloc         | (Linux) apt-get install libmimalloc-dev |
 | netCDF-C         | (Linux) apt-get install libnetcdf-dev |
 | NVIDIA Video SDK | Download from https://developer.nvidia.com/video-codec-sdk |
+| OIDN             | Download from https://github.com/RenderKit/oidn/releases, copy include/lib/bin into Dependencies/<arch>/<toolset> |
 | ODBC             | (Linux) apt-get install unixodbc-dev |
 | OpenVDB          | (Win) vcpkg install openvdb (Linux) apt-get install libopenvdb-dev libboost-dev |
 | osgEarth         | Manually Compile from source |

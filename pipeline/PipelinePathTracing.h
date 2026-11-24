@@ -4,6 +4,7 @@
 #include "Pipeline.h"
 #include "PathTracingMaterial.h"
 #include <osg/TextureBuffer>
+#include <osg/Texture2D>
 #include <osg/MatrixTransform>
 
 namespace osgVerse
@@ -64,6 +65,19 @@ namespace osgVerse
         /** Linear exposure multiplier of the display pass */
         void setExposure(float e) { _exposure = e; }
 
+        /** Real-time denoising with Intel Open Image Denoise. Available only when the
+            OIDN dependency is found at build time (VERSE_WITH_OIDN), enabled by default
+            then. While the accumulation is not converged yet (camera moving or sample
+            count below denoiseSampleLimit), the display shows the denoised snapshot of
+            the previous frame, computed asynchronously on a CPU worker thread; once the
+            progressive average converges, the raw accumulation is shown again */
+        bool isDenoiseAvailable() const;
+        void setDenoiseEnabled(bool b);
+        bool isDenoiseEnabled() const { return _denoiseEnabled; }
+        /** Total sample count below which the denoiser output is preferred (<= 0 disables) */
+        void setDenoiseSampleLimit(int n) { _denoiseSampleLimit = n; }
+        int getDenoiseSampleLimit() const { return _denoiseSampleLimit; }
+
         /** Discard the accumulated image (called automatically on camera moves) */
         void resetAccumulation() { _frameCount = 0; }
 
@@ -86,10 +100,29 @@ namespace osgVerse
 
     protected:
         friend class PathTracingUpdater;
+        friend class PathTracingDenoiseCallback;
         bool rebuildSceneData();
         void updateFrame(osg::Camera* mainCam);
         void updateTbo(osg::TextureBuffer* tbo, const std::vector<float>& data);
         void applyCommonUniforms(Pipeline::Stage* stage, bool display);
+        bool initDenoiser();
+        void denoiseFrame(const osg::GraphicsContext* gc);
+        /** True if the last finished denoised snapshot was computed for the current
+            camera pose; stale snapshots must not be shown while the camera moves */
+        bool snapshotMatchesView() const;
+
+        /** Opaque OIDN worker state (device, filter, buffers, worker thread); only
+            defined when compiled with VERSE_WITH_OIDN, otherwise always NULL */
+        struct OidnData;
+        OidnData* _oidn;
+        bool _denoiseEnabled;
+        int _denoiseSampleLimit;
+        bool _denoiseShow;      // the current frame's cull shows the denoised snapshot
+        bool _denoiseUpload;    // ... and its data must be uploaded in the pre-draw callback
+        bool _denoiseRequest;   // a new denoising job may be enqueued this frame
+        osg::ref_ptr<osg::Uniform> _ptDenoiseEnabled;
+        osg::ref_ptr<osg::Texture2D> _denoiseTexture;
+        int _stageW, _stageH;
 
         osg::ref_ptr<osg::Node> _scene;
         osg::ref_ptr<osg::NodeCallback> _updater;

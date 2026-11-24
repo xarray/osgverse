@@ -242,6 +242,13 @@ int main(int argc, char** argv)
     pipeline->setSkyColor(osg::Vec3(0.02f, 0.02f, 0.025f));
     pipeline->setMaxBounces(4);
     pipeline->setExposure(useCornell ? 1.5f : 2.0f);
+    // Real-time OIDN denoising is enabled by default when the dependency is compiled
+    // in; --pt-no-denoise restores the raw progressive image for A/B comparison
+    if (arguments.read("--pt-no-denoise")) pipeline->setDenoiseEnabled(false);
+    OSG_NOTICE << "[PathTrace] Denoising: "
+               << (!pipeline->isDenoiseAvailable() ? "unavailable (no OIDN)"
+                   : (pipeline->isDenoiseEnabled() ? "on" : "off (requested)"))
+               << std::endl;
     if (!pipeline->setup(&viewer, winW, winH, gc))
     {
         OSG_FATAL << "[PathTrace] Failed to set up the path-tracing pipeline" << std::endl;
