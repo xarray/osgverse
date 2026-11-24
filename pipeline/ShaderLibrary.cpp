@@ -447,6 +447,7 @@ void ShaderLibrary::processIncludes(osg::Shader& shader, const osgDB::ReaderWrit
         if (!innerShader) innerShader = osgDB::readRefShaderFile(SHADER_DIR + filename, options);
         if (!innerShader) innerShader = osgDB::readRefShaderFile(SHADER_DIR + "deferred/" + filename, options);
         if (!innerShader) innerShader = osgDB::readRefShaderFile(SHADER_DIR + "forward/" + filename, options);
+        if (!innerShader) innerShader = osgDB::readRefShaderFile(SHADER_DIR + "nature/" + filename, options);
         if (innerShader.valid())
         {
             if (!startOfIncludeMarker.empty())

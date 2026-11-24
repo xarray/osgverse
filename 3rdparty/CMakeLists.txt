@@ -625,6 +625,13 @@ SOURCE_GROUP("Trellis2 Files" FILES ${TRELLIS2_SOURCE_FILES})
 SOURCE_GROUP("Tweeny Files" FILES ${TWEENY_SOURCE_FILES})
 #######################
 
+SET(SPLITBVH_SOURCE_FILES
+    split_bvh/bbox.cpp split_bvh/bbox.h split_bvh/bvh.cpp split_bvh/bvh.h
+    split_bvh/bvh_translator.cpp split_bvh/bvh_translator.h
+    split_bvh/split_bvh.cpp split_bvh/split_bvh.h
+    split_bvh/Vec2.h split_bvh/Vec3.h split_bvh/Vec4.h split_bvh/Mat4.h split_bvh/MathUtils.h
+)
+
 SET(LIB_NAME osgVerseDependency)
 SET(LIBRARY_FILES
 	tiny_obj_loader.h tiny_gltf.h picojson.h nanoflann.hpp exprtk.hpp mio.hpp any.hpp VHACD.h RTree.h
@@ -641,6 +648,7 @@ SET(LIBRARY_FILES
     ${LIBHV_SOURCE_FILES} ${MBEDTLS_SOURCE_FILES} ${MESHOPTIMIZER_SOURCE_FILES} ${METIS_SOURCE_FILES} ${NORMALMAP_SOURCE_FILES}
     ${OPENCHISEL_SOURCE_FILES} ${OZZ_SOURCE_FILES} ${PINYIN_SOURCE_FILES} ${PMP_MCUT_SOURCE_FILES} ${RECAST_SOURCE_FILES}
     ${RLOTTIE_SOURCE_FILES} ${SHAPELIB_SOURCE_FILES} ${SMPLXPP_SOURCE_FILES} ${SPZ_SOURCE_FILES} ${TINYSPLINE_SOURCE_FILES}
+    ${SPLITBVH_SOURCE_FILES}
     ${TWEENY_SOURCE_FILES}
 )
 
@@ -769,7 +777,7 @@ ELSEIF(VERSE_USE_EXTERNAL_GLES3)
 ENDIF()
 
 INCLUDE_DIRECTORIES(libhv libhv/all libhv/mbedtls imgui flatgeobuf stb ozz leveldb ktx ktx/basisu/zstd ktx/dfdutils
-                    metis/gklib recastnavigation/Detour rlottie rlottie/vector nanobind smplxpp spz
+                    metis/gklib recastnavigation/Detour rlottie rlottie/vector nanobind smplxpp spz split_bvh
                     thorvg/inc thorvg/src/common thorvg/src/renderer thorvg/src/renderer/cpu_engine
                     thorvg/src/modules/raw thorvg/src/modules/sfnt thorvg/src/modules/svg
                     Discregrid GaussForge "${CMAKE_BINARY_DIR}/3rdparty/leveldb"

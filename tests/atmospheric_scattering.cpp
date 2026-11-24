@@ -314,7 +314,7 @@ protected:
             {
                 return std::string(combine_scattering_textures ? "#define COMBINED_SCATTERING_TEXTURES\n" : "") +
                        std::string(precompute_illuminance ? "" : "#define RADIANCE_API_ENABLED\n") +
-                       "#include \"atmospheric_scattering.module.glsl\"\n" +
+                       "#include \"nature/atmospheric_scattering.module.glsl\"\n" +
                     "const AtmosphereParameters ATMOSPHERE = AtmosphereParameters(\n" +
                         vec_to_string(solar_irradiance, lambdas, 1.0) + ",\n" +
                         std::to_string(sun_angular_radius) + ",\n" +

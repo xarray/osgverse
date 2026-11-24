@@ -140,8 +140,8 @@ osg::Node* createEarthWithSkyAndOcean(osgViewer::Viewer* viewer, osg::Group* roo
     osg::Texture* defTex0 = osgVerse::createDefaultTexture(osg::Vec4(1.0f, 1.0f, 1.0f, 1.0f));
     osg::Texture* defTex1 = osgVerse::createDefaultTexture(osg::Vec4(0.0f, 0.0f, 0.0f, 0.0f));
     g_earthRenderingUtils.applyToGlobe(earthCamera->getOrCreateStateSet(), defTex0, defTex0, defTex1,
-            osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "scattering_globe.vert.glsl"),
-            osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "scattering_globe.frag.glsl"));
+            osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "nature/scattering_globe.vert.glsl"),
+            osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "nature/scattering_globe.frag.glsl"));
     osgVerse::ShaderLibrary::instance()->updateProgram(*earthCamera->getStateSet());
     root->addChild(earthCamera);
 
@@ -150,8 +150,8 @@ osg::Node* createEarthWithSkyAndOcean(osgViewer::Viewer* viewer, osg::Group* roo
     osg::Camera* skyAndGlobeCamera = osgVerse::createRTTCamera(
         osg::Camera::COLOR_BUFFER0, mergedGlobeBuffer.get(), NULL, true);
     g_earthRenderingUtils.applyToAtmosphere(skyAndGlobeCamera->getOrCreateStateSet(), earthColorBuffer.get(),
-            osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "scattering_sky.vert.glsl"),
-            osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "scattering_sky.frag.glsl"));
+            osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "nature/scattering_sky.vert.glsl"),
+            osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "nature/scattering_sky.frag.glsl"));
     osgVerse::ShaderLibrary::instance()->updateProgram(*skyAndGlobeCamera->getStateSet());
     root->addChild(skyAndGlobeCamera);
 
@@ -170,8 +170,8 @@ osg::Node* createEarthWithSkyAndOcean(osgViewer::Viewer* viewer, osg::Group* roo
     float seaRoughness = 0.0f;
     g_earthRenderingUtils.applyToOcean(oceanCamera->getOrCreateStateSet(),
             earthMaskBuffer.get(), g_earthRenderingUtils.createOceanWaves(seaRoughness),
-            osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "global_ocean.vert.glsl"),
-            osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "global_ocean.frag.glsl"));
+            osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "nature/global_ocean.vert.glsl"),
+            osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "nature/global_ocean.frag.glsl"));
     osgVerse::ShaderLibrary::instance()->updateProgram(*oceanCamera->getStateSet());
     root->addChild(oceanCamera);
 

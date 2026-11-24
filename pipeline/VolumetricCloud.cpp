@@ -555,7 +555,8 @@ osg::Uniform* VolumetricCloud::findUniform(const std::string& name) const
 osg::Shader* VolumetricCloud::loadShader(osg::Shader::Type type, const std::string& file)
 {
     std::string fullFile = file;
-    if (fullFile.find('/') == std::string::npos) fullFile = SHADER_DIR + file;
+    if (fullFile.find(':') == std::string::npos && fullFile[0] != '/' && fullFile[0] != '\\')
+        fullFile = SHADER_DIR + file;  // SHADER_DIR-relative names may include subdirectories
     osg::ref_ptr<osg::Shader> shader = osgDB::readShaderFile(type, fullFile);
     if (!shader.valid())
     {
@@ -582,8 +583,8 @@ void VolumetricCloud::initialize()
     if (!_weatherVolume.valid()) createWeatherVolume();
     createUniforms();
 
-    osg::ref_ptr<osg::Shader> vs = loadShader(osg::Shader::VERTEX, "cloud_raymarch.vert.glsl");
-    osg::ref_ptr<osg::Shader> fs = loadShader(osg::Shader::FRAGMENT, "cloud_raymarch.frag.glsl");
+    osg::ref_ptr<osg::Shader> vs = loadShader(osg::Shader::VERTEX, "nature/cloud_raymarch.vert.glsl");
+    osg::ref_ptr<osg::Shader> fs = loadShader(osg::Shader::FRAGMENT, "nature/cloud_raymarch.frag.glsl");
     if (vs.valid() && fs.valid())
     {
         _raymarchProgram = new osg::Program;
@@ -636,9 +637,9 @@ osg::Camera* VolumetricCloud::createCloudPass(osg::Texture* sceneDepth, int widt
     {
         if (!_raymarchAtmoProgram.valid())
         {
-            osg::ref_ptr<osg::Shader> vs = loadShader(osg::Shader::VERTEX, "cloud_raymarch.vert.glsl");
+            osg::ref_ptr<osg::Shader> vs = loadShader(osg::Shader::VERTEX, "nature/cloud_raymarch.vert.glsl");
             osg::ref_ptr<osg::Shader> fs = loadShader(osg::Shader::FRAGMENT,
-                                                      "cloud_raymarch_atmosphere.frag.glsl");
+                                                      "nature/cloud_raymarch_atmosphere.frag.glsl");
             if (vs.valid() && fs.valid())
             {
                 _raymarchAtmoProgram = new osg::Program;
@@ -694,8 +695,8 @@ osg::Program* VolumetricCloud::applyComposite(osg::StateSet* ss, osg::Texture* s
     (void)refPipeline;
     if (!_compositeProgram.valid())
     {
-        osg::ref_ptr<osg::Shader> vs = loadShader(osg::Shader::VERTEX, "cloud_composite.vert.glsl");
-        osg::ref_ptr<osg::Shader> fs = loadShader(osg::Shader::FRAGMENT, "cloud_composite.frag.glsl");
+        osg::ref_ptr<osg::Shader> vs = loadShader(osg::Shader::VERTEX, "nature/cloud_composite.vert.glsl");
+        osg::ref_ptr<osg::Shader> fs = loadShader(osg::Shader::FRAGMENT, "nature/cloud_composite.frag.glsl");
         if (!vs.valid() || !fs.valid()) return NULL;
         _compositeProgram = new osg::Program;
         _compositeProgram->addShader(vs.get());

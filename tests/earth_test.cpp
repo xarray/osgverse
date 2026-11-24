@@ -392,8 +392,8 @@ int main(int argc, char** argv)
             osg::Texture* defTex0 = osgVerse::createDefaultTexture(osg::Vec4(1.0f, 1.0f, 1.0f, 1.0f));
             osg::Texture* defTex1 = osgVerse::createDefaultTexture(osg::Vec4(0.0f, 0.0f, 0.0f, 0.0f));
             earthRenderingUtils.applyToGlobe(earthCamera->getOrCreateStateSet(), defTex0, defTex0, defTex1,
-                    osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "scattering_globe.vert.glsl"),
-                    osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "scattering_globe.frag.glsl"));
+                    osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "nature/scattering_globe.vert.glsl"),
+                    osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "nature/scattering_globe.frag.glsl"));
             root->addChild(earthCamera);
 
             // Merge atmosphere with earth color and render them on a screen quad
@@ -404,8 +404,8 @@ int main(int argc, char** argv)
                 osg::Camera* skyAndGlobeCamera = osgVerse::createRTTCamera(
                     osg::Camera::COLOR_BUFFER0, mergedGlobeBuffer.get(), NULL, true);
                 earthRenderingUtils.applyToAtmosphere(skyAndGlobeCamera->getOrCreateStateSet(), earthColorBuffer.get(),
-                        osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "scattering_sky.vert.glsl"),
-                        osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "scattering_sky.frag.glsl"));
+                        osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "nature/scattering_sky.vert.glsl"),
+                        osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "nature/scattering_sky.frag.glsl"));
                 root->addChild(skyAndGlobeCamera);
             }
 
@@ -453,8 +453,8 @@ int main(int argc, char** argv)
                 float seaRoughness = 0.0f;
                 earthRenderingUtils.applyToOcean(oceanCamera->getOrCreateStateSet(),
                         earthMaskBuffer.get(), earthRenderingUtils.createOceanWaves(seaRoughness),
-                        osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "global_ocean.vert.glsl"),
-                        osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "global_ocean.frag.glsl"));
+                        osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "nature/global_ocean.vert.glsl"),
+                        osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "nature/global_ocean.frag.glsl"));
                 root->addChild(oceanCamera);
             }
 

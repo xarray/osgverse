@@ -4,6 +4,7 @@ SET(LIBRARY_INCLUDE_FILES
     HistoryBufferCallback.h ResourceManager.h LightDrawable.h SkyBox.h NodeSelector.h MultiEffectNode.h
     ExternalTexture2D.h SymbolManager.h Drawer2D.h IncrementalCompiler.h IntersectionManager.h Rasterizer.h
     ShaderLibrary.h RenderCallbackXR.h NISUpscaler.h Allocator.h VolumetricCloud.h CSGNode.h
+    PipelinePathTracing.h PathTracingMaterial.h
     Utilities.h Global.h PerfProfiler.h PerfAnalyzer.h
 )
 SET(VSM_INCLUDE_FILES
@@ -16,6 +17,7 @@ SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES} ${VSM_INCLUDE_FILES}
     SkyBox.cpp NodeSelector.cpp MultiEffectNode.cpp SymbolManager.cpp Drawer2D.cpp IncrementalCompiler.cpp
     IntersectionManager.cpp Rasterizer.cpp ShaderLibrary.cpp RenderCallbackXR.cpp ExternalTexture2D.cpp
     NISUpscaler.cpp VolumetricCloud.cpp CSGNode.cpp CSGNodeRenderer.cpp ResourceManager.cpp
+    PipelinePathTracing.cpp PathTracingMaterial.cpp
     Utilities.cpp UtilitiesEx.cpp PerfProfiler.cpp PerfAnalyzer.cpp
     vsm/VirtualShadowPageTable.cpp vsm/VirtualShadowTilePool.cpp vsm/VirtualShadowScheduler.cpp
     vsm/VirtualShadowMap.cpp vsm/VirtualShadowPageRenderer.cpp
