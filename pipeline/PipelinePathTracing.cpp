@@ -12,7 +12,17 @@
 #include <mutex>
 #include <thread>
 
-#ifdef VERSE_WITH_OIDN
+/** All denoising code uses this macro rather than VERSE_WITH_OIDN directly: the
+    OIDN snapshot readback needs glGetTexImage, which does not exist in GLES (any
+    version), so on GLES builds the denoiser is compiled out and the pipeline
+    keeps the plain progressive display (the path tracer itself is unaffected:
+    it needs only TBOs, available in GLES 3.2) */
+#if defined(VERSE_WITH_OIDN) && !defined(OSG_GLES2_AVAILABLE) && \
+    !defined(OSG_GLES3_AVAILABLE) && !defined(OSG_GLES1_AVAILABLE)
+#   define VERSE_PT_DENOISER 1
+#endif
+
+#ifdef VERSE_PT_DENOISER
 #   include <OpenImageDenoise/oidn.h>
 #endif
 
@@ -435,8 +445,9 @@ namespace osgVerse
         the render thread (GL readback of the accumulation) and drained by a background
         thread, so the denoising runs in parallel with the GPU path tracing.
         Compiled only when the OIDN dependency was found; without it the pipeline
-        falls back to the plain progressive display */
-#ifdef VERSE_WITH_OIDN
+        falls back to the plain progressive display. GLES builds compile all of this
+        out (no glGetTexImage for the readback), see VERSE_PT_DENOISER above */
+#ifdef VERSE_PT_DENOISER
     struct PipelinePathTracing::OidnData
     {
         OIDNDevice device = nullptr;
@@ -553,7 +564,7 @@ namespace osgVerse
             }
         }
     };
-#endif  // VERSE_WITH_OIDN
+#endif  // VERSE_PT_DENOISER
 
     /** Pre-draw callback of the display stage: uploads the finished denoised snapshot
         into the texture shown by the display shader, then queues a new snapshot.
@@ -590,14 +601,14 @@ PipelinePathTracing::PipelinePathTracing(int glContextVer, int glslVer)
 
 PipelinePathTracing::~PipelinePathTracing()
 {
-#ifdef VERSE_WITH_OIDN
+#ifdef VERSE_PT_DENOISER
     delete _oidn;   // OidnData is a complete type only when OIDN is compiled in
 #endif
 }
 
 bool PipelinePathTracing::isDenoiseAvailable() const
 {
-#ifdef VERSE_WITH_OIDN
+#ifdef VERSE_PT_DENOISER
     return true;    // compiled with OIDN support; available even before setup()
 #else
     return false;   // no OIDN dependency: the pipeline keeps the plain progressive path
@@ -617,7 +628,7 @@ void PipelinePathTracing::setDenoiseEnabled(bool b)
 
 bool PipelinePathTracing::initDenoiser()
 {
-#ifdef VERSE_WITH_OIDN
+#ifdef VERSE_PT_DENOISER
     if (_oidn) return true;
     OidnData* d = new OidnData;
     d->device = oidnNewDevice(OIDN_DEVICE_TYPE_CPU);
@@ -634,6 +645,13 @@ bool PipelinePathTracing::initDenoiser()
                << "show denoised output while samples <= " << _denoiseSampleLimit << ")"
                << std::endl;
     return true;
+#elif defined(VERSE_WITH_OIDN)
+    // OIDN is compiled in but this is a GLES build: the snapshot readback uses
+    // glGetTexImage, which GLES does not provide (see VERSE_PT_DENOISER above)
+    OSG_NOTICE << "[PipelinePathTracing] Denoising disabled on GLES builds "
+               << "(glGetTexImage is unavailable); using the plain progressive image"
+               << std::endl;
+    return false;
 #else
     return false;
 #endif
@@ -641,7 +659,7 @@ bool PipelinePathTracing::initDenoiser()
 
 void PipelinePathTracing::denoiseFrame(const osg::GraphicsContext* gc)
 {
-#ifdef VERSE_WITH_OIDN
+#ifdef VERSE_PT_DENOISER
     if (!_oidn || !gc || !gc->getState()) return;
     int ctx = gc->getState()->getContextID();
     OidnData* d = _oidn;
@@ -714,7 +732,7 @@ void PipelinePathTracing::denoiseFrame(const osg::GraphicsContext* gc)
 
 bool PipelinePathTracing::snapshotMatchesView() const
 {
-#ifdef VERSE_WITH_OIDN
+#ifdef VERSE_PT_DENOISER
     const OidnData* d = _oidn;
     if (!d) return false;
     osg::Vec3 jobPos(d->jobPos[0], d->jobPos[1], d->jobPos[2]);
@@ -1076,11 +1094,12 @@ bool PipelinePathTracing::setup(osgViewer::View* view, int w, int h,
     // OIDN real-time denoising (optional dependency): the display stage reads both the
     // raw accumulation and the denoised snapshot of the previous frame; a pre-draw
     // callback uploads/queues snapshots on the render thread while a CPU worker denoises.
-    // Without VERSE_WITH_OIDN nothing here is created: the display shader's
-    // PTDenoiseEnabled uniform then stays at its default 0 and the plain progressive
+    // Without VERSE_PT_DENOISER (no OIDN, or a GLES build) nothing here is created:
+    // the display shader's PTDenoiseEnabled uniform then stays at its default 0 and
+    // the plain progressive
     // average of the accumulation is shown, exactly as before
     _stageW = w; _stageH = h;
-#ifdef VERSE_WITH_OIDN
+#ifdef VERSE_PT_DENOISER
     _ptDenoiseEnabled = new osg::Uniform("PTDenoiseEnabled", 0.0f);
     _displayStage->applyUniform(_ptDenoiseEnabled.get());
     _denoiseTexture = new osg::Texture2D;
@@ -1096,7 +1115,7 @@ bool PipelinePathTracing::setup(osgViewer::View* view, int w, int h,
     _displayStage->applyTexture(_denoiseTexture.get(), "DenoisedBuffer", 1);
     if (initDenoiser() && _denoiseEnabled)
         _displayStage->camera->setPreDrawCallback(new PathTracingDenoiseCallback(this));
-#endif  // VERSE_WITH_OIDN
+#endif  // VERSE_PT_DENOISER
 
     _updater = new PathTracingUpdater(this, view->getCamera());
     view->getCamera()->addUpdateCallback(_updater.get());
@@ -1174,9 +1193,9 @@ void PipelinePathTracing::updateFrame(osg::Camera* mainCam)
     // Denoising decision (all flags are consumed later in the same frame, before the
     // cull of the display stage): show the denoised snapshot only while the progressive
     // accumulation has not converged yet, then hand back to the raw average.
-    // Without VERSE_WITH_OIDN the flags just stay false: the display shader's
+    // Without VERSE_PT_DENOISER the flags just stay false: the display shader's
     // PTDenoiseEnabled uniform is absent (default 0), so the raw average is shown
-#ifdef VERSE_WITH_OIDN
+#ifdef VERSE_PT_DENOISER
     int totalSamples = _frameCount + 2;
     bool denoiseActive = (_oidn && _denoiseEnabled && _denoiseSampleLimit > 0);
     _denoiseShow = false; _denoiseUpload = false; _denoiseRequest = false;
@@ -1207,6 +1226,6 @@ void PipelinePathTracing::updateFrame(osg::Camera* mainCam)
         }
     }
     if (_ptDenoiseEnabled.valid()) _ptDenoiseEnabled->set(dnWeight);
-#endif  // VERSE_WITH_OIDN
+#endif  // VERSE_PT_DENOISER
     _frameCount += 2;
 }

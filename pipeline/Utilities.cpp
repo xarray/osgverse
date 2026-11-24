@@ -342,6 +342,17 @@ namespace osgVerse
         regObject->addFileExtensionAlias("rseq", "verse_image");
         regObject->addFileExtensionAlias("jpg", "verse_image");
         regObject->addFileExtensionAlias("jpeg", "verse_image");
+        // BIM formats (osgdb_bim, based on bim_reader)
+        regObject->addFileExtensionAlias("ifc", "verse_bim");
+        regObject->addFileExtensionAlias("ifczip", "verse_bim");
+        regObject->addFileExtensionAlias("nwc", "verse_bim");
+        regObject->addFileExtensionAlias("nwd", "verse_bim");
+        regObject->addFileExtensionAlias("nwf", "verse_bim");
+        regObject->addFileExtensionAlias("rvt", "verse_bim");
+        regObject->addFileExtensionAlias("rfa", "verse_bim");
+        regObject->addFileExtensionAlias("dwg", "verse_bim");
+        regObject->addFileExtensionAlias("dxf", "verse_bim");
+        regObject->addFileExtensionAlias("svf", "verse_bim");
 #if defined(VERSE_WASM) || defined(VERSE_ANDROID) || defined(VERSE_IOS)
         regObject->addFileExtensionAlias("png", "verse_image");
         regObject->addFileExtensionAlias("psd", "verse_image");

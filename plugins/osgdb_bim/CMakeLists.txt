@@ -1,0 +1,100 @@
+# BIM reader/writer plugin based on the bim_reader library
+# (IFC / NWC / NWD / NWF / RVT / RFA / DWG / DXF / SVF).
+# The library lives in the git submodule helpers/bim_reader; if it was not
+# cloned, this plugin (and its core static library) are skipped with a notice.
+
+SET(BIM_READER_DIR "${CMAKE_SOURCE_DIR}/helpers/bim_reader")
+SET(VERSE_WITH_BIM_READER ON)
+
+IF(NOT EXISTS "${BIM_READER_DIR}/include/bim/BimReader.h")
+    MESSAGE(STATUS
+        "[osgVerse] helpers/bim_reader submodule not found, osgdb_bim will be skipped. "
+        "Run 'git submodule update --init --recursive' to enable BIM support.")
+    SET(VERSE_WITH_BIM_READER OFF)
+ENDIF()
+
+IF(VERSE_WITH_BIM_READER AND NOT VERSE_SUPPORT_CPP17)
+    MESSAGE(STATUS "[osgVerse] bim_reader requires C++17, osgdb_bim will be skipped.")
+    SET(VERSE_WITH_BIM_READER OFF)
+ENDIF()
+
+IF(VERSE_WITH_BIM_READER AND NOT VERSE_WITH_COMMON_LIBRARIES)
+    # bim_reader needs zlib (NWC/NWD compressed blocks, Revit gzip, ifczip)
+    FIND_PACKAGE(ZLIB QUIET)
+    IF(NOT ZLIB_FOUND)
+        MESSAGE(STATUS "[osgVerse] zlib not found, osgdb_bim will be skipped.")
+        SET(VERSE_WITH_BIM_READER OFF)
+    ENDIF()
+ENDIF()
+
+IF(NOT VERSE_WITH_BIM_READER)
+    RETURN()
+ENDIF()
+
+######################################### bim_reader core (static library)
+FILE(GLOB_RECURSE BIM_READER_SOURCES CONFIGURE_DEPENDS
+    "${BIM_READER_DIR}/src/core/*.cpp"
+    "${BIM_READER_DIR}/src/ifc/*.cpp"
+    "${BIM_READER_DIR}/src/nwc/*.cpp"
+    "${BIM_READER_DIR}/src/rvt/*.cpp"
+    "${BIM_READER_DIR}/src/dwg/*.cpp"
+    "${BIM_READER_DIR}/src/dxf/*.cpp"
+    "${BIM_READER_DIR}/src/svf/*.cpp"
+    "${BIM_READER_DIR}/src/write/*.cpp")
+
+ADD_LIBRARY(bim_reader_core STATIC ${BIM_READER_SOURCES})
+SET_PROPERTY(TARGET bim_reader_core PROPERTY FOLDER "PLUGINS")
+SET_PROPERTY(TARGET bim_reader_core PROPERTY CXX_STANDARD 17)
+SET_PROPERTY(TARGET bim_reader_core PROPERTY POSITION_INDEPENDENT_CODE ON)
+TARGET_INCLUDE_DIRECTORIES(bim_reader_core
+    PUBLIC "${BIM_READER_DIR}/include" "${CMAKE_SOURCE_DIR}/3rdparty"
+    PRIVATE "${BIM_READER_DIR}/src")
+TARGET_COMPILE_DEFINITIONS(bim_reader_core PRIVATE BIM_DATA_DIR="${BIM_READER_DIR}/data")
+IF(MSVC)
+    # bim_reader sources are UTF-8 (no BOM); MSVC would otherwise decode them with
+    # the system ANSI codepage and break CJK string literals.
+    TARGET_COMPILE_OPTIONS(bim_reader_core PRIVATE /utf-8 /W3)
+ELSE()
+    TARGET_COMPILE_OPTIONS(bim_reader_core PRIVATE -Wall -Wextra
+        -Wno-unused-parameter -Wno-deprecated-copy)
+ENDIF()
+
+IF(VERSE_WITH_COMMON_LIBRARIES)
+    TARGET_LINK_LIBRARIES(bim_reader_core PUBLIC zlib)
+    TARGET_INCLUDE_DIRECTORIES(bim_reader_core PRIVATE ${THIRDPARTY_INCLUDE_DIRS})
+ELSE()
+    TARGET_LINK_LIBRARIES(bim_reader_core PUBLIC ZLIB::ZLIB)
+ENDIF()
+IF(NOT WIN32)
+    FIND_PACKAGE(Threads REQUIRED)
+    TARGET_LINK_LIBRARIES(bim_reader_core PUBLIC Threads::Threads)
+ENDIF()
+
+######################################### osgDB plugin
+SET(LIB_NAME osgdb_verse_bim)
+SET(LIBRARY_FILES
+    ReaderWriterBIM.cpp
+)
+
+SET_PROPERTY(GLOBAL APPEND PROPERTY VERSE_PLUGIN_LIBRARIES "${LIB_NAME}")
+IF(VERSE_STATIC_BUILD)
+    NEW_PLUGIN(${LIB_NAME} STATIC)
+ELSE()
+    NEW_PLUGIN(${LIB_NAME} SHARED)
+ENDIF()
+
+SET_PROPERTY(TARGET ${LIB_NAME} PROPERTY FOLDER "PLUGINS")
+SET_PROPERTY(TARGET ${LIB_NAME} PROPERTY CXX_STANDARD 17)
+TARGET_COMPILE_OPTIONS(${LIB_NAME} PUBLIC -D_SCL_SECURE_NO_WARNINGS)
+TARGET_LINK_LIBRARIES(${LIB_NAME} osgVerseDependency osgVerseReaderWriter bim_reader_core)
+LINK_OSG_LIBRARY(${LIB_NAME} OpenThreads osg osgDB osgUtil)
+
+INSTALL(TARGETS ${LIB_NAME} EXPORT ${LIB_NAME}
+        RUNTIME DESTINATION ${INSTALL_PLUGINDIR} COMPONENT libosgverse
+        LIBRARY DESTINATION ${INSTALL_LIBDIR} COMPONENT libosgverse
+        ARCHIVE DESTINATION ${INSTALL_ARCHIVEDIR} COMPONENT libosgverse-dev)
+IF(NOT VERSE_STATIC_BUILD)
+    IF(MSVC AND VERSE_INSTALL_PDB_FILES)
+        INSTALL(FILES $<TARGET_PDB_FILE:${LIB_NAME}> DESTINATION ${INSTALL_PLUGINDIR} OPTIONAL)
+    ENDIF()
+ENDIF()

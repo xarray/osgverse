@@ -47,7 +47,15 @@ CudaAlgorithm::TextureResource::TextureResource(osg::Texture* tex, int contextID
             glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
             glBindTexture(GL_TEXTURE_2D, 0);
 #else
-            OSG_NOTICE << "[TextureResource] Texture copying not implemented\n";
+            // GLES lacks glGetTexImage: skip the copy and warn only once, the PBO
+            // content stays undefined until the user fills it via map/copy
+            static bool warned = false;
+            if (!warned)
+            {
+                OSG_WARN << "[TextureResource] Copying from the texture is skipped "
+                         << "(glGetTexImage is unavailable on GLES)" << std::endl;
+                warned = true;
+            }
 #endif
         }
     }
@@ -72,7 +80,15 @@ CUdeviceptr CudaAlgorithm::TextureResource::map(size_t& size, int contextID, boo
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         glBindTexture(GL_TEXTURE_2D, 0);
 #else
-        OSG_NOTICE << "[TextureResource] Texture copying not implemented\n";
+        // GLES lacks glGetTexImage: skip the copy and warn only once, the mapped
+        // PBO then holds undefined data
+        static bool warned = false;
+        if (!warned)
+        {
+            OSG_WARN << "[TextureResource] Copying from the texture is skipped "
+                     << "(glGetTexImage is unavailable on GLES)" << std::endl;
+            warned = true;
+        }
 #endif
     }
 

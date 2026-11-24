@@ -66,8 +66,10 @@ namespace osgVerse
         void setExposure(float e) { _exposure = e; }
 
         /** Real-time denoising with Intel Open Image Denoise. Available only when the
-            OIDN dependency is found at build time (VERSE_WITH_OIDN), enabled by default
-            then. While the accumulation is not converged yet (camera moving or sample
+            OIDN dependency is found at build time (VERSE_WITH_OIDN) and the build is
+            not GLES (the snapshot readback needs glGetTexImage, which GLES lacks),
+            enabled by default then. While the accumulation is not converged yet
+            (camera moving or sample
             count below denoiseSampleLimit), the display shows the denoised snapshot of
             the previous frame, computed asynchronously on a CPU worker thread; once the
             progressive average converges, the raw accumulation is shown again */
@@ -112,7 +114,8 @@ namespace osgVerse
         bool snapshotMatchesView() const;
 
         /** Opaque OIDN worker state (device, filter, buffers, worker thread); only
-            defined when compiled with VERSE_WITH_OIDN, otherwise always NULL */
+            defined when compiled with VERSE_WITH_OIDN on a desktop-GL build (see
+            VERSE_PT_DENOISER in PipelinePathTracing.cpp), otherwise always NULL */
         struct OidnData;
         OidnData* _oidn;
         bool _denoiseEnabled;
