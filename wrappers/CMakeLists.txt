@@ -15,7 +15,7 @@ SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES}
     animation/PlayerAnimation.cpp animation/TweenAnimation.cpp animation/BlendShapeAnimation.cpp
     animation/ParticleCloud.cpp animation/ParticleSystemU3D.cpp
     animation/PhysicsEngine.cpp animation/PhysicsUpdateCallback.cpp
-    readerwriter/DracoGeometry.cpp readerwriter/Feature.cpp readerwriter/FeatureCollection.cpp
+    readerwriter/DracoGeometry.cpp readerwriter/MeshOptGeometry.cpp readerwriter/Feature.cpp readerwriter/FeatureCollection.cpp
     readerwriter/TileGeometryHandler.cpp readerwriter/TileCallback.cpp
 )
 

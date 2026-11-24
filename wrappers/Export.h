@@ -21,6 +21,7 @@
     corresponding object file is kept by the linker. Add new wrapper classes to this list. */
 #define USE_VERSE_WRAPPERS() \
     USE_SERIALIZER_WRAPPER(DracoGeometry) \
+    USE_SERIALIZER_WRAPPER(MeshOptGeometry) \
     USE_SERIALIZER_WRAPPER(GaussianGeometry) \
     USE_SERIALIZER_WRAPPER(DynamicPointLine) \
     USE_SERIALIZER_WRAPPER(DynamicPolyline) \
@@ -79,6 +80,10 @@ namespace osgVerse
         UV_QUANTIZATION = 2, NORMAL_QUANTIZATION = 3
     };
     OSGVERSE_WRAPPERS_EXPORT void setEncodingDracoFlag(EncodingDracoFlag flag, int value);
+
+    /** Setup meshopt encoding parameters */
+    enum EncodingMeshOptFlag { MESH_OPT_LEVEL = 0, MESH_OPT_VERSION = 1 };
+    OSGVERSE_WRAPPERS_EXPORT void setEncodingMeshOptFlag(EncodingMeshOptFlag flag, int value);
 
 }
 

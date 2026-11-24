@@ -11,14 +11,39 @@ namespace osgVerse
     class OSGVERSE_RW_EXPORT MeshOptimizer : public osg::Referenced
     {
     public:
-        MeshOptimizer()
+        /** Attribute kinds stored in the meshopt container, in encoding order */
+        enum AttributeKind { POSITION = 0, NORMAL = 1, COLOR = 2, TEXCOORD = 3 };
+        /** Decoding filters as defined by EXT_meshopt_compression */
+        enum Filter { FILTER_NONE = 0, FILTER_OCTAHEDRAL = 1, FILTER_QUATERNION = 2, FILTER_EXPONENTIAL = 3 };
+
+        MeshOptimizer() : _encodeLevel(2), _encodeVersion(-1)
         {}
 
-        bool decodeData(std::istream& in, osg::Geometry* geom);
+        /** Encode a geometry into a self-contained meshopt container (attributes + triangle list) */
         bool encodeData(std::ostream& out, osg::Geometry* geom);
+        /** Decode the meshopt container and replace the geometry's arrays and primitive sets.
+            This is the CPU-side equivalent of EXT_meshopt_compression decoding. */
+        bool decodeData(std::istream& in, osg::Geometry* geom);
+        osg::Geometry* decodeData(std::istream& in);
         bool optimize(osg::Geometry* geom);
 
+        void setEncodeLevel(int lv) { _encodeLevel = lv; }
+        int getEncodeLevel() const { return _encodeLevel; }
+        void setEncodeVersion(int v) { _encodeVersion = v; }
+        int getEncodeVersion() const { return _encodeVersion; }
+
+        /** Low-level decode of one "attributes" block (length-prefixed), EXT_meshopt_compression style */
+        static bool decodeVertexBuffer(std::istream& in, void* dst, size_t count, size_t stride, Filter filter);
+        /** Low-level decode of one "indices"/"triangles" block (length-prefixed) */
+        static bool decodeIndexBuffer(std::istream& in, unsigned int* dst, size_t count, bool sequence = false);
+        /** Low-level encode helpers producing the same length-prefixed blocks */
+        static bool encodeVertexBuffer(std::ostream& out, const void* src, size_t count, size_t stride,
+                                       int level = 2, int version = -1);
+        static bool encodeIndexBuffer(std::ostream& out, const unsigned int* src, size_t count, bool sequence = false);
+
     protected:
+        int _encodeLevel, _encodeVersion;
+
         struct Cluster
         {
             std::vector<unsigned int> indices;
@@ -68,10 +93,21 @@ namespace osgVerse
     public:
         DracoGeometry();
         DracoGeometry(const DracoGeometry& copy,
-                      const osg::CopyOp& op = osg::CopyOp::SHALLOW_COPY);
+                    const osg::CopyOp& op = osg::CopyOp::SHALLOW_COPY);
         DracoGeometry(const osg::Geometry& copy,
-                      const osg::CopyOp& op = osg::CopyOp::SHALLOW_COPY);
+                    const osg::CopyOp& op = osg::CopyOp::SHALLOW_COPY);
         META_Object(osgVerse, DracoGeometry)
+    };
+
+    class OSGVERSE_RW_EXPORT MeshOptGeometry : public osg::Geometry
+    {
+    public:
+        MeshOptGeometry();
+        MeshOptGeometry(const MeshOptGeometry& copy,
+                        const osg::CopyOp& op = osg::CopyOp::SHALLOW_COPY);
+        MeshOptGeometry(const osg::Geometry& copy,
+                        const osg::CopyOp& op = osg::CopyOp::SHALLOW_COPY);
+        META_Object(osgVerse, MeshOptGeometry)
     };
 }
 

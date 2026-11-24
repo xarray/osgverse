@@ -32,12 +32,210 @@ namespace
 
 bool MeshOptimizer::decodeData(std::istream& in, osg::Geometry* geom)
 {
-    return false;
+    if (!geom) return false;
+    unsigned int magic = 0, vertexCount = 0, attrCount = 0;
+    in.read((char*)&magic, 4);
+    if (!in || magic != 0x4D4F5031)  // 'MOP1'
+    { OSG_WARN << "[MeshOptimizer] Invalid meshopt container\n"; return false; }
+    in.read((char*)&vertexCount, 4);
+    in.read((char*)&attrCount, 4);
+    if (!in || vertexCount == 0)
+    { OSG_WARN << "[MeshOptimizer] Invalid meshopt header\n"; return false; }
+
+    std::vector<osg::ref_ptr<osg::Array>> arrays(4);
+    for (unsigned int i = 0; i < attrCount && in; ++i)
+    {
+        unsigned char kind = 0; unsigned int stride = 0;
+        in.read((char*)&kind, 1); in.read((char*)&stride, 4);
+        if (!in || kind > TEXCOORD || stride == 0)
+        { OSG_WARN << "[MeshOptimizer] Invalid meshopt attribute block\n"; return false; }
+
+        std::vector<unsigned char> data(vertexCount * stride);
+        if (!decodeVertexBuffer(in, &data[0], vertexCount, stride, FILTER_NONE)) return false;
+        osg::Array* arr = NULL;
+        switch (stride)
+        {
+        case 4:  arr = new osg::FloatArray(vertexCount); break;
+        case 8:  arr = new osg::Vec2Array(vertexCount); break;
+        case 12: arr = new osg::Vec3Array(vertexCount); break;
+        case 16: arr = new osg::Vec4Array(vertexCount); break;
+        default: arr = new osg::ByteArray(vertexCount); break;
+        }
+        memcpy((void*)arr->getDataPointer(), &data[0], vertexCount * stride);
+        arrays[kind] = arr;
+    }
+
+    unsigned int indexCount = 0;
+    in.read((char*)&indexCount, 4);
+    if (!in || indexCount < 3)
+    { OSG_WARN << "[MeshOptimizer] Invalid meshopt index block\n"; return false; }
+    std::vector<unsigned int> indices(indexCount);
+    if (!decodeIndexBuffer(in, &indices[0], indexCount)) return false;
+
+    // Replace the geometry's data
+    if (arrays[POSITION]) geom->setVertexArray(arrays[POSITION]);
+    if (arrays[TEXCOORD]) geom->setTexCoordArray(0, arrays[TEXCOORD]);
+    if (arrays[NORMAL])
+    {
+        geom->setNormalArray(arrays[NORMAL]);
+        geom->setNormalBinding(osg::Geometry::BIND_PER_VERTEX);
+    }
+    if (arrays[COLOR])
+    {
+        geom->setColorArray(arrays[COLOR]);
+        geom->setColorBinding(osg::Geometry::BIND_PER_VERTEX);
+    }
+
+    geom->removePrimitiveSet(0, geom->getNumPrimitiveSets());
+    if (vertexCount < 65536)
+    {
+        osg::DrawElementsUShort* de = new osg::DrawElementsUShort(GL_TRIANGLES, indexCount);
+        for (unsigned int i = 0; i < indexCount; ++i) (*de)[i] = indices[i];
+        geom->addPrimitiveSet(de);
+    }
+    else
+    {
+        osg::DrawElementsUInt* de = new osg::DrawElementsUInt(GL_TRIANGLES, indexCount);
+        memcpy(&(*de)[0], indices.data(), sizeof(unsigned int) * indexCount);
+        geom->addPrimitiveSet(de);
+    }
+    return true;
+}
+
+osg::Geometry* MeshOptimizer::decodeData(std::istream& in)
+{
+    osg::ref_ptr<osg::Geometry> geom = new osg::Geometry;
+    geom->setUseDisplayList(false);
+    geom->setUseVertexBufferObjects(true);
+    if (decodeData(in, geom.get())) return geom.release();
+    return NULL;
 }
 
 bool MeshOptimizer::encodeData(std::ostream& out, osg::Geometry* geom)
 {
-    return false;
+    if (!geom) return false;
+    osg::TriangleIndexFunctor<CollectFaceOperator> functor;
+    geom->accept(functor);
+    if (functor.triangles.empty())
+    { OSG_WARN << "[MeshOptimizer] No triangles to encode\n"; return false; }
+
+    osg::Vec3Array* va = dynamic_cast<osg::Vec3Array*>(geom->getVertexArray());
+    osg::Vec3Array* na = dynamic_cast<osg::Vec3Array*>(geom->getNormalArray());
+    osg::Vec4Array* ca = dynamic_cast<osg::Vec4Array*>(geom->getColorArray());
+    osg::Vec2Array* ta = dynamic_cast<osg::Vec2Array*>(geom->getTexCoordArray(0));
+    if (!va || va->empty())
+    { OSG_WARN << "[MeshOptimizer] No vertex array to encode\n"; return false; }
+
+    std::vector<std::pair<int, osg::Array*>> attributes;  // (kind, array), fixed order
+    attributes.push_back({ (int)POSITION, va });
+    if (na && na->size() == va->size())
+        attributes.push_back({ (int)NORMAL, na });
+    if (ca && ca->size() == va->size())
+        attributes.push_back({ (int)COLOR, ca });
+    if (ta && ta->size() == va->size())
+        attributes.push_back({ (int)TEXCOORD, ta });
+
+    // Header: 'MOP1' | vertexCount | attrCount
+    unsigned int magic = 0x4D4F5031, vertexCount = va->size(), attrCount = attributes.size();
+    out.write((const char*)&magic, 4);
+    out.write((const char*)&vertexCount, 4);
+    out.write((const char*)&attrCount, 4);
+
+    for (size_t i = 0; i < attributes.size(); ++i)
+    {
+        unsigned int stride = attributes[i].second->getTotalDataSize() /
+                              attributes[i].second->getNumElements();
+        out.put((char)attributes[i].first);
+        out.write((const char*)&stride, 4);
+        if (!encodeVertexBuffer(out, attributes[i].second->getDataPointer(),
+                                vertexCount, stride, _encodeLevel, _encodeVersion))
+        { OSG_WARN << "[MeshOptimizer] Failed encoding attribute " << i << "\n"; return false; }
+    }
+
+    // Triangle list indices
+    unsigned int indexCount = functor.triangles.size() * 3;
+    std::vector<unsigned int> indices(indexCount);
+    memcpy(&indices[0], &functor.triangles[0], indexCount * sizeof(unsigned int));
+    out.write((const char*)&indexCount, 4);
+    return encodeIndexBuffer(out, &indices[0], indexCount);
+}
+
+bool MeshOptimizer::decodeVertexBuffer(std::istream& in, void* dst, size_t count, size_t stride, Filter filter)
+{
+    if (!dst || count == 0 || stride == 0)
+    { OSG_WARN << "[MeshOptimizer] Invalid vertex block parameters\n"; return false; }
+    unsigned int dataLen = 0;
+    in.read((char*)&dataLen, 4);
+    if (!in || dataLen == 0)
+    { OSG_WARN << "[MeshOptimizer] Invalid vertex block size\n"; return false; }
+    std::vector<unsigned char> data(dataLen);
+    in.read((char*)&data[0], dataLen);
+    if (!in)
+    { OSG_WARN << "[MeshOptimizer] Truncated vertex block\n"; return false; }
+    if (meshopt_decodeVertexBuffer(dst, count, stride, &data[0], dataLen) != 0)
+    { OSG_WARN << "[MeshOptimizer] meshopt_decodeVertexBuffer error\n"; return false; }
+
+    switch (filter)  // EXT_meshopt_compression decoding filters, in-place
+    {
+    case FILTER_OCTAHEDRAL:
+        if (stride != 4 && stride != 8) return false;
+        meshopt_decodeFilterOct(dst, count, stride); break;
+    case FILTER_QUATERNION:
+        if (stride != 8) return false;
+        meshopt_decodeFilterQuat(dst, count, stride); break;
+    case FILTER_EXPONENTIAL:
+        if (stride % 4 != 0) return false;
+        meshopt_decodeFilterExp(dst, count, stride); break;
+    default: break;
+    }
+    return true;
+}
+
+bool MeshOptimizer::decodeIndexBuffer(std::istream& in, unsigned int* dst, size_t count, bool sequence)
+{
+    unsigned int dataLen = 0;
+    in.read((char*)&dataLen, 4);
+    if (!in || dataLen == 0)
+    { OSG_WARN << "[MeshOptimizer] Invalid index block size\n"; return false; }
+    std::vector<unsigned char> data(dataLen);
+    in.read((char*)&data[0], dataLen);
+    if (!in)
+    { OSG_WARN << "[MeshOptimizer] Truncated index block\n"; return false; }
+    int err = sequence
+        ? meshopt_decodeIndexSequence(dst, count, 4, &data[0], dataLen)
+        : meshopt_decodeIndexBuffer(dst, count, 4, &data[0], dataLen);
+    if (err != 0)
+    { OSG_WARN << "[MeshOptimizer] meshopt_decodeIndexBuffer error " << err << "\n"; return false; }
+    return true;
+}
+
+bool MeshOptimizer::encodeVertexBuffer(std::ostream& out, const void* src, size_t count, size_t stride,
+                                       int level, int version)
+{
+    std::vector<unsigned char> data(meshopt_encodeVertexBufferBound(count, stride) + 16);
+    size_t encoded = meshopt_encodeVertexBufferLevel(&data[0], data.size(),
+                                                     src, count, stride, level, version);
+    if (encoded == 0) return false;
+    unsigned int dataLen = (unsigned int)encoded;
+    out.write((const char*)&dataLen, 4);
+    out.write((const char*)&data[0], dataLen);
+    return true;
+}
+
+bool MeshOptimizer::encodeIndexBuffer(std::ostream& out, const unsigned int* src, size_t count, bool sequence)
+{
+    std::vector<unsigned char> data;
+    size_t bound = sequence ? meshopt_encodeIndexSequenceBound(count, count)
+                            : meshopt_encodeIndexBufferBound(count, count);
+    data.resize(bound + 16);
+    size_t encoded = sequence
+        ? meshopt_encodeIndexSequence(&data[0], data.size(), src, count)
+        : meshopt_encodeIndexBuffer(&data[0], data.size(), src, count);
+    if (encoded == 0) return false;
+    unsigned int dataLen = (unsigned int)encoded;
+    out.write((const char*)&dataLen, 4);
+    out.write((const char*)&data[0], dataLen);
+    return true;
 }
 
 bool MeshOptimizer::optimize(osg::Geometry* geom)
@@ -590,4 +788,10 @@ DracoGeometry::DracoGeometry() : osg::Geometry() {}
 DracoGeometry::DracoGeometry(const DracoGeometry& copy, const osg::CopyOp& op)
     : osg::Geometry(copy, op) {}
 DracoGeometry::DracoGeometry(const osg::Geometry& copy, const osg::CopyOp& op)
+    : osg::Geometry(copy, op) {}
+
+MeshOptGeometry::MeshOptGeometry() : osg::Geometry() {}
+MeshOptGeometry::MeshOptGeometry(const MeshOptGeometry& copy, const osg::CopyOp& op)
+    : osg::Geometry(copy, op) {}
+MeshOptGeometry::MeshOptGeometry(const osg::Geometry& copy, const osg::CopyOp& op)
     : osg::Geometry(copy, op) {}

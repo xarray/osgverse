@@ -24,6 +24,10 @@
 - 光照计划更新（2026-11-24 完成度）：① ~~TAA jitter~~ **已根因定位**（washout = PreviousWorldToClip 投递缺失；修复后 jitter 稳定运行，但因 3×3 clamp 在 1 纹素细节上产生静态 shimmer，默认关，`--taa-jitter` 可开；彻底解法 = variance-clip 式滤波）→ ② ~~forward 输出接入后处理~~ **完成**（forward shader 采样曝光缓冲 + ACES；`ExposureController::setForwardExposureEnabled` 运行时开关，前向模式下自动关）→ ③ ~~模式切换历史重置~~ **完成**（`resetTAAHistory` + forward 曝光联动）→ ④ PCSS 自适应软阴影 **完成**（`--shadow-blur W` = 光源世界尺寸；blocker search + 距离自适应半影；遮挡测试须用固定小偏置而非平面斜率偏置，否则掠射面上找不到 blocker）→ ⑤ SSGI 增强（半分辨率+联合双边上采样可重评；二次弹射/弯曲法线；时间累积仅在满足硬约束时重试）→ ⑥ 点光源接触阴影 → ⑦ 探针 GI（DDGI）→ ⑧ JSON 内嵌 shader 再生成。
 - TAA 历史管线修复（2026-11-24）：HistoryBufferCallback 每帧重绑乒乓纹理（原只在创建时绑定→固定读同一纹理、奇偶链失步）；默认 history size=1 是合法的单缓冲历史，勿改成 2 缓冲除非同时预创建两张纹理。
 
+#### 更新说明（2026-11-24，valdrada 数字孪生）
+- 新增 valdrada（NYC 城市级数字孪生，源码在 TODO/valdrada）渲染端移植计划，共 10 行，见 TODO列表新增块。架构调研结论：模拟核心是 JavaScript（Node 无头核心或 Electron 页面内），Python 只是 CARLA 风格 TCP 客户端；渲染引擎通过文档化协议 `valdrada.render/0`（docs/specs/render-protocol.md）接入，osgVerse 的角色 = 实现该协议的渲染器客户端（同 UE5 插件角色），模拟框架零改动。
+- 第三方库评估：TCP 用已有 libhv；JSON 用已有 picojson；KTX2/basisu 纹理解码已有（LoadSceneGLTF 支持 KHR_texture_basisu）；蒙皮动画用已有 ozz。真正缺的代码能力：EXT_meshopt_compression 解码（meshoptimizer 库已有，未接入 GLTFReader）、EXT_mesh_gpu_instancing、CTL1 瓦片解析器、感知通道（semantic/instance/depth/labels）。USD 离线 take 读取选型 TinyUSDZ（无依赖、MIT，读 usda/usdc 足够），P3 可选。
+
 #### 本次审视说明（2026-11-20）
 - 范围：光照/屏幕空间效果（前向光照簇、SSAO 应用位置、法线编码、SSGI 初版）、shader 目录重组、AGENTS.md 测试经验补充；以 RTX 4080 桌面 GL2 兼容模式运行验证为主（1280×720 截图逐像素 A/B）。
 - 已完成并验证：Forward 光照簇、SSAO 间接光遮蔽、八面体法线、SSGI 初版（回退链第一级）、shaders 目录 deferred//forward/ 重组。
@@ -115,6 +119,17 @@
 | 渲染      | pipeline     | 新增     |         | 间接光回退链第二级：探针 GI（DDGI 风格） | P2；回退链插槽已在 tonemapping 落地（screen-space → IBL），探针用于覆盖率低的像素替代/增强 IBL 漫反射回退 |
 | 渲染      | pipeline     | 新增     |         | 点光源延迟接触阴影（screen-space raymarch） | P2；在 lighting 阶段对深度缓冲光线步进，叠加在现有 cluster lighting 之上，低成本补足点光源阴影缺口（另见多光源阴影行） |
 | 渲染      | pipeline     | 除虫     |         | standard_pipeline*.json 内嵌 shader 与 .glsl 源漂移 | P2；JSON 仍是旧版（2-MRT ambient、RGB 法线、无 GI、旧目录名），每次 shader 改动漂移加大；从 .glsl 再生成或取消内嵌 |
+| —— | —— | —— | —— | **valdrada 数字孪生渲染端移植计划**（源码 TODO/valdrada，架构调研见 2026-11-24 更新说明） | —— |
+| 数据读写 | osgdb_valdrada | 新增 | | CTL1 城市瓦片解析插件：magic 'CTL1' + JSON header + 4 字节对齐段（bldg/roads/furn/terrain/地面材质三角）→ osg 几何 | P1；格式见 `client/tools/pipeline/binio.mjs`、`client/src/world/tiledata.js`、`docs/specs/cell-package.md`；仿 osgdb_terrain 写法，加 Utilities.cpp 扩展名别名 |
+| 数据读写 | readerwriter | 优化 | 40% | LoadSceneGLTF 支持 EXT_meshopt_compression（cell.glb 必选项） | P1；处理器层已完成（2026-11-24）：MeshOptimizer::encodeData/decodeData 自描述容器（magic 'MOP1'）+ 静态 decodeVertexBuffer/decodeIndexBuffer（含 OCT/QUAT/EXP filter）+ MeshOptGeometry 序列化 wrapper（.osgb 往返已验证）；剩余：GLTFReader 按 EXT 元数据接线（tinygltf 不识别该扩展，需手工解析 bufferView extension） |
+| 数据读写 | readerwriter | 新增 | | LoadSceneGLTF 支持 EXT_mesh_gpu_instancing（cell 原型库实例化） | P1；cell 包 = glTF2 + meshopt + 共享 protos/ 原型库，需映射到 osgVerse 实化机制 |
+| 渲染 | pipeline | 新增 | | valdrada.render/0 协议客户端：libhv TCP（[u32 BE 长度][u8 kind] 帧，JSON+blob），render.hello 握手 → render.load/render.state 事件 → render.capture 请求；ATRK v1 二进制块解析（车 52B/行人 44B/信号 1B/车厢 72B） | P1；协议 docs/specs/render-protocol.md + docs/specs/actor-tracks.md；UE 参考实现 ue_client/ValdradaUE/Plugins/ValdradaRender/；模拟核心需 Node.js ≥22 运行时（tools/core/serve.mjs 无头核心） |
+| 渲染 | pipeline | 新增 | | 负载集流式管理器：核心下发 cells/chunks/landmarks/tiles 键，128m cell L0 网格 + LOD chunk 屏幕误差细化 + 淡入淡出 + 字节预算驱逐，应答 render.loaded/pending | P1；规则 docs/specs/load-set.md；可借鉴 earth TileManager |
+| 渲染 | pipeline | 新增 | | 程序化城市材质与环境系统：地面 20+ 材质段着色、立面着装、ENV 时钟驱动水面/喷泉闭式函数、夜因子（灯光/车灯/窗户）、cityao 天空遮挡采样、天气（雨雪实例化 quad/水洼/浸湿/积雪/树摆） | P2；参照 client/src/world/{materials,weather,sky}.js 移植为 osgVerse shader |
+| 模型/动画 | animation | 新增 | | Actor 状态驱动：车辆位姿/轮转/转向/车灯、行人步态相位蒙皮动画（ozz，Rocketbox peds24 与 procedural）、信号头与列车编组 | P2；ATRK 每帧应用，禁止外推（协议要求 draws the state exactly） |
+| 渲染 | pipeline | 新增 | | 感知通道：semantic 37 类 id-color pass、instance id buffer、metric depth、labels（3D 盒/遮挡比）、amodal 盒测量（GPU 回读 + CPU 遮挡计算）；逐传感器组 capture（每相机独立 cull 切换 + RGB 相机 TAA 历史槽交换） | P2；类别表由 render.hello 下发（client/src/perception/segRender.js CLASS_ROWS）；结果按 rgba8/class_u8/depth blob 顺序回传 |
+| 例程 | tests | 新增 | | valdrada_test：连无头核心跑通 hello→load→state→capture 回环，PythonAPI 示例脚本对照 three.js 输出验证位姿/类别一致 | P1（依赖协议客户端完成）；验证素材：PythonAPI/examples/tutorials/ |
+| 数据读写 | readerwriter | 新增 | | USD take 读取插件（TinyUSDZ）：解析 tools/ar34/export 导出的 <shot>.usda（含 dyn_<shot>_f<frame>.json 动态 draw set 与相机轨迹），离线回放验证外观后再接实时协议 | P3；可选路径（实时协议不需要 USD）；TinyUSDZ 无外部依赖、MIT，读 usda 足够，注意验证 sublayer/reference 支持度 |
 | —— | —— | —— | —— | **以下为复核后未见明显缺漏的历史完成项（未做运行时回归）** | —— |
 | 编译      |              | 新增     | 100%     | 支持 Static 编译流程 | 优先级：-；选项联动与静态插件注册机制齐全 |
 | 编译      |              | 新增     | 100%     | 支持 MinGW 编译流程 | 优先级：-；CMake 与 Setup.sh 分支齐备 |
