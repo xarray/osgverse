@@ -20,6 +20,10 @@ namespace osgVerse
         result. The accumulation resets automatically when the camera moves or the scene
         changes (markSceneDirty()).
 
+        Diffuse textures (osg::Texture2D attached to a Stateset, e.g. loaded from GLTF)
+        and TEXCOORD_0 UVs are supported: all images are packed into one RGBA8 atlas by
+        the CPU extractor and sampled by the trace shader with repeat wrapping.
+
         Usage:
             osgVerse::PipelinePathTracing* pt = new osgVerse::PipelinePathTracing(cxtVer, glslVer);
             pt->setScene(sceneRoot);
@@ -92,7 +96,8 @@ namespace osgVerse
         osg::observer_ptr<Pipeline::Stage> _traceStage0, _traceStage1, _displayStage;
 
         // Scene data buffers (the shader layout is documented in pathtrace.frag.glsl)
-        osg::ref_ptr<osg::TextureBuffer> _tboNodes, _tboTris, _tboNorms, _tboMats, _tboLights;
+        osg::ref_ptr<osg::TextureBuffer> _tboNodes, _tboTris, _tboNorms, _tboUVs, _tboMats, _tboLights;
+        osg::ref_ptr<osg::Texture2D> _atlasTexture;   // packed diffuse textures of the scene
         int _numTris, _numMaterials, _numLights;
         float _lightTotalArea;
 

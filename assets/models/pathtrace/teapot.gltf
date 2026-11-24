@@ -1,0 +1,311 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "osgVerse pt_scene_convert"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0,
+    1,
+    2
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "mesh": 0,
+   "name": "Mesh000"
+  },
+  {
+   "mesh": 1,
+   "name": "Mesh001"
+  },
+  {
+   "mesh": 2,
+   "name": "Mesh050"
+  }
+ ],
+ "meshes": [
+  {
+   "name": "Mesh000.obj",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TEXCOORD_0": 2
+     },
+     "indices": 3,
+     "material": 1,
+     "mode": 4
+    }
+   ]
+  },
+  {
+   "name": "Mesh001.obj",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 4,
+      "NORMAL": 5,
+      "TEXCOORD_0": 6
+     },
+     "indices": 7,
+     "material": 1,
+     "mode": 4
+    }
+   ]
+  },
+  {
+   "name": "Mesh050.obj",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 8,
+      "NORMAL": 9,
+      "TEXCOORD_0": 10
+     },
+     "indices": 11,
+     "material": 0,
+     "mode": 4
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "checker",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "metallicFactor": 0.0,
+    "roughnessFactor": 0.5,
+    "baseColorTexture": {
+     "index": 0
+    }
+   }
+  },
+  {
+   "name": "white",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.0,
+     0.29,
+     0.88,
+     1.0
+    ],
+    "metallicFactor": 0.0,
+    "roughnessFactor": 0.05
+   }
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 23938,
+   "type": "VEC3",
+   "min": [
+    -1.923972,
+    4.583068,
+    -1.923971
+   ],
+   "max": [
+    1.923971,
+    6.165119,
+    1.923971
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 23938,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 23938,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5125,
+   "count": 143616,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 4,
+   "componentType": 5126,
+   "count": 39086,
+   "type": "VEC3",
+   "min": [
+    -3.08313,
+    0.031958,
+    -4.826631
+   ],
+   "max": [
+    3.08313,
+    4.740153,
+    4.577331
+   ]
+  },
+  {
+   "bufferView": 5,
+   "componentType": 5126,
+   "count": 39086,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 6,
+   "componentType": 5126,
+   "count": 39086,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 7,
+   "componentType": 5125,
+   "count": 234528,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 8,
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC3",
+   "min": [
+    -1000.0,
+    0.0,
+    -1000.0
+   ],
+   "max": [
+    1000.0,
+    0.0,
+    1000.0
+   ]
+  },
+  {
+   "bufferView": 9,
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 10,
+   "componentType": 5126,
+   "count": 4,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 11,
+   "componentType": 5125,
+   "count": 6,
+   "type": "SCALAR"
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 287256,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 287256,
+   "byteLength": 287256,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 574512,
+   "byteLength": 191504,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 766016,
+   "byteLength": 574464,
+   "target": 34963
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1340480,
+   "byteLength": 469032,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1809512,
+   "byteLength": 469032,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 2278544,
+   "byteLength": 312688,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 2591232,
+   "byteLength": 938112,
+   "target": 34963
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 3529344,
+   "byteLength": 48,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 3529392,
+   "byteLength": 48,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 3529440,
+   "byteLength": 32,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 3529472,
+   "byteLength": 24,
+   "target": 34963
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "teapot.bin",
+   "byteLength": 3529496
+  }
+ ],
+ "images": [
+  {
+   "uri": "textures/checker.png"
+  }
+ ],
+ "textures": [
+  {
+   "sampler": 0,
+   "source": 0
+  }
+ ],
+ "samplers": [
+  {
+   "wrapS": 10497,
+   "wrapT": 10497,
+   "magFilter": 9729,
+   "minFilter": 9987
+  }
+ ]
+}

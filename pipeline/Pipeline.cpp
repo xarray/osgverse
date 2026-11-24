@@ -857,6 +857,7 @@ namespace osgVerse
             "InvScreenResolution", osg::Vec2(1.0f / 1920.0f, 1.0f / 1080.0f));
         _glContextVersion = glContextVer; _glVersion = 0;
         _glslTargetVersion = glslVer; _renderScale = 1.0f;
+        _deferredMachineryEnabled = true;
     }
 
     osg::GraphicsContext* Pipeline::createGraphicsContext(int w, int h, const std::string& glContext,
@@ -1160,19 +1161,23 @@ namespace osgVerse
             mainCam->getProjectionMatrixAsPerspective(mainFov, mainAspect, mainNear, mainFar);
         }
 
-        // Set-up projection matrix clamper
-        osg::ref_ptr<MyClampProjectionCallback> customClamper = new MyClampProjectionCallback(
-            NULL, _deferredCallback.get(),
-            _deferredCallback.valid() && _deferredCallback->isJitterEnabled());
-        if (_deferredCallback.valid())
+        // Set-up projection matrix clamper (only for pipelines using the deferred machinery)
+        osg::ref_ptr<MyClampProjectionCallback> customClamper;
+        if (_deferredMachineryEnabled)
         {
-            if (mainCam)
+            customClamper = new MyClampProjectionCallback(
+                NULL, _deferredCallback.get(),
+                _deferredCallback.valid() && _deferredCallback->isJitterEnabled());
+            if (_deferredCallback.valid())
             {
-                // User's ClampProjectionCallback on view's main camera will be kept and reused
-                if (mainCam->getClampProjectionMatrixCallback())
-                    _deferredCallback->setClampCallback(mainCam->getClampProjectionMatrixCallback());
+                if (mainCam)
+                {
+                    // User's ClampProjectionCallback on view's main camera will be kept and reused
+                    if (mainCam->getClampProjectionMatrixCallback())
+                        _deferredCallback->setClampCallback(mainCam->getClampProjectionMatrixCallback());
+                }
+                _deferredCallback->setForwardMask(defForwardMask);
             }
-            _deferredCallback->setForwardMask(defForwardMask);
         }
 
         // Set-up stages as to add them as slaves
@@ -1220,7 +1225,7 @@ namespace osgVerse
         forwardCam->setClampProjectionMatrixCallback(customClamper.get());
         forwardCam->setComputeNearFarMode(g_nearFarMode);
 
-        if (_deferredCallback.valid())
+        if (_deferredCallback.valid() && _deferredMachineryEnabled)
         {
             _deferredCallback->setup(forwardCam.get(), PRE_DRAW);
             _deferredCallback->setBlitCamera(forwardCam.get());

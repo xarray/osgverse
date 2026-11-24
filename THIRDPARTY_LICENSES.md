@@ -93,6 +93,7 @@
 | simdb            | Embedded |           | ReaderWriter       | Apache2      | https://github.com/LiveAsynchronousVisualizedArchitecture/simdb |
 | shapelib         | Embedded | 1.6.2     | verse_shp          | MIT          | https://github.com/OSGeo/shapelib |
 | split_bvh        | Embedded | 2026-11-24 | Pipeline (path tracing) | MIT    | https://github.com/GPUOpen-LibrariesAndSDKs/RadeonRays_SDK |
+| GLSL-PathTracer teapot scene | Embedded | 2026-11-24 | assets/models/pathtrace (path tracing test) | MIT (c) 2019 Asif Ali | https://github.com/knightcrawler25/GLSL-PathTracer |
 | smplxpp          | Embedded | 20260330  | AI                 | Apache2      | https://github.com/sxyu/smplxpp |
 | span             | Embedded |           | -                  | Boost        | https://github.com/tcbrindle/span |
 | spz              | Embedded |           | verse_3dgs         | MIT          | https://github.com/nianticlabs/spz |

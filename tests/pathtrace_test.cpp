@@ -13,6 +13,8 @@
 */
 
 #include <osg/Geometry>
+#include <osgDB/ReadFile>
+#include <fstream>
 #include <osgViewer/Viewer>
 #include <osgViewer/ViewerEventHandlers>
 #include <osgGA/TrackballManipulator>
@@ -106,12 +108,96 @@ static osg::Node* createCornellScene()
     return scene.release();
 }
 
+static bool ptFileExists(const std::string& f)
+{ std::ifstream fs(f.c_str(), std::ios::binary); return fs.good(); }
+
+// Regression helper (--pt-orbit): rotate the camera every frame like a mouse drag,
+// to verify that resetting the progressive accumulation never blows out the image
+class CameraOrbitHandler : public osgGA::GUIEventHandler
+{
+public:
+    CameraOrbitHandler(osgGA::TrackballManipulator* m) : _manip(m) {}
+    bool handle(const osgGA::GUIEventAdapter&, osgGA::GUIActionAdapter&) override
+    {
+        if (_manip.valid())
+        {
+            osg::Matrix m = _manip->getMatrix();
+            m.postMult(osg::Matrix::rotate(0.012, osg::Vec3(0.0f, 1.0f, 0.0f)));
+            _manip->setByMatrix(m);
+        }
+        return false;
+    }
+    osg::observer_ptr<osgGA::TrackballManipulator> _manip;
+};
+
+/** The default traced scene: a textured GLTF (converted from the GLSL-PathTracer
+ *  teapot scene, see work/pt_scene_convert.py) plus a programmatic emissive area
+ *  light panel overhead, because the source scene relies on an environment map */
+static osg::Node* createTeapotScene(const std::string& file)
+{
+    // The source tree keeps models under assets/models, the installed SDK under models/
+    std::string bare = file;
+    if (bare.compare(0, 7, "assets/") == 0) bare = bare.substr(7);
+    std::string resolved;
+    static const char* prefixes[] = { "", "../", "../../", "../../../", "../../../../../" };
+    for (int i = 0; i < 5 && resolved.empty(); ++i)
+    {
+        std::string c1 = std::string(prefixes[i]) + file;
+        if (ptFileExists(c1)) { resolved = c1; break; }
+        if (bare != file)
+        {
+            std::string c2 = std::string(prefixes[i]) + bare;
+            if (ptFileExists(c2)) { resolved = c2; break; }
+        }
+    }
+    if (resolved.empty()) resolved = file;
+    osg::ref_ptr<osg::Node> model = osgDB::readNodeFile(resolved);
+    if (!model.valid())
+    {
+        OSG_WARN << "[PathTrace] Cannot load " << resolved << std::endl;
+        return NULL;
+    }
+
+    // osgVerse's GLTF loader converts the spec's Y-up to OSG Z-up (Rx(+90)). Undo it
+    // here so the traced scene, camera and light panel share the same world axes
+    osg::ref_ptr<osg::MatrixTransform> axisFix = new osg::MatrixTransform;
+    axisFix->setMatrix(osg::Matrix::rotate(-osg::PI_2, osg::Vec3(1.0f, 0.0f, 0.0f)));
+    axisFix->addChild(model.get());
+
+    osg::ref_ptr<osg::Group> scene = new osg::Group;
+    scene->addChild(axisFix.get());
+
+    // Emissive ceiling panel (the area light of the scene, facing down). The teapot
+    // sits on a floor at y = 0 and is about 6 units tall, so put the panel at y = 9
+    osgVerse::PathTracingMaterial* lightMat = new osgVerse::PathTracingMaterial;
+    lightMat->setAlbedo(osg::Vec4(1.0f, 1.0f, 1.0f, 1.0f));
+    lightMat->setEmission(osg::Vec4(1.0f, 0.92f, 0.82f, 8.0f));
+    scene->addChild(makeQuad(osg::Vec3(-2.0f, 9.0f, -2.0f), osg::Vec3(4.0f, 0, 0),
+                             osg::Vec3(0, 0, 4.0f), lightMat));
+    return scene.release();
+}
+
 int main(int argc, char** argv)
 {
     osg::ArgumentParser arguments =
         osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
 
-    osg::ref_ptr<osg::Node> scene = createCornellScene();
+    bool useCornell = arguments.read("--cornell");
+    std::string sceneFile = "assets/models/pathtrace/teapot.gltf";
+    arguments.read("--scene", sceneFile);
+    osg::ref_ptr<osg::Node> scene;
+    if (useCornell)
+        scene = createCornellScene();
+    else
+    {
+        scene = createTeapotScene(sceneFile);
+        if (!scene.valid())
+        {   // fall back to the built-in Cornell box so the test always runs
+            OSG_WARN << "[PathTrace] Falling back to the Cornell box scene" << std::endl;
+            useCornell = true;
+            scene = createCornellScene();
+        }
+    }
     if (!scene.valid()) return 1;
 
     osgViewer::Viewer viewer;
@@ -120,8 +206,12 @@ int main(int argc, char** argv)
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getOrCreateStateSet()));
     osgGA::TrackballManipulator* trackball = new osgGA::TrackballManipulator;
-    trackball->setHomePosition(osg::Vec3(0.0f, 2.5f, 2.3f), osg::Vec3(0.0f, 2.5f, 0.0f),
-                               osg::Vec3(0.0f, 1.0f, 0.0f));
+    if (useCornell)
+        trackball->setHomePosition(osg::Vec3(0.0f, 2.5f, 2.3f), osg::Vec3(0.0f, 2.5f, 0.0f),
+                                   osg::Vec3(0.0f, 1.0f, 0.0f));
+    else
+        trackball->setHomePosition(osg::Vec3(14.0f, 8.0f, 0.0f), osg::Vec3(0.0f, 2.5f, 0.0f),
+                                   osg::Vec3(0.0f, 1.0f, 0.0f));
     viewer.setCameraManipulator(trackball);
     viewer.setSceneData(scene.get());
     viewer.setThreadingModel(osgViewer::Viewer::SingleThreaded);
@@ -151,7 +241,7 @@ int main(int argc, char** argv)
     pipeline->setScene(scene.get());
     pipeline->setSkyColor(osg::Vec3(0.02f, 0.02f, 0.025f));
     pipeline->setMaxBounces(4);
-    pipeline->setExposure(4.0f);
+    pipeline->setExposure(useCornell ? 1.5f : 2.0f);
     if (!pipeline->setup(&viewer, winW, winH, gc))
     {
         OSG_FATAL << "[PathTrace] Failed to set up the path-tracing pipeline" << std::endl;
@@ -167,6 +257,7 @@ int main(int argc, char** argv)
 
 
     // Optional automation for AI agent / scripted testing: set the view, capture and quit
+    if (arguments.read("--pt-orbit")) viewer.addEventHandler(new CameraOrbitHandler(trackball));
     osgVerse::configureViewerForAgent(arguments, &viewer);
     return viewer.run();
 }

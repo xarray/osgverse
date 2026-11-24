@@ -371,6 +371,10 @@ namespace osgVerse
         osg::Vec2s _stageSize;
         float _renderScale;
         int _glContextVersion, _glVersion, _glslTargetVersion;
+        // Set to false by pipelines that present their own image (e.g. PipelinePathTracing):
+        // applyStagesToView() then skips installing the deferred callback, the depth blit
+        // camera and the near/far clamp callback on the compatibility forward pass
+        bool _deferredMachineryEnabled;
     };
 
     /** Eye adaptation (auto exposure) controller of the standard pipeline. The adaptation itself

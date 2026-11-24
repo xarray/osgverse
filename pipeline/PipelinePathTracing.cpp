@@ -2,6 +2,7 @@
 #include "Global.h"
 #include "Utilities.h"
 #include <osg/NodeVisitor>
+#include <osg/FrameStamp>
 #include <osg/Geometry>
 #include <osgDB/ReadFile>
 #include <osgViewer/View>
@@ -24,14 +25,17 @@ namespace osgVerse
         osg::Vec4 albedo;
         osg::Vec3 radiance;   // emission.rgb * intensity, zero for non-lights
         float roughness, metallic;
+        const osg::Image* texImage;  // diffuse texture of this material (may be NULL)
+        osg::Vec4 texRect;           // atlas placement: offset.xy, scale.xy (set by buildAtlas)
         PTMaterialParams() : albedo(0.8f, 0.8f, 0.8f, 1.0f), radiance(0.0f, 0.0f, 0.0f),
-            roughness(0.8f), metallic(0.0f) {}
+            roughness(0.8f), metallic(0.0f), texImage(NULL), texRect(0.0f, 0.0f, 0.0f, 0.0f) {}
     };
 
     struct PTTriangle
     {
         osg::Vec3 v0, v1, v2;
         osg::Vec3 n0, n1, n2;
+        osg::Vec2 uv0, uv1, uv2;
         int matIdx;
     };
 
@@ -104,7 +108,7 @@ namespace osgVerse
             return NULL;
         }
 
-        int getMaterialIndex(const osg::StateAttribute* attr)
+        int getMaterialIndex(const osg::StateAttribute* attr, const osg::Image* diffuseImage)
         {
             std::map<const osg::StateAttribute*, int>::iterator it = _matMap.find(attr);
             if (it != _matMap.end()) return it->second;
@@ -127,16 +131,48 @@ namespace osgVerse
                 p.roughness = osg::clampBetween(1.0f - m->getShininess(osg::Material::FRONT), 0.05f, 1.0f);
                 p.radiance = osg::Vec3(emission.x(), emission.y(), emission.z());
             }
+            p.texImage = diffuseImage;
             int idx = (int)_mats.size();
             _mats.push_back(p); _matMap[attr] = idx;
             return idx;
         }
 
+        /** The first usable uncompressed RGBA/RGB texture image in the state stack */
+        const osg::Image* findDiffuseImage(osg::Node& node)
+        {
+            if (node.getStateSet())
+            {
+                const osg::Image* img = findDiffuseImageIn(*node.getStateSet());
+                if (img) return img;
+            }
+            for (size_t k = 0; k < _stateSets.size(); ++k)
+            {
+                const osg::Image* img = findDiffuseImageIn(*_stateSets[k]);
+                if (img) return img;
+            }
+            return NULL;
+        }
+
+        const osg::Image* findDiffuseImageIn(const osg::StateSet& ss)
+        {
+            // Prefer unit 0, then any other texture unit with an image-bearing Texture2D
+            for (int unit = 0; unit < 8; ++unit)
+            {
+                const osg::StateAttribute* sa =
+                    ss.getTextureAttribute(unit, osg::StateAttribute::TEXTURE);
+                const osg::Texture2D* tex = dynamic_cast<const osg::Texture2D*>(sa);
+                if (tex && tex->getImage(0) && !tex->getImage(0)->isCompressed()) return tex->getImage(0);
+            }
+            return NULL;
+        }
+
         void addTriangle(const osg::Vec3& v0, const osg::Vec3& v1, const osg::Vec3& v2,
-                         const osg::Vec3& n0, const osg::Vec3& n1, const osg::Vec3& n2, int matIdx)
+                         const osg::Vec3& n0, const osg::Vec3& n1, const osg::Vec3& n2,
+                         const osg::Vec2& u0, const osg::Vec2& u1, const osg::Vec2& u2, int matIdx)
         {
             PTTriangle t; t.v0 = v0; t.v1 = v1; t.v2 = v2;
-            t.n0 = n0; t.n1 = n1; t.n2 = n2; t.matIdx = matIdx;
+            t.n0 = n0; t.n1 = n1; t.n2 = n2;
+            t.uv0 = u0; t.uv1 = u1; t.uv2 = u2; t.matIdx = matIdx;
             _tris.push_back(t);
         }
 
@@ -153,9 +189,13 @@ namespace osgVerse
 
             pushStateSet(&drawable);
             const osg::StateAttribute* attr = findMaterialAttribute(drawable);
-            int matIdx = attr ? getMaterialIndex(attr) : 0;  // 0 = default gray material
+            const osg::Image* diffuseImage = findDiffuseImage(drawable);
+            int matIdx = attr ? getMaterialIndex(attr, diffuseImage) : 0;  // 0 = default gray
             popStateSet(&drawable);
 
+            const osg::Vec2Array* uvs =
+                dynamic_cast<const osg::Vec2Array*>(geom->getTexCoordArray(0));
+            _curUVs = (uvs && uvs->size() == verts->size()) ? uvs : NULL;
             const osg::Matrix& m = _matrixStack.back();
             bool identity = m.isIdentity();
 
@@ -233,16 +273,19 @@ namespace osgVerse
             float len = n.length();
             if (len < 1.0e-12) return;  // degenerate
             osg::Vec3 fn = n / len;
+            osg::Vec2 u0, u1, u2;
+            if (_curUVs)
+            { u0 = (*_curUVs)[i0]; u1 = (*_curUVs)[i1]; u2 = (*_curUVs)[i2]; }
             if (hasNormals)
             {   // world normals are already baked in processDrawable()
                 osg::Vec3 n0 = norms[i0], n1 = norms[i1], n2 = norms[i2];
                 if (n0.length2() < 1.0e-12) n0 = fn;
                 if (n1.length2() < 1.0e-12) n1 = fn;
                 if (n2.length2() < 1.0e-12) n2 = fn;
-                addTriangle(a, b, c, n0, n1, n2, matIdx);
+                addTriangle(a, b, c, n0, n1, n2, u0, u1, u2, matIdx);
             }
             else
-                addTriangle(a, b, c, fn, fn, fn, matIdx);
+                addTriangle(a, b, c, fn, fn, fn, u0, u1, u2, matIdx);
         }
 
         std::vector<PTTriangle>& _tris;
@@ -250,22 +293,135 @@ namespace osgVerse
         std::vector<PTMaterialParams>& _mats;
         std::vector<osg::Matrix> _matrixStack;
         std::vector<osg::ref_ptr<osg::StateSet>> _stateSets;
+        const osg::Vec2Array* _curUVs;  // TEXCOORD_0 of the drawable being processed
     };
 
+    /** Packs all unique diffuse images of the materials into one RGBA8 atlas texture and
+        records per-material (offset, scale). The same osg::Texture2D object is kept across
+        rebuilds; only its image changes, so stage bindings stay valid. Returns false when
+        no material carries a texture */
+    bool buildTextureAtlas(std::vector<PTMaterialParams>& mats, osg::ref_ptr<osg::Texture2D>& atlas)
+    {
+        // Collect unique, GPU-uploadable images (RGB/RGBA 8-bit, uncompressed)
+        std::vector<const osg::Image*> images;
+        std::map<const osg::Image*, osg::Vec4> placed;  // (offsetX, offsetY, scaleX, scaleY)
+        for (size_t i = 0; i < mats.size(); ++i)
+        {
+            mats[i].texRect = osg::Vec4(0.0f, 0.0f, 0.0f, 0.0f);
+            const osg::Image* img = mats[i].texImage;
+            if (!img || img->isCompressed()) continue;
+            GLenum pf = img->getPixelFormat();
+            if (pf != GL_RGB && pf != GL_RGBA && pf != GL_LUMINANCE && pf != GL_BGRA) continue;
+            if (img->getDataType() != GL_UNSIGNED_BYTE && img->getDataType() != GL_UNSIGNED_INT_8_8_8_8_REV) continue;
+            if (placed.find(img) == placed.end()) images.push_back(img);
+        }
+        if (images.empty()) return false;
+
+        int maxSide = 0;
+        for (size_t i = 0; i < images.size(); ++i)
+            maxSide = osg::maximum(maxSide, osg::maximum(images[i]->s(), images[i]->t()));
+
+        std::vector<osg::Vec4> rects(images.size());
+        int atlasSize = osg::maximum(1024, maxSide);
+        bool ok = false;
+        while (atlasSize <= 8192)
+        {
+            int x = 0, y = 0, rowH = 0; ok = true;
+            for (size_t i = 0; i < images.size(); ++i)
+            {
+                int w = images[i]->s(), h = images[i]->t();
+                if (x + w > atlasSize) { x = 0; y += rowH; rowH = 0; }
+                if (y + h > atlasSize) { ok = false; break; }  // need a larger atlas
+                rects[i] = osg::Vec4((float)x / atlasSize, (float)y / atlasSize,
+                                     (float)w / atlasSize, (float)h / atlasSize);
+                x += w; rowH = osg::maximum(rowH, h);
+            }
+            if (ok) break;
+            atlasSize *= 2;
+        }
+        if (!ok) return false;
+
+        osg::ref_ptr<osg::Image> atlasImg = new osg::Image;
+        atlasImg->allocateImage(atlasSize, atlasSize, 1, GL_RGBA, GL_UNSIGNED_BYTE);
+        atlasImg->setInternalTextureFormat(GL_RGBA8);
+        memset(atlasImg->data(), 0, atlasImg->getTotalSizeInBytes());
+
+        std::map<const osg::Image*, osg::Vec4> placedOnce;
+        for (size_t i = 0; i < images.size(); ++i)
+        {
+            const osg::Image* img = images[i];
+            if (placedOnce.find(img) != placedOnce.end())
+            { rects[i] = placedOnce[img]; continue; }  // share one placement between materials
+            placedOnce[img] = rects[i];
+            int px = (int)(rects[i].x() * atlasSize), py = (int)(rects[i].y() * atlasSize);
+            for (int r = 0; r < img->t(); ++r)
+            {
+                unsigned char* dst = atlasImg->data(px, py + r);
+                const unsigned char* src = img->data(0, r);
+                int w = img->s();
+                GLenum pf = img->getPixelFormat();
+                for (int c = 0; c < w; ++c, dst += 4)
+                {
+                    switch (pf)
+                    {
+                    case GL_RGBA:  dst[0] = src[c*4+0]; dst[1] = src[c*4+1];
+                                   dst[2] = src[c*4+2]; dst[3] = src[c*4+3]; break;
+                    case GL_BGRA:  dst[0] = src[c*4+2]; dst[1] = src[c*4+1];
+                                   dst[2] = src[c*4+0]; dst[3] = src[c*4+3]; break;
+                    case GL_RGB:   dst[0] = src[c*3+0]; dst[1] = src[c*3+1];
+                                   dst[2] = src[c*3+2]; dst[3] = 255; break;
+                    default:       dst[0] = dst[1] = dst[2] = dst[3] = src[c]; break;
+                    }
+                }
+            }
+        }
+
+        for (size_t i = 0; i < mats.size(); ++i)
+        {
+            if (!mats[i].texImage) continue;
+            std::map<const osg::Image*, osg::Vec4>::iterator it = placedOnce.find(mats[i].texImage);
+            if (it != placedOnce.end()) mats[i].texRect = it->second;
+        }
+
+        if (!atlas.valid())
+        {
+            atlas = new osg::Texture2D;
+            atlas->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR);
+            atlas->setFilter(osg::Texture::MAG_FILTER, osg::Texture::LINEAR);
+            atlas->setWrap(osg::Texture::WRAP_S, osg::Texture::CLAMP_TO_EDGE);
+            atlas->setWrap(osg::Texture::WRAP_T, osg::Texture::CLAMP_TO_EDGE);
+        }
+        atlas->setImage(atlasImg.get());
+        atlas->dirtyTextureObject();
+        return true;
+    }
+
     /** Per-frame updater added to the main camera: syncs the PT camera, rebuilds the
-        scene data when dirty and advances the accumulation counter */
+        scene data when dirty and advances the accumulation counter. applyStagesToView()
+        clones the main camera for the compatibility forward pass, so this callback can
+        be invoked more than once per rendered frame; guard by frame number, otherwise
+        the second call overwrites the accumulation reset before the draw (the sum keeps
+        growing while the display divisor stays small -> washed-out/white image on drag) */
     class PathTracingUpdater : public osg::NodeCallback
     {
     public:
-        explicit PathTracingUpdater(PipelinePathTracing* p) : _pipeline(p) {}
+        PathTracingUpdater(PipelinePathTracing* p, osg::Camera* mainCam)
+            : _pipeline(p), _mainCamera(mainCam), _lastFrameNumber(0xffffffffu) {}
         virtual void operator()(osg::Node* node, osg::NodeVisitor* nv)
         {
-            osg::Camera* cam = node ? node->asCamera() : NULL;
-            if (cam && _pipeline.valid()) _pipeline->updateFrame(cam);
+            const osg::FrameStamp* fs = nv ? nv->getFrameStamp() : NULL;
+            if (!fs || fs->getFrameNumber() != _lastFrameNumber)
+            {
+                _lastFrameNumber = fs ? fs->getFrameNumber() : 0;
+                if (_pipeline.valid() && _mainCamera.valid())
+                    _pipeline->updateFrame(_mainCamera.get());
+            }
             traverse(node, nv);
         }
     protected:
         osg::observer_ptr<PipelinePathTracing> _pipeline;
+        osg::observer_ptr<osg::Camera> _mainCamera;
+        unsigned int _lastFrameNumber;
     };
 }
 
@@ -334,6 +490,9 @@ bool PipelinePathTracing::rebuildSceneData()
     PathTracingSceneExtractor extractor(tris, matMap, mats);  // slot 0 = default gray
     _scene->accept(extractor);
 
+    // Pack all diffuse textures into one atlas (offsets written back into the materials)
+    bool hasAtlas = buildTextureAtlas(mats, _atlasTexture);
+
     _numTris = (int)tris.size();
     _numMaterials = (int)mats.size();
     _numLights = 0; _lightTotalArea = 0.0f;
@@ -360,21 +519,67 @@ bool PipelinePathTracing::rebuildSceneData()
     RadeonRays::BvhTranslator translator;
     translator.Process(&bvh);
 
-    std::vector<float> nodeData, triData, normData, matData, lightData;
+    // SBVH spatial splits duplicate primitive references, so the packed index array is
+    // longer than the triangle count. Leaves address this packed array, not the original one
+    const int* sortedIndices = bvh.GetIndices();
+    int packedTris = (int)bvh.GetNumIndices();
+
+    std::vector<float> nodeData, triData, normData, uvData, matData, lightData;
     nodeData.reserve(translator.nodes.size() * 8);
+    int maxDepth = 0;
     for (size_t i = 0; i < translator.nodes.size(); ++i)
     {
         const RadeonRays::BvhTranslator::Node& n = translator.nodes[i];
+        // 2nd texel .w discriminates the node type without a 3rd texel:
+        //   leaf:     numprims + 1 (> 0), 1st texel .w = first triangle index
+        //   internal: -(rightChild + 1) (< 0), 1st texel .w = left child index
+        float second = (n.LRLeaf.z > 0.5f) ? (n.LRLeaf.y + 1.0f) : (-n.LRLeaf.y - 1.0f);
         nodeData.push_back(n.bboxmin.x); nodeData.push_back(n.bboxmin.y);
         nodeData.push_back(n.bboxmin.z); nodeData.push_back(n.LRLeaf.x);
         nodeData.push_back(n.bboxmax.x); nodeData.push_back(n.bboxmax.y);
-        nodeData.push_back(n.bboxmax.z); nodeData.push_back(n.LRLeaf.y);
+        nodeData.push_back(n.bboxmax.z); nodeData.push_back(second);
     }
 
-    const int* sortedIndices = bvh.GetIndices();
-    triData.reserve(_numTris * 12); normData.reserve(_numTris * 12);
+    // A fixed-size GLSL traversal stack must be deeper than the flattened tree.
+    // Also verify that every node is reachable from the root exactly once (a broken
+    // translator layout would silently drop parts of the scene)
+    {
+        std::vector<int> depth(translator.nodes.size(), 0), visits(translator.nodes.size(), 0);
+        std::vector<int> todo; todo.push_back(0); visits[0] = 1;
+        int maxTri = -1;
+        while (!todo.empty())
+        {
+            int ni = todo.back(); todo.pop_back();
+            const RadeonRays::BvhTranslator::Node& n = translator.nodes[ni];
+            if (n.LRLeaf.z > 0.5f)
+            {
+                maxDepth = osg::maximum(maxDepth, depth[ni]);
+                int first = (int)n.LRLeaf.x, count = (int)n.LRLeaf.y;
+                maxTri = osg::maximum(maxTri, first + count - 1);
+                continue;
+            }
+            int lc = (int)n.LRLeaf.x, rc = (int)n.LRLeaf.y;
+            if (lc >= 0 && (size_t)lc < depth.size())
+            { depth[lc] = depth[ni] + 1; visits[lc]++; todo.push_back(lc); }
+            if (rc >= 0 && (size_t)rc < depth.size())
+            { depth[rc] = depth[ni] + 1; visits[rc]++; todo.push_back(rc); }
+        }
+        int badVisits = 0;
+        for (size_t i = 0; i < visits.size(); ++i) if (visits[i] != 1) badVisits++;
+        if (badVisits > 0)
+            OSG_WARN << "[PipelinePathTracing] BVH has " << badVisits
+                     << " unreachable/duplicated nodes" << std::endl;
+        if (maxDepth > 60)
+            OSG_WARN << "[PipelinePathTracing] BVH depth " << maxDepth
+                     << " exceeds the 64-entry GLSL traversal stack" << std::endl;
+        if (maxTri >= packedTris)
+            OSG_WARN << "[PipelinePathTracing] BVH leaf references triangle " << maxTri
+                     << " beyond packed count " << packedTris << std::endl;
+    }
+
+    triData.reserve(packedTris * 12); normData.reserve(packedTris * 12); uvData.reserve(packedTris * 12);
     std::vector<int> lightTriIndices;   // sorted-space triangle indices of the lights
-    for (int i = 0; i < _numTris; ++i)
+    for (int i = 0; i < packedTris; ++i)
     {
         const PTTriangle& t = tris[sortedIndices[i]];
         int matIdx = t.matIdx;
@@ -394,15 +599,22 @@ bool PipelinePathTracing::rebuildSceneData()
         normData.push_back(0.0f);
         normData.push_back(t.n2.x()); normData.push_back(t.n2.y()); normData.push_back(t.n2.z());
         normData.push_back(0.0f);
+
+        uvData.push_back(t.uv0.x()); uvData.push_back(t.uv0.y()); uvData.push_back(0.0f); uvData.push_back(0.0f);
+        uvData.push_back(t.uv1.x()); uvData.push_back(t.uv1.y()); uvData.push_back(0.0f); uvData.push_back(0.0f);
+        uvData.push_back(t.uv2.x()); uvData.push_back(t.uv2.y()); uvData.push_back(0.0f); uvData.push_back(0.0f);
     }
 
-    matData.reserve(_numMaterials * 8);
+    matData.reserve(_numMaterials * 12);
     for (size_t i = 0; i < mats.size(); ++i)
     {
         matData.push_back(mats[i].albedo.x()); matData.push_back(mats[i].albedo.y());
         matData.push_back(mats[i].albedo.z()); matData.push_back(mats[i].roughness);
         matData.push_back(mats[i].radiance.x()); matData.push_back(mats[i].radiance.y());
         matData.push_back(mats[i].radiance.z()); matData.push_back(mats[i].metallic);
+        // 3rd texel: diffuse texture placement in the atlas (scale 0 = no texture)
+        matData.push_back(mats[i].texRect.x()); matData.push_back(mats[i].texRect.y());
+        matData.push_back(mats[i].texRect.z()); matData.push_back(mats[i].texRect.w());
     }
 
     // Light sampling list with cumulative areas (sorted-space indices)
@@ -427,6 +639,7 @@ bool PipelinePathTracing::rebuildSceneData()
     updateTbo(_tboNodes.get(), nodeData);
     updateTbo(_tboTris.get(), triData);
     updateTbo(_tboNorms.get(), normData);
+    updateTbo(_tboUVs.get(), uvData);
     updateTbo(_tboMats.get(), matData);
     updateTbo(_tboLights.get(), lightData);
 
@@ -479,6 +692,8 @@ bool PipelinePathTracing::setup(osgViewer::View* view, int w, int h,
     _tboTris->setFilter(osg::Texture::MAG_FILTER, osg::Texture::NEAREST);
     _tboNorms = new osg::TextureBuffer; _tboNorms->setFilter(osg::Texture::MIN_FILTER, osg::Texture::NEAREST);
     _tboNorms->setFilter(osg::Texture::MAG_FILTER, osg::Texture::NEAREST);
+    _tboUVs = new osg::TextureBuffer; _tboUVs->setFilter(osg::Texture::MIN_FILTER, osg::Texture::NEAREST);
+    _tboUVs->setFilter(osg::Texture::MAG_FILTER, osg::Texture::NEAREST);
     _tboMats = new osg::TextureBuffer; _tboMats->setFilter(osg::Texture::MIN_FILTER, osg::Texture::NEAREST);
     _tboMats->setFilter(osg::Texture::MAG_FILTER, osg::Texture::NEAREST);
     _tboLights = new osg::TextureBuffer; _tboLights->setFilter(osg::Texture::MIN_FILTER, osg::Texture::NEAREST);
@@ -490,7 +705,9 @@ bool PipelinePathTracing::setup(osgViewer::View* view, int w, int h,
     _ptTanHalfFov = new osg::Uniform("PTTanHalfFov", 1.0f);
     _ptAspect = new osg::Uniform("PTAspect", 1.0f);
     _ptFrameCountTrace = new osg::Uniform("PTFrameCount", 0);
-    _ptFrameCountDisplay = new osg::Uniform("PTFrameCount", 2);
+    // The display divisor is a different quantity from the trace stages' reset
+    // counter, so it gets its own name/object instead of overloading PTFrameCount
+    _ptFrameCountDisplay = new osg::Uniform("PTSampleCount", 2);
     _ptSkyColor = new osg::Uniform("PTSkyColor", osg::Vec3(0.0f, 0.0f, 0.0f));
     _ptSunDir = new osg::Uniform("PTSunDir", osg::Vec3(0.0f, -1.0f, 0.0f));
     _ptSunRadiance = new osg::Uniform("PTSunRadiance", osg::Vec3(0.0f, 0.0f, 0.0f));
@@ -547,23 +764,40 @@ bool PipelinePathTracing::setup(osgViewer::View* view, int w, int h,
     _traceStage0->applyTexture(_tboNodes.get(), "PTNodeTex", 1);
     _traceStage0->applyTexture(_tboTris.get(), "PTTriTex", 2);
     _traceStage0->applyTexture(_tboNorms.get(), "PTNormTex", 3);
-    _traceStage0->applyTexture(_tboMats.get(), "PTMatTex", 4);
-    _traceStage0->applyTexture(_tboLights.get(), "PTLightTex", 5);
+    _traceStage0->applyTexture(_tboUVs.get(), "PTUVTex", 4);
+    _traceStage0->applyTexture(_tboMats.get(), "PTMatTex", 5);
+    _traceStage0->applyTexture(_tboLights.get(), "PTLightTex", 6);
     _traceStage1->applyTexture(_tboNodes.get(), "PTNodeTex", 1);
     _traceStage1->applyTexture(_tboTris.get(), "PTTriTex", 2);
     _traceStage1->applyTexture(_tboNorms.get(), "PTNormTex", 3);
-    _traceStage1->applyTexture(_tboMats.get(), "PTMatTex", 4);
-    _traceStage1->applyTexture(_tboLights.get(), "PTLightTex", 5);
+    _traceStage1->applyTexture(_tboUVs.get(), "PTUVTex", 4);
+    _traceStage1->applyTexture(_tboMats.get(), "PTMatTex", 5);
+    _traceStage1->applyTexture(_tboLights.get(), "PTLightTex", 6);
+    if (_atlasTexture.valid())
+    {
+        _traceStage0->applyTexture(_atlasTexture.get(), "PTTexAtlas", 7);
+        _traceStage1->applyTexture(_atlasTexture.get(), "PTTexAtlas", 7);
+    }
     _displayStage->applyTexture(accum1, "AccumBuffer", 0);
 
     applyCommonUniforms(_traceStage0.get(), false);
     applyCommonUniforms(_traceStage1.get(), false);
     applyCommonUniforms(_displayStage.get(), true);
 
-    _updater = new PathTracingUpdater(this);
+    _updater = new PathTracingUpdater(this, view->getCamera());
     view->getCamera()->addUpdateCallback(_updater.get());
 
+    // The path tracer presents its own full-screen image and never rasterizes the scene:
+    // skip the deferred-callback / depth-blit / projection-clamp machinery that the
+    // standard pipeline installs on the forward pass (it would only log warnings here)
+    _deferredMachineryEnabled = false;
     applyStagesToView(view, forwardMask);
+
+    // The compatibility forward camera is a clone of the main camera and inherits the
+    // updater callback. Remove that copy: the frame-number guard above is the safety net,
+    // but not running a redundant scene sync on every frame is cheaper and clearer
+    osg::Camera* forwardCam = getForwardCamera();
+    if (forwardCam && forwardCam != view->getCamera()) forwardCam->setUpdateCallback(NULL);
 
     // Keep the fixed-pipeline forward camera as the last slave owning the window: it is
     // the camera the viewer (and tools like configureViewerForAgent) consider the final
