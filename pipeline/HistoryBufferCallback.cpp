@@ -25,16 +25,20 @@ void HistoryBufferCallback::operator()(osg::RenderInfo& renderInfo) const
     {
         osg::Texture* srcTexture = _stage->getBufferTexture(_bufferName);
         osg::Texture* dstTexture = _historyTextures[_lastHistoryIndex].get();
+        std::map<unsigned int, std::pair<std::string, unsigned int>>::
+            const_iterator it = _applyTextureMap.find(_lastHistoryIndex);
         if (srcTexture && !dstTexture)
         {
             dstTexture = const_cast<HistoryBufferCallback*>(this)->createTexture(
                 srcTexture, _lastHistoryIndex, renderInfo.getContextID());
-
-            std::map<unsigned int, std::pair<std::string, unsigned int>>::
-                const_iterator it = _applyTextureMap.find(_lastHistoryIndex);
-            if (dstTexture && it != _applyTextureMap.end())
-                _stage->applyTexture(dstTexture, it->second.first, it->second.second);
         }
+        // The texture binding must follow the ping-pong index EVERY frame: applying it only
+        // when the texture is first created leaves the stage reading one frozen texture (the
+        // odd/even frames then accumulate along two desynchronized chains — one of them even
+        // reads its own 2-frame-old output), which shows up as a static shimmer as soon as the
+        // sub-pixel jitter makes consecutive frames differ
+        if (dstTexture && it != _applyTextureMap.end())
+            _stage->applyTexture(dstTexture, it->second.first, it->second.second);
 
         osg::State& state = *renderInfo.getState();
         osg::Viewport* viewport = renderInfo.getCurrentCamera()->getViewport();

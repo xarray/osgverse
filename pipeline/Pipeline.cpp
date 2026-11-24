@@ -1236,6 +1236,21 @@ namespace osgVerse
             }
         }
         forwardCam->getOrCreateStateSet()->addUniform(_invScreenResolution.get());
+        // Eye adaptation for the forward pass: bind the current exposure buffer at a fixed unit
+        // (the material maps use units 0-7, see Global.h) and let the forward shader apply the
+        // same exposure + ACES mapping as the deferred tone mapping stage. Without it the
+        // forward pixels drawn over the display output would be far brighter than their
+        // tone-mapped neighbors
+        if (_exposureController.valid())
+        {
+            osg::StateSet* fss = forwardCam->getOrCreateStateSet();
+            const int exposureUnit = 8;
+            fss->setTextureAttributeAndModes(exposureUnit, _exposureController->getExposureBuffer());
+            fss->addUniform(new osg::Uniform("ExposureBuffer", (int)exposureUnit));
+            fss->addUniform(new osg::Uniform("ForwardExposureEnabled", 1.0f));
+            _exposureController->setForwardStateSet(fss, exposureUnit);
+            _exposureController->setForwardCamera(forwardCam.get());
+        }
         forwardCam->setViewport(0, 0, _stageSize.x(), _stageSize.y());
         forwardCam->setGraphicsContext(_stageContext.get());
         _forwardCamera = forwardCam;

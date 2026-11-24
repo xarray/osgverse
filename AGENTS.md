@@ -631,16 +631,32 @@ reaches an input stage's draw (see git history for the readback proof); the
 `TaaMatrixCallback` `TemporalOffset` update remains as harmless generic code.
 
 **TAA (--taa) note**: the TAA resolve runs WITHOUT the
-   sub-pixel projection jitter for now — enabling the jitter (`setJitterEnabled` +
-   `Stage::jitterProjection`) makes the whole G-Buffer/lighting chain fail on alternating
-   frames (solid washed-out colors, frame delta ~44/255), although the clamper only writes a
-   sub-pixel translation into the CullVisitor's projection stack copy (the recorded matrices
-   never see it — verified by probe); even recording the jitter explicitly
-   (`DeferredRenderCallback::setJitteredCamera`) does not fix it, so the jitter path needs a
-   proper root-cause pass. Without jitter the TAA is perfectly stable: static/settle frame
-   delta 0.000, motion 0.5-1.8 (measured with `--agent-record` + `--agent-orbit`, per-frame
+   sub-pixel projection jitter by default. **The old "jitter washes the whole chain out"
+   bug is now root-caused**: it was the missing `PreviousWorldToClip` delivery (uniforms set
+   on a stage camera's own StateSet never reach an input stage's draw — see the velocity
+   section above); with the delivery fixed the jitter runs stably (verified: normal frames,
+   no washout, during orbit motion). It stays off by default for a different reason: the 3x3
+   neighborhood clamp of the resolve turns the sub-pixel texture-aliasing phase shifts of
+   the jitter into a visible static shimmer on 1-texel detail (brick joints, cloth weave;
+   frame delta 1.5-2.7 with the jitter on vs 0.000 without, barely damped by the history
+   weight because the clamp re-amplifies — a variance-clip style filter is the proper cure).
+   `spp.taaJitter` (`--taa-jitter`) turns it on. Without the jitter the TAA is perfectly
+   stable: static/settle frame delta 0.000. Two fixes landed in the history plumbing:
+   (1) `HistoryBufferCallback` re-applies the ping-pong texture binding EVERY frame now — it
+   used to bind only when the texture was first created, freezing the binding on one texture
+   and desynchronizing the accumulation chains; (2) its default history size is 1 (a valid
+   single-buffer history whose index wraps every frame — do not "fix" that into a 2-buffer
+   ping-pong without also creating both textures up front).
 
 **Next steps planned for the lighting system (see TODO_cn.md for tracking).** The A/B
+harness for all of this is `many_lights_test`: keys **1-6** switch at runtime between
+forward/deferred x no-lights/many-lights x no-GI/GI (or `--mode N` head-less), so every
+plan item can be validated against the same view with one keypress:
+1. **Forward output into the post chain.** ~~done~~: the forward shader now samples the
+   exposure buffer and applies the same exposure + ACES mapping as the deferred tone
+   mapping (`ForwardExposureEnabled`); `ExposureController::setForwardExposureEnabled`
+   toggles it at runtime (many_lights switches it off in the forward modes, where the
+   adaptation does not run and the exposure would be stale).
 harness for all of this is `many_lights_test`: keys **1-6** switch at runtime between
 forward/deferred x no-lights/many-lights x no-GI/GI (or `--mode N` head-less), so every
 plan item can be validated against the same view with one keypress:

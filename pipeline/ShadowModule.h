@@ -213,6 +213,8 @@ namespace osgVerse
         osg::ref_ptr<osg::Uniform> _invTextureSize;  // vec2
         osg::ref_ptr<osg::Uniform> _cascadeInfo;  // vec2: (num, blendRatio)
         osg::ref_ptr<osg::Uniform> _cascadeDepths;  // vec4: far distance of each cascade
+        osg::ref_ptr<osg::Uniform> _cascadeZNear;  // float: light-space near plane, world units
+        osg::ref_ptr<osg::Uniform> _cascadeZRanges;  // vec4: light-space depth range per cascade
         osg::ref_ptr<osg::Uniform> _biasParams;  // vec4: (constNDC, slope, normalOffset, -)
         osg::ref_ptr<osg::Uniform> _biasScales;  // vec4: depth delta of one texel, per cascade
         osg::ref_ptr<osg::Uniform> _texelSizes;  // vec4: world size of one texel, per cascade

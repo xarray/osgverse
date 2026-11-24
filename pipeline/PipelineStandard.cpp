@@ -458,6 +458,7 @@ namespace osgVerse
         _minExposure(0.01f), _maxExposure(20.0f), _lastTime(0.0), _frames(0), _active(0)
     {
         _stages[0] = stage0; _stages[1] = stage1; _tonemapping = tonemapping;
+        _forwardUnit = 8;
         // Only one of the pair is drawn per frame (see operator() below): both start inactive, as
         // activating the wrong one would make it read a state which is written in the same frame
         for (int i = 0; i < 2; ++i)
@@ -497,6 +498,11 @@ namespace osgVerse
                 // stage is applied again on every draw (see DeferredRenderCallback::drawInner)
                 _tonemapping->getOrCreateStateSet()->setTextureAttribute(unit, exposureBuffer);
             }
+            // The forward pass samples the same buffer at its own fixed unit, so that its
+            // output (drawn over the display output after the post effects) is tone mapped
+            // exactly like the deferred one
+            if (exposureBuffer != NULL && _forwardSS.valid())
+                _forwardSS->setTextureAttribute(_forwardUnit, exposureBuffer);
         }
 
         // Frame time of the adaptation, clamped to ignore hitches and the very first frames
@@ -523,6 +529,16 @@ namespace osgVerse
                            osg::maximum((float)std::log2(_minExposure), EXPOSURE_ENCODE_MIN));
         setExposureUniform(current, "MaxLogExposure",
                            osg::minimum((float)std::log2(_maxExposure), EXPOSURE_ENCODE_MAX));
+    }
+
+    void ExposureController::setForwardExposureEnabled(bool on)
+    {
+        if (_forwardCam.valid())
+        {
+            osg::StateSet* ss = _forwardCam->getOrCreateStateSet();
+            osg::Uniform* u = ss->getUniform("ForwardExposureEnabled");
+            if (u != NULL) u->set(on ? 1.0f : 0.0f);
+        }
     }
 
     void RealizeOperation::operator()(osg::Object* object)
@@ -582,7 +598,8 @@ namespace osgVerse
         withEmbeddedViewer(false), debugShadowModule(false), debugShadowCombination(false),
         enableVSync(true), enableMRT(true), enableAO(true), enablePostEffects(true),
         enableUserInput(false), enableDepthPartition(false), enableVR(false), enable3DGS(true),
-        enableTAA(false), enableBloom(true), useDeferredSky(false), upscaling(0), enableGI(true)
+        enableTAA(false), enableBloom(true), useDeferredSky(false), upscaling(0), enableGI(true),
+        taaJitter(false)
     {
         obtainScreenResolution(originWidth, originHeight);
         if (!originWidth) originWidth = 1920; if (!originHeight) originHeight = 1080;
@@ -606,7 +623,8 @@ namespace osgVerse
         withEmbeddedViewer(false), debugShadowModule(false), debugShadowCombination(false),
         enableVSync(true), enableMRT(true), enableAO(true), enablePostEffects(true),
         enableUserInput(false), enableDepthPartition(false), enableVR(false), enable3DGS(true),
-        enableTAA(false), enableBloom(true), useDeferredSky(false), upscaling(0), enableGI(true)
+        enableTAA(false), enableBloom(true), useDeferredSky(false), upscaling(0), enableGI(true),
+        taaJitter(false)
     {
         obtainScreenResolution(originWidth, originHeight);
         if (!originWidth) originWidth = 1920; if (!originHeight) originHeight = 1080;
@@ -974,16 +992,24 @@ namespace osgVerse
             gbuffer->depthPartition.set(1.0, spp.depthPartitionNearValue);
         if (gbuffer && useTAA)
         {   // Temporal anti-aliasing: the resolve pass blends the current frame with the
-            // reprojected history (see std_taa.frag.glsl). The sub-pixel projection jitter is
-            // DISABLED for now: enabling it (Stage::jitterProjection + DeferredRenderCallback::
-            // setJitterEnabled) makes the whole G-Buffer/lighting chain fail on alternating
-            // frames (the screen falls back to solid washed-out colors), although the clamper
-            // itself only writes a sub-pixel translation into the CullVisitor's projection
-            // stack. Until that is root-caused, the TAA runs without jitter: it still filters
-            // the noise of the screen-space lighting temporally and smooths camera motion,
-            // only without the extra sub-pixel edge quality
+            // reprojected history (see std_taa.frag.glsl). The sub-pixel projection jitter
+            // (Stage::jitterProjection + DeferredRenderCallback::setJitterEnabled) once made
+            // the whole chain fail on alternating frames (solid washed-out colors) — that was
+            // the missing PreviousWorldToClip delivery (see the VelocityBuffer block below),
+            // and it runs stably now. It is still OFF by default: the 3x3 neighborhood clamp
+            // of the resolve turns the sub-pixel texture-aliasing phase shifts of the jitter
+            // into a visible shimmer on 1-texel detail (brick joints, cloth weave), which
+            // outweighs the better geometric edges unless a variance-clip style filter
+            // replaces the hard clamp. spp.taaJitter (--taa-jitter) turns it on
             if (p->getDeferredCallback())
+            {
+                if (spp.taaJitter)
+                {
+                    gbuffer->jitterProjection = true;
+                    p->getDeferredCallback()->setJitterEnabled(true);
+                }
                 p->getDeferredCallback()->setJitteredCamera(gbuffer->camera.get());
+            }
         }
 #if !defined(VERSE_EMBEDDED)
         if (gbuffer && gbuffer->getBufferTexture("VelocityBuffer") != NULL)
@@ -1659,7 +1685,9 @@ namespace osgVerse
                 // serve stale/foreign data to the temporal passes (see the velocity samplers of
                 // the SSAO/SSGI accumulate stages), which breaks the reprojection silently
                 antiAliasing->applyBuffer(*gbuffer, "DepthBuffer", 7);
-                antiAliasing->applyUniform(new osg::Uniform("HistoryWeight", 0.9f));
+                // 0.92: a balance between the temporal smoothing and the responsiveness of the
+                // clamp to real changes; with the jitter off the output is fully static anyway
+                antiAliasing->applyUniform(new osg::Uniform("HistoryWeight", 0.92f));
                 antiAliasing->applyUniform(new osg::Uniform("PreviousViewProj", osg::Matrixf()));
 
                 // Both are updated by TaaMatrixCallback before every draw: the displacement above

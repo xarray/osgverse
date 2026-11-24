@@ -21,7 +21,8 @@
 - **TAA 投影 jitter 禁用**（它使 gbuffer/光照链交替帧整帧失效，深层根因未定位）；TAA 无 jitter 运行（静止 delta 0.000）。修复 velocity/PrevWorldToClip 投递后 TAA 历史重投影首次真正生效。
 - **阴影边缘运动爬行**：新增 `--shadow-blur 世界单位`（Poisson PCF 盘按级联纹素换算 + 逐像素 IGN 旋转）。
 - 阴影参考点采集修复（原从主相机子节点采集恒为空，改 setSceneDataNode(场景根)）；曝光亮度计剔除 GI（防曝光呼吸）；many_lights GI 运行时开关适配回退后的链。
-- 光照计划更新：① **TAA jitter 根因定位**（恢复亚像素抗锯齿）→ ② forward 输出接入后处理 → ③ 模式切换历史重置 → ④ SSGI 增强（半分辨率+联合双边上采样可重评；二次弹射/弯曲法线；时间累积仅在满足硬约束时重试）→ ⑤ PCSS 自适应软阴影（`--shadow-blur` 固定半径版已就绪）→ ⑥ 点光源接触阴影 → ⑦ 探针 GI（DDGI）→ ⑧ JSON 内嵌 shader 再生成。
+- 光照计划更新（2026-11-24 完成度）：① ~~TAA jitter~~ **已根因定位**（washout = PreviousWorldToClip 投递缺失；修复后 jitter 稳定运行，但因 3×3 clamp 在 1 纹素细节上产生静态 shimmer，默认关，`--taa-jitter` 可开；彻底解法 = variance-clip 式滤波）→ ② ~~forward 输出接入后处理~~ **完成**（forward shader 采样曝光缓冲 + ACES；`ExposureController::setForwardExposureEnabled` 运行时开关，前向模式下自动关）→ ③ ~~模式切换历史重置~~ **完成**（`resetTAAHistory` + forward 曝光联动）→ ④ PCSS 自适应软阴影 **完成**（`--shadow-blur W` = 光源世界尺寸；blocker search + 距离自适应半影；遮挡测试须用固定小偏置而非平面斜率偏置，否则掠射面上找不到 blocker）→ ⑤ SSGI 增强（半分辨率+联合双边上采样可重评；二次弹射/弯曲法线；时间累积仅在满足硬约束时重试）→ ⑥ 点光源接触阴影 → ⑦ 探针 GI（DDGI）→ ⑧ JSON 内嵌 shader 再生成。
+- TAA 历史管线修复（2026-11-24）：HistoryBufferCallback 每帧重绑乒乓纹理（原只在创建时绑定→固定读同一纹理、奇偶链失步）；默认 history size=1 是合法的单缓冲历史，勿改成 2 缓冲除非同时预创建两张纹理。
 
 #### 本次审视说明（2026-11-20）
 - 范围：光照/屏幕空间效果（前向光照簇、SSAO 应用位置、法线编码、SSGI 初版）、shader 目录重组、AGENTS.md 测试经验补充；以 RTX 4080 桌面 GL2 兼容模式运行验证为主（1280×720 截图逐像素 A/B）。

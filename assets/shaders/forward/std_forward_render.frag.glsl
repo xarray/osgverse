@@ -11,6 +11,13 @@ uniform samplerBuffer LightParameterBuffer;
 uniform sampler2D LightParameterMap;  // (r0: col+type, r1: pos+att1, r2: dir+att0, r3: spotProp)
 #endif
 uniform vec2 LightNumber;  // (num, max_num)
+// Eye adaptation: the pipeline binds the 1x1 exposure buffer of the current frame here (see
+// ExposureController, which ping-pongs two adaptation buffers) and sets ForwardExposureEnabled,
+// so the forward output goes through the same exposure + ACES mapping as the deferred one
+// (std_tonemapping.frag.glsl). Without the pipeline (raw forward rendering) both stay at their
+// defaults and the shader writes linear color as before
+uniform sampler2D ExposureBuffer;
+uniform float ForwardExposureEnabled;
 #ifdef VERSE_LIGHT_CLUSTER
 // Same clustered light culling as the deferred lighting pass (std_pbr_lighting.frag.glsl):
 // the CPU side (LightCluster) bins the lights into a 2D tile x exponential depth slice grid and
@@ -179,6 +186,20 @@ void main()
 
     vec3 ambient = vec3(0.25) * albedo;
     radianceOut = mix(radianceOut, radianceOut * emission.rgb, emission.a);
-    fragData = vec4(ambient + radianceOut, diffuse.a);
+    vec3 outColor = ambient + radianceOut;
+    if (ForwardExposureEnabled > 0.5)
+    {
+        // Same mapping as the deferred tone mapping stage (std_tonemapping.frag.glsl): the
+        // exposure encoded in log2 space over [ENCODE_MIN, ENCODE_MAX], then ACES. The forward
+        // pass draws directly over the display output, so without this its radiance would read
+        // far brighter than the tone-mapped deferred result around it
+        const float ENCODE_MIN = -10.0, ENCODE_MAX = 6.0;
+        float exposure = exp2(mix(ENCODE_MIN, ENCODE_MAX,
+                                  VERSE_TEX2D(ExposureBuffer, vec2(0.5, 0.5)).r));
+        const float A = 2.51, B = 0.03, C = 2.43, D = 0.59, E = 0.14;
+        outColor *= exposure;
+        outColor = (outColor * (A * outColor + B)) / (outColor * (C * outColor + D) + vec3(E));
+    }
+    fragData = vec4(outColor, diffuse.a);
     VERSE_FS_FINAL(fragData);
 }

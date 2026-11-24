@@ -418,12 +418,29 @@ namespace osgVerse
             GPU, there is no CPU side value to read here */
         osg::Texture* getExposureBuffer() const;
 
+        /** An extra state set (typically of the forward-pass camera) which samples the current
+            exposure buffer at a fixed unit: as the adaptation buffers ping-pong every frame,
+            the binding has to be updated per frame exactly like the tonemapping stage one */
+        void setForwardStateSet(osg::StateSet* ss, int unit) { _forwardSS = ss; _forwardUnit = unit; }
+
+        /** Turn the forward-pass exposure mapping on/off at runtime: the adaptation only runs
+            while the deferred chain is alive, so an application that switches it off (many_lights
+           _test render modes for instance) must also switch the forward tonemapping off,
+            otherwise the forward pass reads a stale exposure and outputs a blown-out image */
+        void setForwardExposureEnabled(bool on);
+
+        /** The forward-pass camera, recorded by applyStagesToView() so the exposure mapping can
+            be toggled at runtime (see setForwardExposureEnabled) */
+        void setForwardCamera(osg::Camera* cam) { _forwardCam = cam; }
+
         virtual void operator()(osg::RenderInfo& renderInfo) const;
 
     protected:
         /** The two stages of the ping-pong pair, and the stage which samples their result */
         osg::observer_ptr<Pipeline::Stage> _stages[2];
         osg::observer_ptr<Pipeline::Stage> _tonemapping;
+        osg::observer_ptr<osg::StateSet> _forwardSS; int _forwardUnit;
+        osg::observer_ptr<osg::Camera> _forwardCam;
         float _keyValue, _compensation, _speedIncrease, _speedDecrease;
         float _minExposure, _maxExposure;
         mutable double _lastTime; mutable unsigned int _frames;
@@ -537,6 +554,10 @@ namespace osgVerse
         double depthPartitionNearValue;
         bool withEmbeddedViewer, debugShadowModule, debugShadowCombination, enableVSync, enableMRT;
         bool enableAO, enablePostEffects, enableUserInput, enableDepthPartition, enableVR, enable3DGS;
+        /** Sub-pixel projection jitter of the TAA (--taa-jitter): smoother geometric edges, but
+            the 3x3 neighborhood clamp of the resolve shimmers on 1-texel texture detail (brick
+            joints, cloth weave), so it is off by default (see PipelineStandard.cpp) */
+        bool taaJitter;
         /** Screen-space global illumination (std_ssgi.frag.glsl): a stochastic screen-space
             sampling of the hemisphere which produces the one-bounce diffuse radiance and the
             coverage of the hemisphere the trace resolved. The tone mapping combines it with the

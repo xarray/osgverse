@@ -43,6 +43,22 @@ uniform float ShadowPoissonRadius;
 // currently sampling (see getCascadeShadowValue); 0 means "use the legacy fixed disk"
 float g_poissonRadiusUV = 0.0;
 
+// Percentage-closer soft shadows (PCSS, Fernando 2005), activated together with the Poisson
+// disk by a positive ShadowPoissonRadius: the radius is then interpreted as the world size of
+// the light, a blocker search estimates the occluder distance, and the sampling disk widens
+// with the distance between the blocker and the receiver (sharp at contacts, soft behind).
+// These per-cascade values are set by the combine shader as well
+float g_poissonSearchUV = 0.0;   // blocker-search radius of the current cascade, in UV units
+float g_cascadeZNear = 0.0;      // light-space near plane of the cascades (world units)
+float g_cascadeZRange = 0.0;     // light-space depth range of the current cascade (world units)
+float g_cascadeTexelWorld = 0.0; // world size of one texel of the current cascade
+
+// Light-space near plane and per-cascade depth range of the shadow cameras, in world units
+// (ShadowModule::updateInDraw). They convert the normalized [0, 1] light-space depths into
+// distances from the light plane, which is what the PCSS penumbra formula needs
+uniform float ShadowCascadeZNear;
+uniform vec4 ShadowCascadeZRanges;
+
 vec3 getEyeSpaceLightDirection(in mat4 worldToView)
 {
     return normalize((worldToView * vec4(MainLightDirection, 0.0)).xyz);
@@ -153,6 +169,15 @@ float getShadowTexelSize(in int cascade)
     return ShadowTexelSizes.w;
 }
 
+// Light-space depth range (world units) of one cascade, see ShadowCascadeZRanges
+float getShadowCascadeZRange(in int cascade)
+{
+    if (cascade == 0) return ShadowCascadeZRanges.x;
+    else if (cascade == 1) return ShadowCascadeZRanges.y;
+    else if (cascade == 2) return ShadowCascadeZRanges.z;
+    return ShadowCascadeZRanges.w;
+}
+
 // Move the lookup position along the receiver normal before projecting it into light space.
 // The view matrix is a rigid transform, so an offset applied in eye space keeps the length of
 // the wanted world-space one. This removes the acne without adding peter-panning, because it
@@ -257,13 +282,15 @@ vec3 getShadowValue_EVSM(in sampler2D shadowMap, in vec2 lightProjUV, in float d
     return vec3(posContrib, negContrib, min(posContrib, negContrib));
 }
 
+// Poisson-disk PCF with an optional PCSS pre-pass (see ShadowPoissonRadius). Without the
+// world radius configured, this is the legacy fixed ~2.8-texel kernel. With it, a blocker
+// search first estimates the average occluder distance of the current cascade, and the filter
+// disk widens with the blocker-receiver distance (soft shadows, sharp at contacts). Fully lit
+// receivers return after the 8 search taps, so the lit-area cost barely changes
 vec3 getShadowValue_PossionPCF(in sampler2D shadowMap, in sampler2D randomMap, in vec2 lightProjUV,
                                in float depth, in vec2 invMapSize, in float bias, in vec2 planeBias)
 {
     float shadowed = 0.0, inv = 1.0 / 16.0;
-    // The disk radius: the caller provides a per-cascade world-scaled one when configured;
-    // otherwise the legacy fixed disk of ~2.8 texels is used
-    float radius = (g_poissonRadiusUV > 0.0) ? g_poissonRadiusUV : length(invMapSize) * 2.0;
     vec2 mapSize = vec2(1.0) / invMapSize;
     // Rotate the disk per pixel with interleaved gradient noise: a fixed 16-tap pattern makes
     // the banding of the penumbra crawl along the shadow edge when the camera moves, while a
@@ -271,6 +298,55 @@ vec3 getShadowValue_PossionPCF(in sampler2D shadowMap, in sampler2D randomMap, i
     // so a still camera still shows a stable image)
     float angle = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     mat2 diskRotation = mat2(cos(angle), -sin(angle), sin(angle), cos(angle));
+
+    float radius = length(invMapSize) * 2.0;  // the legacy fixed disk
+    if (g_poissonRadiusUV > 0.0)
+    {
+        // Blocker search (PCSS): average stored depth of the occluders within the search radius
+        // (the world light size, converted to texels of this cascade by the combine shader).
+        // The test uses the CENTER receiver depth without the receiver-plane projection of the
+        // PCF loop below: at a large search radius the projection would count surfaces behind
+        // the receiver as occluders and corrupt the distance estimate. The bias is also reduced
+        // to the fixed part only: the plane-slope terms of the full bias are as large as the
+        // whole blocker-receiver depth gap on grazing surfaces, where they would reject every
+        // real occluder and make the search find nothing (shadows disappearing entirely)
+        float blockerSum = 0.0, blockerCount = 0.0;
+        float blockerBias = ShadowPlaneBiasParams.x * 4.0;
+        for (int i = 0; i < 8; i++)
+        {
+            vec2 dir = VERSE_TEX2D(randomMap, vec2(float(i) * inv, 0.25)).xy * 2.0 - vec2(1.0);
+            vec2 uvOffset = diskRotation * (dir * g_poissonSearchUV);
+            float d = GetDepthFromShadowMap(shadowMap, lightProjUV + uvOffset);
+            if (d > depth + blockerBias)  // an occluder of this receiver (same test as CompareDepth)
+            { blockerSum += d; blockerCount += 1.0; }
+        }
+        if (blockerCount == 0.0)
+        {   // No occluder found around the receiver: treated as fully lit (the shadow map
+            // says the nearest caster along every searched ray is behind the receiver)
+            radius = length(invMapSize) * 2.0;
+        }
+        else
+        {
+            // Penumbra of a directional (orthographic) light: a receiver at distance t behind
+            // a blocker widens the shadow edge by L * t / D, where L is the light size and D
+            // the distance of the (virtual) light. The blocker-receiver distance comes straight
+            // from the normalized depths (the pair spans the cascade depth range over [-1, 1],
+            // so t = |dBlocker - depth| * range / 2, sign-free). D uses a tenth of the
+            // light-space near plane (which is at the scene-bound scale): a fixed world
+            // distance would make the softness depend on the scene scale, and dividing by the
+            // real blocker distance (thousands of units here) would collapse the penumbra
+            float dBlocker = blockerSum / blockerCount;
+            float distToBlocker = abs(dBlocker - depth) * 0.5 * g_cascadeZRange;
+            float virtualLightDist = max(g_cascadeZNear * 0.1, 1.0);
+            float penumbraWorld = ShadowPoissonRadius * distToBlocker / virtualLightDist;
+            // World penumbra -> UV units of this cascade, clamped to bound the sparseness of
+            // the fixed 16-tap estimate. Fallback floor: at contact points the penumbra
+            // collapses to zero, where a minimum disk still hides the texel steps
+            radius = clamp(penumbraWorld / max(g_cascadeTexelWorld, 1e-6) * invMapSize.x,
+                           length(invMapSize) * 2.0, 16.0 * invMapSize.x);
+        }
+    }
+
     for (int i = 0; i < 16; i++)
     {
         vec2 dir = VERSE_TEX2D(randomMap, vec2(float(i) * inv, 0.25)).xy * 2.0 - vec2(1.0);

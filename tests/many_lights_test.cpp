@@ -165,6 +165,15 @@ namespace
             bool gi = deferred && (m >= 5);
             setLights(lights); applyGi(gi);
             applyDeferred(deferred);
+            // The whole scene content changes here while the camera stays still: the TAA
+            // history (and the recorded previous view-projection of every stage) describes
+            // the previous mode, so a few ghosting frames would follow without a reset
+            _pipeline->resetTAAHistory();
+            // The exposure adaptation runs inside the deferred chain: in the forward modes it
+            // would freeze at a stale value and the forward pass would read it as a blown-out
+            // exposure, so the forward tonemapping follows the deferred chain state
+            if (_pipeline->getExposureController() != NULL)
+                _pipeline->getExposureController()->setForwardExposureEnabled(deferred);
 
             _mode = m;
             if (!deferred)

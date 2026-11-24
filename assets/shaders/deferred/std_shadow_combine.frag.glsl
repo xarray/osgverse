@@ -72,6 +72,14 @@ float getCascadeShadowValue(in sampler2D shadowMap, in mat4 shadowMatrix, in vec
     // world space. It is clamped to bound the sparseness of the fixed 16-tap estimate
     g_poissonRadiusUV = (ShadowPoissonRadius > 0.0) ?
         min(ShadowPoissonRadius / max(getShadowTexelSize(cascade), 1e-6), 12.0) * InvShadowMapSize.x : 0.0;
+    // PCSS inputs of this cascade (see getShadowValue_PossionPCF): the blocker search uses the
+    // raw light size (a wider search finds distant blockers, up to a sparseness bound), and
+    // the near/range pair converts normalized light-space depths into distances from the light
+    g_poissonSearchUV = (ShadowPoissonRadius > 0.0) ?
+        min(ShadowPoissonRadius / max(getShadowTexelSize(cascade), 1e-6), 24.0) * InvShadowMapSize.x : 0.0;
+    g_cascadeZNear = ShadowCascadeZNear;
+    g_cascadeZRange = getShadowCascadeZRange(cascade);
+    g_cascadeTexelWorld = getShadowTexelSize(cascade);
     // Receiver-plane depth bias: the surface rarely faces the shadow map squarely, so its
     // light-space depth changes across the filter kernel. Projecting the receiver depth onto
     // the surface plane at every tap removes the acne of grazing surfaces without the

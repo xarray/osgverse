@@ -130,6 +130,8 @@ namespace osgVerse
             osg::Uniform::FLOAT_MAT4, "ShadowSpaceMatrices", MAX_SHADOWS);
         _cascadeInfo = new osg::Uniform("CascadeInfo", osg::Vec2(0.0f, _cascadeBlendRatio));
         _cascadeDepths = new osg::Uniform("CascadeFarDepths", osg::Vec4());
+        _cascadeZNear = new osg::Uniform("ShadowCascadeZNear", 0.0f);
+        _cascadeZRanges = new osg::Uniform("ShadowCascadeZRanges", osg::Vec4());
         _biasParams = new osg::Uniform("ShadowBiasParams", osg::Vec4(
             _biasConstant, _biasSlopeScale, _biasNormalOffset, 0.0f));
         _biasScales = new osg::Uniform("ShadowBiasScales", osg::Vec4());
@@ -580,6 +582,8 @@ namespace osgVerse
         stage->applyUniform(_invTextureSize.get());
         stage->applyUniform(_cascadeInfo.get());
         stage->applyUniform(_cascadeDepths.get());
+        stage->applyUniform(_cascadeZNear.get());
+        stage->applyUniform(_cascadeZRanges.get());
         stage->applyUniform(_biasParams.get());
         stage->applyUniform(_biasScales.get());
         stage->applyUniform(_texelSizes.get());
@@ -690,6 +694,7 @@ namespace osgVerse
         // per technique (eye-space storage keeps a world-space distance instead of NDC depth)
         float biasScales[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         float texelSizes[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        float zRanges[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
         for (size_t i = 0; i < numCameras; ++i)
         {
@@ -750,10 +755,16 @@ namespace osgVerse
                 double depthRange = osg::maximum(zFar - zNearTotal, 1e-6);
                 biasScales[i] = (float)(2.0 * cascadeTexelSize / depthRange);
                 texelSizes[i] = (float)cascadeTexelSize;
+                zRanges[i] = (float)depthRange;
             }
         }
         _biasScales->set(osg::Vec4(biasScales[0], biasScales[1], biasScales[2], biasScales[3]));
         _texelSizes->set(osg::Vec4(texelSizes[0], texelSizes[1], texelSizes[2], texelSizes[3]));
+        // Light-space depth conversion data for the PCSS blocker search (shadowing.module.glsl):
+        // the normalized [0, 1] depth of a cascade maps linearly to world distance from the
+        // light plane, zWorld = zNearTotal + depth01 * (zFar - zNearTotal)
+        _cascadeZNear->set((float)zNearTotal);
+        _cascadeZRanges->set(osg::Vec4(zRanges[0], zRanges[1], zRanges[2], zRanges[3]));
         _lightMatrices->dirty();
 
         // Convert the world-space blur radius into a radius in *blur-map* texels for each cascade,

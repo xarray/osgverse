@@ -328,6 +328,8 @@ int main(int argc, char** argv)
     if (arguments.read("--no-posteffects")) params.enablePostEffects = false;
     if (arguments.read("--no-bloom")) params.enableBloom = false;
     if (arguments.read("--no-shadows")) params.shadowNumber = 0;
+    if (arguments.read("--debug-shadow")) params.debugShadowCombination = true;
+    if (arguments.read("--taa-jitter")) params.taaJitter = true;
     // Penumbra radius of the shadow in world units: wider is softer and much less prone to
     // edge crawling while the camera moves (0 = the hard-edged legacy kernel)
     float shadowBlur = 0.0f;
