@@ -16,10 +16,13 @@
 #define POST_DRAW 2
 #define FINAL_DRAW 3
 
-extern std::string BASE_DIR;
-extern std::string SHADER_DIR;
-extern std::string SKYBOX_DIR;
-extern std::string MISC_DIR;
+/* References to intentionally leaked strings: this header is used by sources that are compiled
+   into several libraries, where plain global std::string objects would be destroyed more than
+   once at exit (see the comment in pipeline/Utilities.cpp). */
+extern std::string& BASE_DIR;
+extern std::string& SHADER_DIR;
+extern std::string& SKYBOX_DIR;
+extern std::string& MISC_DIR;
 
 namespace osgVerse
 {

@@ -819,7 +819,7 @@ osg::ref_ptr<osg::FloatArray> GaussianGeometry::getAlpha()
         const std::vector<osg::Vec3>& src0 = _preDataMap2["Layer" + std::to_string(i * 4 + 0)]; \
         ra = new osg::Vec4Array(src0.size()); \
         for (size_t i = 0; i < src0.size(); ++i) \
-            (*ra)[i] = osg::Vec4(src0[i][col], src1[i][pos], src2[i][pos], src3[i][pos]); \
+            (*ra)[i] = osg::Vec4(src0[i][pos], src1[i][pos], src2[i][pos], src3[i][pos]); \
     }
 
 osg::ref_ptr<osg::Vec4Array> GaussianGeometry::getShRed(int index)

@@ -85,21 +85,45 @@ extern "C"
 #   define GL_GEOMETRY_SHADER  0x8DD9
 #endif
 
+/* The four global directories below are defined in a translation unit that is compiled into
+   several libraries (this module is built as a static library and then linked into more than
+   one shared library, e.g. osgVerseReaderWriter and osgVerseWrappers). A plain
+   `std::string BASE_DIR;` would therefore exist once per library, and every library would
+   construct and register a destructor for the same (preempted) object on load, so the object
+   is destroyed more than once at exit and its heap buffer freed twice, which glibc reports as
+   "double free or corruption (!prev)". Keeping the instances on the heap and exposing them
+   through references removes the destructor registration; the few bytes involved are
+   intentionally leaked once per library. */
+namespace
+{
+    struct GlobalDirectoryStrings
+    {
+        std::string base, shader, skybox, misc;
+        GlobalDirectoryStrings(const std::string& b)
+            : base(b), shader(b + "/shaders/"), skybox(b + "/skyboxes/"), misc(b + "/misc/") {}
+    };
+
+    GlobalDirectoryStrings& globalDirectoryStrings()
+    {
 #if defined(VERSE_MSVC)
 #   if defined(INSTALL_PATH_PREFIX)
-std::string BASE_DIR(INSTALL_PATH_PREFIX);
+        static GlobalDirectoryStrings* s_instance = new GlobalDirectoryStrings(INSTALL_PATH_PREFIX);
 #   else
-std::string BASE_DIR("..");
+        static GlobalDirectoryStrings* s_instance = new GlobalDirectoryStrings("..");
 #   endif
 #elif defined(VERSE_WASM) || defined(VERSE_ANDROID) || defined(VERSE_IOS)
-std::string BASE_DIR("/assets");
+        static GlobalDirectoryStrings* s_instance = new GlobalDirectoryStrings("/assets");
 #else
-std::string BASE_DIR("..");
+        static GlobalDirectoryStrings* s_instance = new GlobalDirectoryStrings("..");
 #endif
+        return *s_instance;
+    }
+}
 
-std::string SHADER_DIR(BASE_DIR + "/shaders/");
-std::string SKYBOX_DIR(BASE_DIR + "/skyboxes/");
-std::string MISC_DIR(BASE_DIR + "/misc/");
+std::string& BASE_DIR = globalDirectoryStrings().base;
+std::string& SHADER_DIR = globalDirectoryStrings().shader;
+std::string& SKYBOX_DIR = globalDirectoryStrings().skybox;
+std::string& MISC_DIR = globalDirectoryStrings().misc;
 static int g_argumentCount = 0;
 
 static std::string refreshGlobalDirectories(const std::string& base)

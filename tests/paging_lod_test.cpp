@@ -1,7 +1,28 @@
+/* Paging LOD tools: create, verify and optimize tiled osgb datasets.
+
+   This single executable groups all paging-LOD utilities; run it with --help
+   to get the complete option list (the usage text is registered through
+   osg::ArgumentParser / osg::ApplicationUsage):
+
+     paging_lod_test create <input_model> <output_dir> [options]
+     paging_lod_test gaussian <input_splats> <output_dir> [options]
+     paging_lod_test verify <tile_dir> [root_name]
+     paging_lod_test verify-gaussian <tile_dir> [root_name]
+     paging_lod_test adj  <src_dir> <dst_dir> [options]
+     paging_lod_test top  <src_dir> <dst_dir> [options]
+     paging_lod_test opt  <src_prefix> <db_base> <root_file>
+     paging_lod_test opt-single <file> [output_extension]
+     paging_lod_test archive <input_model> <archive_file>
+     paging_lod_test view <files...>        (also the default when no command is given)
+
+   Run `paging_lod_test --help` for the detailed description of every command.
+*/
+
 #include <osg/io_utils>
 #include <osg/ValueObject>
 #include <osg/MatrixTransform>
 #include <osg/PagedLOD>
+#include <osg/ApplicationUsage>
 #include <osgDB/Archive>
 #include <osgDB/ReadFile>
 #include <osgDB/WriteFile>
@@ -21,13 +42,19 @@
 #include <set>
 #include <map>
 #include <cstring>
+#include <cctype>
 #include <ghc/filesystem.hpp>
 #include <nanoid/nanoid.h>
 
 #include <VerseCommon.h>
+#include <pipeline/Global.h>
+#include <pipeline/Utilities.h>
+#include <modeling/GaussianGeometry.h>
 #include <readerwriter/DatabasePager.h>
+#include <readerwriter/Utilities.h>
 #include <readerwriter/OsgbTileOptimizer.h>
 #include <readerwriter/OsgbTileCreator.h>
+#include <readerwriter/GaussianTileCreator.h>
 #include <readerwriter/DracoProcessor.h>
 
 #include <wrappers/Export.h>
@@ -41,6 +68,11 @@ USE_VERSE_WRAPPERS()
 #include <backward.hpp>  // for better debug info
 namespace backward { backward::SignalHandling sh; }
 #endif
+
+namespace
+{
+
+/* --------------------------- shared helpers ------------------------------- */
 
 class ThreadPool
 {
@@ -85,13 +117,13 @@ private:
     std::mutex _mutex; bool _stopped;
 };
 
+/* Replace every geometry of the scene with its Draco-compressed version */
 class GeomCompressor : public osg::NodeVisitor
 {
 public:
     virtual void apply(osg::PagedLOD& node)
     {
-        //std::cout << "DB Path: " << node.getDatabasePath() << " => empty\n";
-        node.setDatabasePath("");  traverse(node);
+        node.setDatabasePath(""); traverse(node);
     }
 
     virtual void apply(osg::Geode& geode)
@@ -108,71 +140,108 @@ public:
     }
 };
 
-class TextureChecker : public osg::NodeVisitor
+/* Re-save one tile file: Draco geometry + optimized/inline textures */
+static void processFile(const std::string& prefix, const std::string& dirName,
+                        const std::string& dbBase, const std::string& fileName, bool savingToDB)
 {
-public:
-    virtual void apply(osg::PagedLOD& node)
-    {
-        if (node.getStateSet()) apply(&node, NULL, *node.getStateSet());
-        node.setDatabasePath(""); traverse(node);
-    }
+    std::string tileName = prefix + dirName + "/" + fileName;
+    osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(tileName);
+    if (!node.valid()) return;
 
-    virtual void apply(osg::Geode& geode)
-    {
-        if (geode.getStateSet()) apply(&geode, NULL, *geode.getStateSet());
-        for (unsigned int i = 0; i < geode.getNumDrawables(); ++i)
-        {
-            osg::Geometry* geom = geode.getDrawable(i)->asGeometry();
-            if (geom && geom->getStateSet()) apply(&geode, geom, *geom->getStateSet());
-        }
-        traverse(geode);
-    }
+    std::string dbFileName = dbBase + dirName + "/" + fileName;
+    if (!savingToDB) osgDB::makeDirectoryForFile(dbFileName);
 
-    void apply(osg::Node* n, osg::Drawable* d, osg::StateSet& ss)
-    {
-        osg::StateSet::TextureAttributeList& texAttrList = ss.getTextureAttributeList();
-        for (size_t i = 0; i < texAttrList.size(); ++i)
-        {
-            osg::StateSet::AttributeList& attr = texAttrList[i];
-            for (osg::StateSet::AttributeList::iterator itr = attr.begin();
-                itr != attr.end(); ++itr)
-            {
-                osg::StateAttribute::Type t = itr->first.first;
-                if (t == osg::StateAttribute::TEXTURE)
-                    apply(n, d, static_cast<osg::Texture*>(itr->second.first.get()), i);
-            }
-        }
-    }
+    GeomCompressor rdp;
+    rdp.setTraversalMode(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+    node->accept(rdp);
 
-    void apply(osg::Node* n, osg::Drawable* d, osg::Texture* tex, int u)
+    osgVerse::TextureOptimizer opt(true, "optimize_tex_" + nanoid::generate(8));
+    opt.setGeneratingMipmaps(true); opt.setAutoResizingTextures(true); node->accept(opt);
+
+    osg::ref_ptr<osgDB::Options> options = new osgDB::Options("WriteImageHint=IncludeFile");
+    options->setPluginStringData("UseBASISU", "1");
+    osgDB::writeNodeFile(*node, dbFileName, options.get());
+    opt.deleteSavedTextures();
+    std::cout << "Re-saving " << fileName << "\n";
+}
+
+/* Install the osgVerse pseudo-loaders and the global read callback (gaussian sorter,
+   fixed-function removal, ...) without changing the current working directory. */
+static void initRuntime(int argc, char** argv)
+{
+    osgDB::Registry* registry = osgDB::Registry::instance();
+    const char* splatExtensions[] = { "ply", "splat", "spz", "ksplat", "sog", "lcc", "lcc2" };
+    for (size_t i = 0; i < sizeof(splatExtensions) / sizeof(splatExtensions[0]); ++i)
+        registry->addFileExtensionAlias(splatExtensions[i], "verse_3dgs");
+    const char* meshExtensions[] = { "gltf", "glb", "vrm", "fbx", "stl" };
+    const char* meshLoaders[] = { "verse_gltf", "verse_gltf", "verse_gltf", "verse_fbx", "verse_mesh" };
+    for (size_t i = 0; i < sizeof(meshExtensions) / sizeof(meshExtensions[0]); ++i)
+        registry->addFileExtensionAlias(meshExtensions[i], meshLoaders[i]);
+    registry->setReadFileCallback(new osgVerse::GlobalReadFileCallback(
+        osgVerse::defaultInitParameters()));
+
+    if (!osgDB::fileExists(SHADER_DIR + "gaussian_splatting.vert.glsl") &&
+        argv && argv[0])
     {
-        if (beBetter)
+        std::string exeDir = osgDB::getFilePath(osgDB::getRealPath(argv[0]));
+        std::string baseDir = osgDB::getRealPath(exeDir + "/..");
+        if (!baseDir.empty() &&
+            osgDB::fileExists(baseDir + "/shaders/gaussian_splatting.vert.glsl"))
         {
-            tex->setResizeNonPowerOfTwoHint(false);
-            tex->setUnRefImageDataAfterApply(true);
-        }
-        else
-        {
-            for (unsigned int i = 0; i < tex->getNumImages(); ++i)
-            {
-                osg::Image* img = tex->getImage(i);
-                if (img && img->valid())
-                {
-                    int s = osg::minimum(img->s() * 4, 8192);
-                    int t = osg::minimum(img->t() * 4, 8192);
-                    img->scaleImage(s - 20, t - 15, 1);
-                }
-            }
-            tex->setResizeNonPowerOfTwoHint(true);
+            BASE_DIR = baseDir;
+            SHADER_DIR = baseDir + "/shaders/";
         }
     }
+}
 
-    TextureChecker(bool b) : beBetter(b) {}
-    bool beBetter;
-};
+static std::vector<std::string> gatherPositional(osg::ArgumentParser& arguments, int startIndex = 2)
+{
+    std::vector<std::string> result;
+    for (int i = startIndex; i < arguments.argc(); ++i)
+    {
+        std::string value(arguments.argv()[i]);
+        if (!value.empty() && value[0] != '-') result.push_back(value);
+    }
+    return result;
+}
 
-/* Verification helpers: confirm osgb tiles can be paged and that shared border
-   vertices (exact cut-plane coordinates) survive every LOD level. */
+static int viewScene(osg::Node* scene, float lodScale, const std::string& animPath)
+{
+    osgViewer::Viewer viewer;
+    viewer.getCamera()->setLODScale(lodScale);
+    viewer.getDatabasePager()->setDrawablePolicy(osgDB::DatabasePager::USE_VERTEX_BUFFER_OBJECTS);
+    viewer.getDatabasePager()->setUnrefImageDataAfterApplyPolicy(true, true);
+    viewer.getDatabasePager()->setTargetMaximumNumberOfPageLOD(1000);
+
+    // Gaussian splats are sorted per frame by the sorter installed by the read callback
+    osgVerse::GlobalReadFileCallback* callback = osgVerse::getGlobalFileCallback();
+    if (callback && callback->getGaussian())
+    {
+        osgVerse::GaussianSorter* sorter = dynamic_cast<osgVerse::GaussianSorter*>(
+            callback->getGaussian()->sorterBase.get());
+        if (sorter) viewer.getCamera()->setPreDrawCallback(new osgVerse::GaussianSortCallback(sorter));
+    }
+
+    if (!animPath.empty())
+    {
+        osgGA::AnimationPathManipulator* apm = new osgGA::AnimationPathManipulator(animPath);
+        if (!apm->getAnimationPath()->empty()) viewer.setCameraManipulator(apm);
+        else viewer.setCameraManipulator(new osgGA::TrackballManipulator);
+    }
+    else
+        viewer.setCameraManipulator(new osgGA::TrackballManipulator);
+
+    viewer.addEventHandler(new osgViewer::StatsHandler);
+    viewer.addEventHandler(new osgViewer::WindowSizeHandler);
+    viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getStateSet()));
+    viewer.setSceneData(scene);
+    viewer.setUpViewOnSingleScreen(0);
+    viewer.run();
+    return 0;
+}
+
+/* ---------------------------- mesh verification --------------------------- */
+
 struct VertexKey
 {
     unsigned int bits[3];
@@ -226,12 +295,12 @@ protected:
     std::vector<std::string>& _refs;
 };
 
-static int verifyTiles(const std::string& dir)
+static int verifyTiles(const std::string& dir, const std::string& rootName)
 {
     std::vector<std::string> queue;
     std::set<std::string> visited;
     std::map<std::string, std::set<VertexKey>> vertices;
-    queue.push_back("Tile_+000_+000.osgb");
+    queue.push_back(rootName);
     int numRefs = 0, numMissing = 0;
     while (!queue.empty())
     {
@@ -333,280 +402,532 @@ static int verifyTiles(const std::string& dir)
               << ", lost=" << missingBorder << "\n";
     bool noSplit = (leafBases.size() <= 1);  // no spatial split: no borders to check
     if (noSplit) std::cout << "[Verify] No spatial split, checking file references only\n";
-    bool ok = (numMissing == 0 && numRefs > 0 && missingBorder == 0 &&
-               (noSplit || numShared > 0));
+    if (numRefs == 0) std::cout << "[Verify] Single tile, no PagedLOD references to follow\n";
+    bool ok = (numMissing == 0 && missingBorder == 0 &&
+               (numRefs == 0 || noSplit || numShared > 0));
     std::cout << "[Verify] " << (ok ? "PASSED" : "FAILED") << "\n";
     return ok ? 0 : 1;
 }
 
-struct DataMergeCallback : public osgVerse::DatabasePager::DataMergeCallback
-{
-    virtual FilterResult filter(osg::PagedLOD* parent, const std::string& name, osg::Node*)
-    {
-        if (name.find(_prefixToScale) != std::string::npos)
-        {
-            bool scaled = false;
-            if (parent->getUserValue("LodScaled", scaled))
-            { if (scaled) return FilterResult::MERGE_NOW; }
+/* -------------------------- gaussian verification ------------------------- */
 
-            for (size_t i = 0; i < parent->getNumFileNames(); ++i)
-            {
-                float minV = parent->getMinRange(i), maxV = parent->getMaxRange(i);
-                switch (parent->getRangeMode())
-                {
-                case osg::PagedLOD::PIXEL_SIZE_ON_SCREEN:
-                    parent->setRange(i, minV * _lodScale, maxV * _lodScale); break;
-                case osg::PagedLOD::DISTANCE_FROM_EYE_POINT:
-                    parent->setRange(i, minV / _lodScale, maxV / _lodScale); break;
-                }
-            }
-            parent->setUserValue("LodScaled", true);
-            return FilterResult::DISCARDED;
-        }
-        return FilterResult::MERGE_NOW;
+class SplatCountCollector : public osg::NodeVisitor
+{
+public:
+    SplatCountCollector() : osg::NodeVisitor(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN),
+                            numSplats(0) {}
+
+    void apply(osg::Geometry& geom)
+    {
+        osgVerse::GaussianGeometry* gauss = dynamic_cast<osgVerse::GaussianGeometry*>(&geom);
+        if (gauss) numSplats += gauss->getNumSplats();
     }
 
-    DataMergeCallback(const std::string& p, float s) : _prefixToScale(p), _lodScale(s) {}
-    std::string _prefixToScale; float _lodScale;
+    size_t numSplats;
 };
 
-void processFile(const std::string& prefix, const std::string& dirName,
-                 const std::string& dbBase, const std::string& fileName, bool savingToDB)
+/* Split "<base>_LOD<index>.<ext>" into (base, index); index is -1 for a base tile file */
+static std::string gaussianChainBase(const std::string& name, int& index)
 {
-    std::string tileName = prefix + dirName + "/" + fileName;
-    osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(tileName);
-    if (node.valid())
-    {
-        std::string dbFileName = dbBase + dirName + "/" + fileName;
-        if (!savingToDB) osgDB::makeDirectoryForFile(dbFileName);
+    std::string base = name;
+    std::string::size_type dot = base.rfind('.');
+    if (dot != std::string::npos && dot > 0) base = base.substr(0, dot);
 
-#if false
-        TextureChecker texChecker(true);
-        texChecker.setTraversalMode(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
-        node->accept(texChecker);
-        osg::ref_ptr<osgDB::Options> options = new osgDB::Options("WriteImageHint=IncludeFile");
-        osgDB::writeNodeFile(*node, dbFileName, options.get());
-#else
-        GeomCompressor rdp;
-        rdp.setTraversalMode(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
-        node->accept(rdp);
+    index = -1;
+    std::string::size_type pos = base.rfind("_LOD");
+    if (pos == std::string::npos || pos + 4 >= base.size()) return base;
 
-        osgVerse::TextureOptimizer opt(true, "optimize_tex_" + nanoid::generate(8));
-        opt.setGeneratingMipmaps(true); opt.setAutoResizingTextures(true); node->accept(opt);
-
-        osg::ref_ptr<osgDB::Options> options = new osgDB::Options("WriteImageHint=IncludeFile");
-        options->setPluginStringData("UseBASISU", "1");
-        osgDB::writeNodeFile(*node, dbFileName, options.get());
-        opt.deleteSavedTextures();
-#endif
-        std::cout << "Re-saving " << fileName << "\n";
-    }
+    bool digits = true;
+    for (size_t i = pos + 4; i < base.size(); ++i)
+        if (!isdigit((unsigned char)base[i])) { digits = false; break; }
+    if (!digits) return base;
+    index = atoi(base.c_str() + pos + 4);
+    return base.substr(0, pos);
 }
 
-int main(int argc, char** argv)
+/* Locate the schedulable root file of a gaussian tile set, whose payload may use any
+   gaussian extension (the PagedLOD graph itself is always osgb) */
+static std::string findGaussianRootFile(const std::string& dir, const std::string& base)
 {
-#ifndef OSG_LIBRARY_STATIC
-    osgDB::Registry::instance()->loadLibrary(
-        osgDB::Registry::instance()->createLibraryNameForNodeKit("osgVerseReaderWriter"));
-    osgDB::Registry::instance()->loadLibrary(
-        osgDB::Registry::instance()->createLibraryNameForExtension("verse_odbc"));
-#endif
+    std::string defaultName = base + ".osgb";
+    if (osgDB::fileExists(osgDB::concatPaths(dir, defaultName))) return defaultName;
 
-    osg::ArgumentParser arguments(&argc, argv);
-    std::string output; arguments.read("--output", output);
+    osgDB::DirectoryContents files = osgDB::getDirectoryContents(dir);
+    for (size_t i = 0; i < files.size(); ++i)
+    {
+        std::string name = osgDB::getSimpleFileName(files[i]);
+        if (osgDB::getNameLessExtension(name) == base) return name;
+    }
+    return defaultName;
+}
+
+static int verifyGaussianTiles(const std::string& dir, const std::string& rootName)
+{
+    std::vector<std::string> queue;
+    std::set<std::string> visited;
+    std::map<std::string, size_t> splatCounts;
+    queue.push_back(rootName);
+
+    int numRefs = 0, numMissing = 0, numEmpty = 0;
+    while (!queue.empty())
+    {
+        std::string name = queue.back(); queue.pop_back();
+        if (!visited.insert(name).second) continue;
+        osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(osgDB::concatPaths(dir, name));
+        if (!node.valid())
+        { std::cout << "[VerifyGaussian] Cannot load " << name << "\n"; numMissing++; continue; }
+
+        SplatCountCollector scc; node->accept(scc);
+        std::vector<std::string> refs;
+        PlodRefCollector prc(refs); node->accept(prc);
+        if (scc.numSplats == 0 && refs.empty()) numEmpty++;  // index files may be empty
+
+        splatCounts[name] = scc.numSplats;
+        numRefs += (int)refs.size();
+        queue.insert(queue.end(), refs.begin(), refs.end());
+    }
+
+    // Per tile: the LOD chain must go from fine to coarse with a decreasing splat count
+    std::map<std::string, std::map<int, size_t>> chains;
+    for (std::map<std::string, size_t>::const_iterator itr = splatCounts.begin();
+        itr != splatCounts.end(); ++itr)
+    {
+        int index = -1;
+        std::string base = gaussianChainBase(itr->first, index);
+        chains[base][index] = itr->second;
+    }
+
+    int numChains = 0, numViolations = 0, printed = 0;
+    for (std::map<std::string, std::map<int, size_t>>::const_iterator itr = chains.begin();
+        itr != chains.end(); ++itr)
+    {
+        if (itr->second.size() < 2) continue;
+        numChains++;
+
+        // Display order is coarse to fine: base file (coarsest inline level), then
+        // _LOD<max> .. _LOD0 where _LOD0 is the finest level. Counts must not shrink
+        // while moving towards the finer end.
+        int maxIndex = -1;
+        for (std::map<int, size_t>::const_iterator c = itr->second.begin();
+            c != itr->second.end(); ++c)
+            maxIndex = (c->first > maxIndex) ? c->first : maxIndex;
+
+        size_t previous = 0; bool havePrevious = false;
+        std::map<int, size_t>::const_iterator base = itr->second.find(-1);
+        if (base != itr->second.end()) { previous = base->second; havePrevious = true; }
+        for (int i = maxIndex; i >= 0; --i)
+        {
+            std::map<int, size_t>::const_iterator c = itr->second.find(i);
+            if (c == itr->second.end()) continue;
+            size_t count = c->second;
+            if (havePrevious && count < previous)
+            {
+                numViolations++;
+                if (printed++ < 8)
+                    std::cout << "  [count] " << itr->first << " LOD" << i
+                              << " has fewer splats than the coarser level\n";
+            }
+            previous = count; havePrevious = true;
+        }
+    }
+
+    size_t rootSplats = splatCounts.count(rootName) ? splatCounts[rootName] : 0;
+    std::cout << "[VerifyGaussian] files=" << splatCounts.size()
+              << ", plod refs=" << numRefs << ", unreadable=" << numMissing
+              << ", empty files=" << numEmpty << ", LOD chains=" << numChains
+              << ", non-monotonic=" << numViolations
+              << ", root inline splats=" << rootSplats << "\n";
+    if (numRefs == 0) std::cout << "[VerifyGaussian] Single tile, no PagedLOD references\n";
+    bool ok = (numMissing == 0 && numEmpty == 0 && numViolations == 0);
+    std::cout << "[VerifyGaussian] " << (ok ? "PASSED" : "FAILED") << "\n";
+    return ok ? 0 : 1;
+}
+
+/* ----------------------------- command helpers ---------------------------- */
+
+static void printShortUsage(osg::ArgumentParser& arguments, const std::string& command)
+{
+    std::string app = arguments.getApplicationName();
+    if (command == "create")
+        std::cout << "Usage: " << app << " create <input_model> <output_dir> [--tri-per-tile N]\n"
+                  << "       ...    Add --help for all options.\n";
+    else if (command == "gaussian")
+        std::cout << "Usage: " << app << " gaussian <input_splats> <output_dir> [--splats-per-tile N]\n"
+                  << "       ...    Add --help for all options.\n";
+    else
+        std::cout << "Usage: " << app << " " << command << " ...  Add --help for all options.\n";
+}
+
+/* -------------------------------- commands -------------------------------- */
+
+static int runCreate(osg::ArgumentParser& arguments)
+{
+    osgVerse::OsgbTileCreator::Parameters params;
+    int tmp = 0; float tmpf = 0.0f;
+    if (arguments.read("--tri-per-tile", tmp)) params.maxTrianglesPerTile = tmp;
+    if (arguments.read("--min-tris", tmp)) params.minTrianglesToSplit = tmp;
+    if (arguments.read("--max-level", tmp)) params.maxSplitLevels = tmp;
+    if (arguments.read("--lod-levels", tmp)) params.maxLodLevels = tmp;
+    if (arguments.read("--min-lod-tris", tmp)) params.minTrianglesPerLod = tmp;
+    if (arguments.read("--lod-ratio", tmpf)) params.lodSimplifyRatio = tmpf;
+    if (arguments.read("--lod-max-error", tmpf)) params.lodSimplifyMaxError = tmpf;
+    if (arguments.read("--pixel", tmpf)) params.pixelSizeThreshold = tmpf;
+    if (arguments.read("--no-weld")) params.weldVertices = false;
+    if (arguments.read("--draco")) params.withDraco = true;
+    if (arguments.read("--octree")) params.useOctree = true;
+    bool noView = arguments.read("--no-view");
+
+    std::vector<std::string> pos = gatherPositional(arguments);
+    if (pos.size() < 2) { printShortUsage(arguments, "create"); return 1; }
+
+    osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(pos[0]);
+    if (!node.valid()) { std::cout << "[Error] Cannot read " << pos[0] << "\n"; return 1; }
+
+    osg::ref_ptr<osgVerse::OsgbTileCreator> creator = new osgVerse::OsgbTileCreator;
+    creator->setParameters(params);
+    std::cout << "Creating tiles of " << pos[0] << " => " << pos[1] << "...\n";
+    if (!creator->run(node.get(), pos[1]))
+    {
+        std::cout << "[Error] Tile creation failed\n"; return 1;
+    }
+    std::cout << creator->getNumTiles() << " tile files created ("
+              << creator->getNumTriangles() << " source triangles)\n";
+    if (noView) return 0;
+
+    osg::ref_ptr<osg::Node> tileRoot = osgDB::readNodeFile(creator->getRootTileFileName());
+    if (!tileRoot.valid())
+    {
+        std::cout << "[Error] Cannot reload root tile: " << creator->getRootTileFileName() << "\n";
+        return 1;
+    }
+    return viewScene(tileRoot.get(), 1.0f, "");
+}
+
+static int runGaussian(osg::ArgumentParser& arguments)
+{
+    osgVerse::GaussianTileCreator::Parameters params;
+    int tmp = 0; float tmpf = 0.0f;
+    if (arguments.read("--splats-per-tile", tmp)) params.maxSplatsPerTile = tmp;
+    if (arguments.read("--min-splats", tmp)) params.minSplatsToSplit = tmp;
+    if (arguments.read("--max-level", tmp)) params.maxSplitLevels = tmp;
+    if (arguments.read("--lod-levels", tmp)) params.maxLodLevels = tmp;
+    if (arguments.read("--min-lod-splats", tmp)) params.minSplatsPerLod = tmp;
+    if (arguments.read("--lod-ratio", tmpf)) params.lodSimplifyRatio = tmpf;
+    if (arguments.read("--merge-cap", tmpf)) params.mergeCapRatio = tmpf;
+    if (arguments.read("--opacity-cut", tmpf)) params.opacityThreshold = tmpf;
+    if (arguments.read("--k-neighbors", tmp)) params.kNeighbors = tmp;
+    if (arguments.read("--pixel", tmpf)) params.pixelSizeThreshold = tmpf;
+    if (arguments.read("--threads", tmp)) params.numThreads = tmp;
+    if (arguments.read("--no-lod")) params.maxLodLevels = 1;
+    if (arguments.read("--octree")) params.useOctree = true;
+    if (arguments.read("--no-stream")) params.streamPly = false;
+    params.writeLcc2Meta = arguments.read("--lcc2");
+    std::string format; if (arguments.read("--format", format)) params.tileFormat = format;
+    params.verbose = arguments.read("--verbose");
+    bool noView = arguments.read("--no-view");
+
+    std::vector<std::string> pos = gatherPositional(arguments);
+    if (pos.size() < 2) { printShortUsage(arguments, "gaussian"); return 1; }
+
+    osg::ref_ptr<osgVerse::GaussianTileCreator> creator = new osgVerse::GaussianTileCreator;
+    creator->setParameters(params);
+    std::cout << "Creating gaussian tiles of " << pos[0] << " => " << pos[1] << "...\n";
+    if (!creator->run(pos[0], pos[1]))
+    {
+        std::cout << "[Error] Gaussian tile creation failed\n"; return 1;
+    }
+    std::cout << creator->getNumTiles() << " tile files created ("
+              << creator->getNumSplats() << " source splats, split depth "
+              << creator->getNumSplitLevels() << ")\n";
+    if (!creator->getLcc2MetaFileName().empty())
+        std::cout << "LCC2 index: " << creator->getLcc2MetaFileName() << "\n";
+    if (noView) return 0;
+
+    std::string readFile = creator->getLcc2MetaFileName();
+    if (readFile.empty()) readFile = creator->getRootTileFileName();
+    osg::ref_ptr<osg::Node> tileRoot = osgDB::readNodeFile(readFile);
+    if (!tileRoot.valid())
+    {
+        std::cout << "[Error] Cannot reload tile index: " << readFile << "\n";
+        return 1;
+    }
+    return viewScene(tileRoot.get(), 1.0f, "");
+}
+
+static int runOptimize(osg::ArgumentParser& arguments, const std::string& command)
+{
     bool withDraco = arguments.read("--enable-draco");
     bool withKtx = !arguments.read("--disable-ktx");
     bool gpuMerge = !arguments.read("--cpu-merge");
 
-    std::string input("cow.osg"), archiveName;
-    if (arguments.read("--archive", archiveName))
-    {
-        arguments.read("--source", input); osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(input);
-        osg::ref_ptr<osgDB::Archive> archive = osgDB::openArchive(archiveName, osgDB::Archive::CREATE, 4096);
-        if (archive.valid())
-        {
-            if (node.valid()) archive->writeNode(*node, input);
-            archive->close();
-        }
-        else
-            OSG_WARN << "Archive creating failed: " << archiveName << "\n";
-        return 0;
-    }
+    std::vector<std::string> pos = gatherPositional(arguments);
+    if (pos.size() < 2) { printShortUsage(arguments, command); return 1; }
 
-    osgVerse::fixOsgBinaryWrappers();
-    if (argc > 2 && std::string(argv[1]) == "verify")
+    osg::ref_ptr<osgVerse::TileOptimizer> opt = new osgVerse::TileOptimizer(pos[1]);
+    if (!opt->prepare(pos[0], "([+-]?\\d+)", withDraco, withKtx, gpuMerge)) return 1;
+    opt->setUseThreads(10);
+    if (command == "adj") return opt->processAdjacency(2, 2) ? 0 : 1;
+    return opt->processGroundLevel(2, 2) ? 0 : 1;
+}
+
+static int runBatchOptimize(osg::ArgumentParser& arguments)
+{
+    std::vector<std::string> pos = gatherPositional(arguments);
+    if (pos.size() < 3)
     {
-        return verifyTiles(argv[2]);
+        std::cout << "Usage: " << arguments.getApplicationName()
+                  << " opt <src_prefix> <db_base> <root_file>\n";
+        return 1;
     }
-    else if (argc > 3 && std::string(argv[1]) == "adj")
-    {
-        std::string srcDir = std::string(argv[2]), dstDir = std::string(argv[3]);
-        osg::ref_ptr<osgVerse::TileOptimizer> opt = new osgVerse::TileOptimizer(dstDir);
-        if (!opt->prepare(srcDir, "([+-]?\\d+)", withDraco, withKtx, gpuMerge)) return 1;
-        opt->setUseThreads(10); opt->processAdjacency(2, 2); return 0;
-    }
-    else if (argc > 3 && std::string(argv[1]) == "top")
-    {
-        std::string srcDir = std::string(argv[2]), dstDir = std::string(argv[3]);
-        osg::ref_ptr<osgVerse::TileOptimizer> opt = new osgVerse::TileOptimizer(dstDir);
-        if (!opt->prepare(srcDir, "([+-]?\\d+)", withDraco, withKtx, gpuMerge)) return 1;
-        opt->setUseThreads(10); opt->processGroundLevel(2, 2); return 0;
-    }
+    std::string prefix = pos[0], dbBase = pos[1], outputFile = pos[2];
+    bool savingToDB = (dbBase.find("leveldb://") != dbBase.npos);
 
     osg::ref_ptr<osg::MatrixTransform> root = new osg::MatrixTransform;
     root->setName("PlodGridRoot");
 
-    // Benchmark of geometry & texture optimization:
-    // Before: Data size: 419MB, CPU memory 185.7MB, GPU memory: 0.6GB
-    // After : Data size: 154MB, CPU memory 150.1MB, GPU memory: 0.4GB
-    osgViewer::Viewer viewer;
-    if (argc > 3 && std::string(argv[1]) == "create")
+    ghc::filesystem::path dir(prefix);
+    for (auto itr : ghc::filesystem::directory_iterator(dir))
     {
-        // Create a tiled, LOD-ed osgb pyramid from an arbitrary model, then view it
-        std::string input = argv[2], outDir = argv[3];
-        osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(input);
-        if (!node.valid()) { std::cout << "[Error] Cannot read " << input << "\n"; return 1; }
+        const ghc::filesystem::path& file = itr.path();
+        std::cout << file.filename().string() << "..........\n";
+        if (!itr.is_directory()) continue;
 
-        osgVerse::OsgbTileCreator::Parameters params;
-        int tmp = 0; float tmpf = 0.f;
-        if (arguments.read("--tri-per-tile", tmp)) params.maxTrianglesPerTile = tmp;
-        if (arguments.read("--min-tris", tmp)) params.minTrianglesToSplit = tmp;
-        if (arguments.read("--max-level", tmp)) params.maxSplitLevels = tmp;
-        if (arguments.read("--lod-levels", tmp)) params.maxLodLevels = tmp;
-        if (arguments.read("--pixel", tmpf)) params.pixelSizeThreshold = tmpf;
-        if (arguments.read("--no-weld")) params.weldVertices = false;
-        if (arguments.read("--draco")) params.withDraco = true;
-        if (arguments.read("--octree")) params.useOctree = true;
+        std::string dirName = file.filename().string();
+        if (dirName.empty() || dirName[0] == '.') continue;
+        std::string rootTileName = prefix + dirName + "/" + dirName + ".osgb";
 
-        osg::ref_ptr<osgVerse::OsgbTileCreator> creator = new osgVerse::OsgbTileCreator;
-        creator->setParameters(params);
-        std::cout << "Creating tiles of " << input << " => " << outDir << "...\n";
-        if (!creator->run(node.get(), outDir))
+        osgDB::DirectoryContents osgbFiles = osgDB::getDirectoryContents(prefix + dirName);
+        ThreadPool pool(std::thread::hardware_concurrency());
+        for (size_t i = 0; i < osgbFiles.size(); ++i)
         {
-            std::cout << "[Error] Tile creation failed\n"; return 1;
+            std::string fileName = osgbFiles[i];
+            if (fileName.empty() || fileName[0] == '.') continue;
+            pool.enqueue([=]() { processFile(prefix, dirName, dbBase, fileName, savingToDB); });
         }
-        std::cout << creator->getNumTiles() << " tile files created ("
-                  << creator->getNumTriangles() << " source triangles)\n";
 
-        osg::ref_ptr<osg::Node> tileRoot = osgDB::readNodeFile(creator->getRootTileFileName());
-        if (tileRoot.valid())
-        {
-            root->addChild(tileRoot.get());
-            viewer.getDatabasePager()->setDrawablePolicy(osgDB::DatabasePager::USE_VERTEX_BUFFER_OBJECTS);
-            viewer.getDatabasePager()->setUnrefImageDataAfterApplyPolicy(true, true);
-            viewer.getDatabasePager()->setTargetMaximumNumberOfPageLOD(1000);
-        }
-        else
-            std::cout << "[Error] Cannot reload root tile: " << creator->getRootTileFileName() << "\n";
-    }
-    else if (argc > 4 && std::string(argv[1]) == "opt")
-    {
-        std::string prefix = std::string(argv[2]), dbBase = std::string(argv[3]);
-        std::string outputFile = std::string(argv[4]);
-        bool savingToDB = (dbBase.find("leveldb://") != dbBase.npos);
-
-        ghc::filesystem::path dir(prefix);
-        for (auto itr : ghc::filesystem::directory_iterator(dir))
-        {
-            const ghc::filesystem::path& file = itr.path();
-            std::cout << file.filename().string() << "..........\n";
-            if (itr.is_directory())
-            {
-                std::string dirName = file.filename().string();
-                std::string rootTileName = prefix + dirName + "/" + dirName + ".osgb";
-                if (dirName.empty() || dirName[0] == '.') continue;
-
-                osgDB::DirectoryContents osgbFiles = osgDB::getDirectoryContents(prefix + dirName);
-                ThreadPool pool(std::thread::hardware_concurrency()); // Create a thread pool
-                for (size_t i = 0; i < osgbFiles.size(); ++i)
-                {
-                    std::string fileName = osgbFiles[i]; if (fileName.empty() || fileName[0] == '.') continue;
-                    pool.enqueue([=]() { processFile(prefix, dirName, dbBase, fileName, savingToDB); });
-                }
-
-                osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(rootTileName);
-                if (node.valid())
-                {
-                    osg::ref_ptr<osg::PagedLOD> plod = new osg::PagedLOD;
-                    plod->setDatabasePath(dbBase);
-                    plod->setCenterMode(osg::LOD::USER_DEFINED_CENTER);
-                    plod->setCenter(node->getBound().center());
-                    plod->setRadius(node->getBound().radius());
-                    plod->addChild(new osg::Node);
-                    plod->setFileName(1, dirName + "/" + dirName + ".osgb");
-                    plod->setRangeMode(osg::LOD::DISTANCE_FROM_EYE_POINT);
-                    plod->setRange(0, 150000.0f, FLT_MAX);
-                    plod->setRange(1, 0.0f, 150000.0f);
-                    plod->setName(dirName);
-                    root->addChild(plod.get());
-                    std::cout << dirName << " added..." << std::endl;
-                }
-                else
-                    std::cout << "[Error] no root tile: " << rootTileName << std::endl;
-            }
-        }
-        osgDB::writeNodeFile(*root, outputFile); return 0;
-    }
-    else if (argc > 2 && std::string(argv[1]) == "opt_single")
-    {
-        osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(argv[2]);
+        osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(rootTileName);
         if (node.valid())
         {
-            GeomCompressor rdp;
-            rdp.setTraversalMode(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
-            node->accept(rdp);
-
-            osgVerse::TextureOptimizer opt(true, "optimize_tex_" + nanoid::generate(8));
-            opt.setGeneratingMipmaps(true); opt.setAutoResizingTextures(true); node->accept(opt);
-
-            osg::ref_ptr<osgDB::Options> options = new osgDB::Options("WriteImageHint=IncludeFile");
-            options->setPluginStringData("UseBASISU", "1");
-
-            std::string outExt = (argc > 3) ? argv[3] : "osgb";
-            osgDB::writeNodeFile(*node, std::string(argv[2]) + "_opt." + outExt, options.get());
-            opt.deleteSavedTextures(); std::cout << "Optimization finished\n"; return 0;
+            osg::ref_ptr<osg::PagedLOD> plod = new osg::PagedLOD;
+            plod->setDatabasePath(dbBase);
+            plod->setCenterMode(osg::LOD::USER_DEFINED_CENTER);
+            plod->setCenter(node->getBound().center());
+            plod->setRadius(node->getBound().radius());
+            plod->addChild(new osg::Node);
+            plod->setFileName(1, dirName + "/" + dirName + ".osgb");
+            plod->setRangeMode(osg::LOD::DISTANCE_FROM_EYE_POINT);
+            plod->setRange(0, 150000.0f, FLT_MAX);
+            plod->setRange(1, 0.0f, 150000.0f);
+            plod->setName(dirName);
+            root->addChild(plod.get());
+            std::cout << dirName << " added..." << std::endl;
         }
+        else
+            std::cout << "[Error] no root tile: " << rootTileName << std::endl;
     }
-    else if (argc > 1)
-    {
-        std::string prefix = ""; arguments.read("--prefix", prefix);
-        float lodScale = 1.0f; arguments.read("--lod-scale", lodScale);
-        viewer.getCamera()->setLODScale(lodScale);
-        root->addChild(osgDB::readNodeFiles(arguments));
+    return osgDB::writeNodeFile(*root, outputFile) ? 0 : 1;
+}
 
-        //osgVerse::DatabasePager* dbPager = new osgVerse::DatabasePager;
-        //dbPager->setDataMergeCallback(new DataMergeCallback(prefix, lodScale));
-        //viewer.setDatabasePager(dbPager);
-        //viewer.setIncrementalCompileOperation(new osgUtil::IncrementalCompileOperation);
-        viewer.getDatabasePager()->setDrawablePolicy(osgDB::DatabasePager::USE_VERTEX_BUFFER_OBJECTS);
-        viewer.getDatabasePager()->setUnrefImageDataAfterApplyPolicy(true, true);
-        viewer.getDatabasePager()->setTargetMaximumNumberOfPageLOD(1000);
-    }
-    else
+static int runOptimizeSingle(osg::ArgumentParser& arguments)
+{
+    std::vector<std::string> pos = gatherPositional(arguments);
+    if (pos.empty())
     {
-        std::cout << "Usage: " << argv[0] << " create <input_model> <output_dir> [--tri-per-tile N] [--octree] ...\n";
-        std::cout << "       " << argv[0] << " verify <output_dir>   (check PagedLOD refs & LOD border vertices)\n";
-        std::cout << "       " << argv[0] << " 'adj/top/opt' <input_osgb_path> <output_path> <total_file>\n";
-        std::cout << "      To save to database, set <output_path> to 'leveldb://factory.db/'";
+        std::cout << "Usage: " << arguments.getApplicationName()
+                  << " opt-single <file> [output_extension]\n";
         return 1;
     }
 
-    std::string pathfile;
-    if (arguments.read("-p", pathfile))
-    {
-        osgGA::AnimationPathManipulator* apm = new osgGA::AnimationPathManipulator(pathfile);
-        if (!apm->getAnimationPath()->empty()) viewer.setCameraManipulator(apm);
-    }
-    else
-        viewer.setCameraManipulator(new osgGA::TrackballManipulator);
+    osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(pos[0]);
+    if (!node.valid()) { std::cout << "[Error] Cannot read " << pos[0] << "\n"; return 1; }
 
-    viewer.addEventHandler(new osgViewer::StatsHandler);
-    viewer.addEventHandler(new osgViewer::WindowSizeHandler);
-    viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getStateSet()));
-    viewer.setSceneData(root.get());
-    viewer.setUpViewOnSingleScreen(0);
-    viewer.run();
+    GeomCompressor rdp;
+    rdp.setTraversalMode(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN);
+    node->accept(rdp);
 
-    if (!output.empty()) osgDB::writeNodeFile(*root, output, new osgDB::Options("WriteImageHint=WriteOut"));
+    osgVerse::TextureOptimizer opt(true, "optimize_tex_" + nanoid::generate(8));
+    opt.setGeneratingMipmaps(true); opt.setAutoResizingTextures(true); node->accept(opt);
+
+    osg::ref_ptr<osgDB::Options> options = new osgDB::Options("WriteImageHint=IncludeFile");
+    options->setPluginStringData("UseBASISU", "1");
+    std::string outExt = (pos.size() > 1) ? pos[1] : "osgb";
+    osgDB::writeNodeFile(*node, pos[0] + "_opt." + outExt, options.get());
+    opt.deleteSavedTextures();
+    std::cout << "Optimization finished\n";
     return 0;
+}
+
+static int runArchive(osg::ArgumentParser& arguments)
+{
+    std::vector<std::string> pos = gatherPositional(arguments);
+    if (pos.size() < 2)
+    {
+        std::cout << "Usage: " << arguments.getApplicationName()
+                  << " archive <input_model> <archive_file>\n";
+        return 1;
+    }
+
+    osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(pos[0]);
+    osg::ref_ptr<osgDB::Archive> archive =
+        osgDB::openArchive(pos[1], osgDB::Archive::CREATE, 4096);
+    if (!archive.valid())
+    {
+        OSG_WARN << "Archive creating failed: " << pos[1] << "\n";
+        return 1;
+    }
+    if (node.valid()) archive->writeNode(*node, pos[0]);
+    archive->close();
+    return 0;
+}
+
+static int runView(osg::ArgumentParser& arguments, int startIndex)
+{
+    float lodScale = 1.0f; arguments.read("--lod-scale", lodScale);
+    std::string pathfile; arguments.read("-p", pathfile);
+
+    std::vector<std::string> pos = gatherPositional(arguments, startIndex);
+    if (pos.empty())
+    {
+        std::cout << "Nothing to view. Run with --help for usage.\n";
+        return 1;
+    }
+
+    osg::ref_ptr<osg::MatrixTransform> root = new osg::MatrixTransform;
+    root->setName("PlodGridRoot");
+    osg::ref_ptr<osg::Node> node = osgDB::readNodeFiles(pos);
+    if (!node.valid()) { std::cout << "[Error] No file could be loaded\n"; return 1; }
+    root->addChild(node.get());
+    return viewScene(root.get(), lodScale, pathfile);
+}
+
+static int runVerify(osg::ArgumentParser& arguments, bool gaussian)
+{
+    std::vector<std::string> pos = gatherPositional(arguments);
+    if (pos.empty())
+    {
+        printShortUsage(arguments, gaussian ? "verify-gaussian" : "verify");
+        return 1;
+    }
+
+    std::string rootName;
+    if (pos.size() > 1)
+    {
+        rootName = pos[1];
+        if (osgDB::getLowerCaseFileExtension(rootName).empty()) rootName += ".osgb";
+    }
+    else if (gaussian)
+        rootName = findGaussianRootFile(pos[0], "GaussianTile_+000_+000");
+    else
+        rootName = "Tile_+000_+000.osgb";
+    return gaussian ? verifyGaussianTiles(pos[0], rootName) : verifyTiles(pos[0], rootName);
+}
+
+/* --------------------------------- usage ---------------------------------- */
+
+static void setupUsage(osg::ArgumentParser& arguments)
+{
+    osg::ref_ptr<osg::ApplicationUsage> usage = arguments.getApplicationUsage();
+    usage->setApplicationName(arguments.getApplicationName());
+    usage->setDescription(
+        "Paging LOD toolkit. It creates tiled, LOD-ed osgb datasets scheduled with PagedLOD "
+        "(both triangle meshes and 3D Gaussian splats), verifies them, and optimizes existing "
+        "tile pyramids (adjacency LOD, ground levels, Draco/texture compression).");
+
+    usage->setCommandLineUsage(
+        arguments.getApplicationName() + " <command> [options]\n"
+        "  create          Create a tiled osgb pyramid from a mesh scene (OsgbTileCreator)\n"
+        "  gaussian        Create a tiled osgb pyramid from a 3DGS model (GaussianTileCreator)\n"
+        "  verify          Check PagedLOD references and LOD border vertices of mesh tiles\n"
+        "  verify-gaussian Check PagedLOD references and LOD splat chains of gaussian tiles\n"
+        "  adj             Build adjacency LODs of an existing tile pyramid (TileOptimizer)\n"
+        "  top             Build ground level tiles of an existing tile pyramid (TileOptimizer)\n"
+        "  opt             Batch re-save tiles with Draco geometry and optimized textures\n"
+        "  opt-single      Re-save one file with Draco geometry and optimized textures\n"
+        "  archive         Pack a model into an osgb archive\n"
+        "  view            View osgb/splat files (default when no command is given)");
+
+    usage->addCommandLineOption("create <input_model> <output_dir> [options]",
+        "Create tiles from any mesh scene, then open the result. Options: "
+        "--tri-per-tile N (default 10000) --min-tris N (500) --max-level N (8) "
+        "--lod-levels N (4) --min-lod-tris N (64) --lod-ratio R (0.5) "
+        "--lod-max-error E (1.0) --pixel P (512) --no-weld --draco --octree --no-view");
+    usage->addCommandLineOption("gaussian <input_splats> <output_dir> [options]",
+        "Create tiles from a 3D Gaussian model (ply/splat/spz/ksplat/sog/lcc/lcc2), then open "
+        "the result. Splats are cut by center (quadtree in X/Y, or --octree for X/Y/Z) and "
+        "each LOD level is produced by splat simplification (GaussianSimplifier). Options: "
+        "--splats-per-tile N (200000) --min-splats N (4096) --max-level N (8) "
+        "--lod-levels N (4) --min-lod-splats N (2048) --lod-ratio R (0.5) "
+        "--merge-cap R (0.5) --opacity-cut A (0.02) --k-neighbors N (16) --pixel P (512) "
+        "--threads N (0=OpenMP default) --no-lod --octree --verbose --no-view "
+        "--format <ext> (payload: osgb, spz, splat, ksplat, ply; default osgb). "
+        "With a gaussian format the PagedLOD graph is still small osgb index files while "
+        "every splat tile uses <ext>; 'splat' drops SH>0 (no view-dependent color); 'sog' "
+        "is read-only in this build. --no-stream disables the row-streaming PLY reader "
+        "(used by default for huge PLY inputs to avoid multi-GB IR/scene overhead). "
+        "--lcc2 also writes meta.lcc2, an LCC2 JSON index over the payload files that can "
+        "be opened directly by the 3DGS reader (requires --format spz/splat/ksplat/ply).");
+    usage->addCommandLineOption("verify <tile_dir> [root_name]",
+        "Load the root tile (default Tile_+000_+000.osgb), follow every PagedLOD reference and "
+        "report unreadable files, shared cut-plane vertices across leaf tiles and whether all "
+        "LOD levels keep those border vertices.");
+    usage->addCommandLineOption("verify-gaussian <tile_dir> [root_name]",
+        "Load the root gaussian tile (default GaussianTile_+000_+000.osgb, or the payload "
+        "root when --format was used), follow every PagedLOD reference and check that each "
+        "LOD chain has a monotonic splat count and that no payload file is empty.");
+    usage->addCommandLineOption("adj <src_dir> <dst_dir> [options]",
+        "Build adjacency LODs from neighbouring tiles of an existing pyramid. Options: "
+        "--enable-draco --disable-ktx --cpu-merge");
+    usage->addCommandLineOption("top <src_dir> <dst_dir> [options]",
+        "Build ground level tiles from an existing pyramid. Options: "
+        "--enable-draco --disable-ktx --cpu-merge");
+    usage->addCommandLineOption("opt <src_prefix> <db_base> <root_file>",
+        "Re-save every tile under <src_prefix>/<dir>/ (Draco geometry + BasisU textures) into "
+        "<db_base>/<dir>/ and write a parent scene containing one PagedLOD per directory. "
+        "Set <db_base> to 'leveldb://xxx.db/' to store tiles in a database.");
+    usage->addCommandLineOption("opt-single <file> [output_extension]",
+        "Re-save a single file with Draco geometry and optimized inline textures (default "
+        "output extension: osgb).");
+    usage->addCommandLineOption("archive <input_model> <archive_file>",
+        "Create an osgb archive (osgDB::Archive) containing the given model.");
+    usage->addCommandLineOption("view <files...> [options]",
+        "Open one or more osgb/splat files in a PagedLOD viewer. Options: "
+        "--lod-scale S (1.0) -p <animation_path>");
+    usage->addCommandLineOption("--help | -h", "Print this help message.");
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    initRuntime(argc, argv);
+    osgVerse::updateOsgBinaryWrappers();
+
+    osg::ArgumentParser arguments(&argc, argv);
+    setupUsage(arguments);
+    bool help = arguments.read("--help") || arguments.read("-h");
+    if (help || arguments.argc() < 2)
+    {
+        osg::ApplicationUsage* usage = arguments.getApplicationUsage();
+        if (!usage->getDescription().empty()) std::cout << usage->getDescription() << "\n\n";
+        usage->write(std::cout);
+        return 1;
+    }
+
+    std::string command = arguments.argv()[1];
+    if (command == "create") return runCreate(arguments);
+    if (command == "gaussian") return runGaussian(arguments);
+    if (command == "verify") return runVerify(arguments, false);
+    if (command == "verify-gaussian") return runVerify(arguments, true);
+    if (command == "adj" || command == "top") return runOptimize(arguments, command);
+    if (command == "opt") return runBatchOptimize(arguments);
+    if (command == "opt-single") return runOptimizeSingle(arguments);
+    if (command == "archive") return runArchive(arguments);
+    if (command == "view") return runView(arguments, 2);
+
+    // Backward-compatible default: no explicit command, view the given files
+    if (command.find('/') != std::string::npos || command.find('.') != std::string::npos)
+        return runView(arguments, 1);
+
+    std::cout << "Unknown command: " << command << "\nRun with --help for usage.\n";
+    return 1;
 }

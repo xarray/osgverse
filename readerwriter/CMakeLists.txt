@@ -3,7 +3,7 @@ SET(LIBRARY_INCLUDE_FILES
     Utilities.h OsgbTileOptimizer.h DracoProcessor.h FileCache.h DatabasePager.h
     TextureSizeAdvisor.h TileCallback.h EarthManipulator.h OrbitObjectManipulator.h
     VisionDevice.h MaterialGraph.h NamedObjectFinder.h FeatureDefinition.h SolarPosition.h
-    MeshInternalOptimizer.h TextureReprojector.h OsgbTileCreator.h Export.h
+    MeshInternalOptimizer.h TextureReprojector.h OsgbTileCreator.h GaussianTileCreator.h Export.h
 )
 SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES}
     LoadSceneFBX.cpp LoadSceneFBX.h SaveSceneFBX.cpp SaveSceneFBX.h
@@ -13,6 +13,7 @@ SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES}
     TextureSizeAdvisor.cpp TileCallback.cpp EarthManipulator.cpp VisionDevice.cpp MaterialGraph.cpp
     OrbitObjectManipulator.cpp MeshInternalOptimizer.cpp TextureReprojector.cpp
     OsgbTileCreator.cpp
+    GaussianTileCreator.cpp
     MimeTypes.cpp GLEnums.cpp Utilities.cpp UtilitiesEx.cpp
 )
 
