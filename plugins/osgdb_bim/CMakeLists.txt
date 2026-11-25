@@ -60,7 +60,13 @@ ELSE()
 ENDIF()
 
 IF(VERSE_WITH_COMMON_LIBRARIES)
-    TARGET_LINK_LIBRARIES(bim_reader_core PUBLIC zlib)
+    # THIRDPARTY_LIBRARIES holds bare names ("zlib") in the in-tree build, which
+    # a plugin subdirectory cannot resolve to a file; link the resolved location.
+    IF(ZLIB_LIBRARY_RELEASE)
+        TARGET_LINK_LIBRARIES(bim_reader_core PUBLIC ${ZLIB_LIBRARY_RELEASE})
+    ELSE()
+        TARGET_LINK_LIBRARIES(bim_reader_core PUBLIC zlib)
+    ENDIF()
     TARGET_INCLUDE_DIRECTORIES(bim_reader_core PRIVATE ${THIRDPARTY_INCLUDE_DIRS})
 ELSE()
     TARGET_LINK_LIBRARIES(bim_reader_core PUBLIC ZLIB::ZLIB)

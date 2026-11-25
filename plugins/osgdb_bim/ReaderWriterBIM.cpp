@@ -8,12 +8,14 @@
 #include <osgDB/FileUtils>
 #include <osgDB/Registry>
 
+#include <readerwriter/FeatureDefinition.h>
 #include <bim/BimReader.h>
 #include <bim/BimScene.h>
 #include <bim/BimWriter.h>
 
 #include <fstream>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -22,6 +24,16 @@
 //
 // Read : IFC / ifczip / NWC / NWD / NWF / RVT / RFA / DWG / DXF / SVF -> osg::Node
 // Write: osg::Node -> DXF (ASCII) / GLB (glTF 2.0) / IFC4 STEP
+//
+// Vector (FeatureDefinition) support, exposed through readObject/writeObject:
+//   readObject : 2D plan data (DWG / DXF drawings, see bim::Scene::is2D()) ->
+//                osgVerse::FeatureCollection, one GL_LINES feature per element
+//                with GUID/kind/category/level/sourceClass and the drawing
+//                colour as user values. Non-planar (3D) models are rejected;
+//                use readNode for those.
+//   writeObject: osgVerse::FeatureCollection -> DXF plan drawing (one element
+//                per feature, polygons are tessellated). DWG writing is not
+//                available because bim_reader has no DWG writer.
 //
 // Plugin options (osgDB::Options string or plugin string data):
 //   NoGeometry / NoProperties / NoSpaces / NoGrids / NoProxy : skip data on read
@@ -368,6 +380,104 @@ struct SceneBuilder
     }
 };
 
+// ---------------------------------------------------------------------------
+// 2D plan data <-> FeatureDefinition (osgVerse::FeatureCollection)
+//
+// Only planar scenes are converted (bim::Scene::is2D()). An element becomes one
+// GL_LINES feature holding its line segments and triangle edges in world space;
+// BIM identity and the drawing colour travel as feature user values. The
+// reverse direction rebuilds one element per feature, tessellating polygons
+// through osgVerse::addFeatureToGeometry(), so a FeatureCollection can be
+// written as a DXF plan drawing.
+// ---------------------------------------------------------------------------
+void collectElementGeometry(const osg::Node& node, const osg::Matrixd& matrix,
+                            bim::Mesh& mesh, osg::Vec4& color, bool& hasColor)
+{
+    osg::Matrixd local = matrix;
+    const osg::MatrixTransform* mt = dynamic_cast<const osg::MatrixTransform*>(&node);
+    if (mt) local = mt->getMatrix() * local;  // OSG row-vector convention
+
+    if (!hasColor && node.getStateSet())
+    {
+        // Part materials live on the MatrixTransform created by bim::Scene.
+        const osg::Material* material = dynamic_cast<const osg::Material*>(
+            node.getStateSet()->getAttribute(osg::StateAttribute::MATERIAL));
+        if (material) { color = material->getDiffuse(osg::Material::FRONT); hasColor = true; }
+    }
+
+    const osg::Geometry* geometry = node.asGeometry();
+    if (geometry)
+    {
+        bim::Mesh part;
+        if (SceneBuilder::meshFromGeometry(*geometry, local, part)) mesh.append(part);
+        return;
+    }
+
+    const osg::Group* group = node.asGroup();
+    if (!group) return;
+    for (unsigned int i = 0; i < group->getNumChildren(); ++i)
+        collectElementGeometry(*group->getChild(i), local, mesh, color, hasColor);
+}
+
+void appendMeshEdges(const bim::Mesh& mesh, osgVerse::Feature& feature)
+{
+    const size_t vertexCount = mesh.vertexCount();
+    const auto pointAt = [&mesh](uint32_t index) {
+        return osg::Vec3(mesh.positions[index * 3], mesh.positions[index * 3 + 1],
+                         mesh.positions[index * 3 + 2]);
+    };
+    const auto addSegment = [&](uint32_t a, uint32_t b) {
+        if (a >= vertexCount || b >= vertexCount) return;
+        feature.addPoint(pointAt(a)); feature.addPoint(pointAt(b));
+    };
+
+    for (size_t i = 0; i + 1 < mesh.lines.size(); i += 2)
+        addSegment(mesh.lines[i], mesh.lines[i + 1]);
+    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
+    {
+        // 3DFACE / SOLID are filled areas; their outline is part of the vector data.
+        addSegment(mesh.indices[i], mesh.indices[i + 1]);
+        addSegment(mesh.indices[i + 1], mesh.indices[i + 2]);
+        addSegment(mesh.indices[i + 2], mesh.indices[i]);
+    }
+}
+
+osgVerse::FeatureCollection* sceneToFeatures(const bim::Scene& scene, size_t& skipped)
+{
+    osg::ref_ptr<osgVerse::FeatureCollection> collection = new osgVerse::FeatureCollection;
+    for (const std::unique_ptr<bim::Element>& item : scene.elements())
+    {
+        const bim::Element* element = item.get();
+        if (!element || !element->node.valid()) { ++skipped; continue; }
+
+        bim::Mesh mesh; osg::Vec4 color(0.82f, 0.82f, 0.82f, 1.0f); bool hasColor = false;
+        collectElementGeometry(*element->node, osg::Matrixd::identity(), mesh, color, hasColor);
+        if (mesh.empty()) { ++skipped; continue; }
+
+        osg::ref_ptr<osgVerse::Feature> feature = new osgVerse::Feature(GL_LINES);
+        feature->setName(element->name);
+        appendMeshEdges(mesh, *feature);
+        if (feature->getPointList().empty()) { ++skipped; continue; }
+
+        feature->setUserValue("guid", element->guid);
+        feature->setUserValue("kind", std::string(bim::toString(element->kind)));
+        feature->setUserValue("category", element->category);
+        feature->setUserValue("level", element->levelName);
+        feature->setUserValue("sourceClass", element->sourceClass);
+        if (hasColor) feature->setUserValue("color", color);
+        collection->push_back(feature.get());
+    }
+    return collection.release();
+}
+
+bim::ElementKind elementKindFromString(const std::string& name)
+{
+    for (int k = 0; k < static_cast<int>(bim::ElementKind::Count); ++k)
+        if (name == bim::toString(static_cast<bim::ElementKind>(k)))
+            return static_cast<bim::ElementKind>(k);
+    return bim::ElementKind::Proxy;
+}
+
 } // namespace
 
 class ReaderWriterBIM : public osgDB::ReaderWriter
@@ -411,41 +521,98 @@ public:
         return fileName;
     }
 
+    // Write counterpart: strips the "verse_bim" pseudo extension without gating on
+    // the read extensions (e.g. "glb" is write-only for this plugin).
+    std::string getRealWriteFileName(const std::string& path, std::string& ext) const
+    {
+        std::string fileName(path); ext = osgDB::getLowerCaseFileExtension(path);
+        if (ext == "verse_bim")
+        {
+            fileName = osgDB::getNameLessExtension(path);
+            ext = osgDB::getLowerCaseFileExtension(fileName);
+        }
+        return fileName;
+    }
+
     virtual ReadResult readObject(const std::string& path, const Options* options) const
     {
         std::string ext;
         std::string fileName = getRealFileName(path, ext);  // strips "verse_bim" pseudo ext
         if (!acceptsExtension(ext)) return ReadResult::FILE_NOT_HANDLED;
         if (fileName.empty()) return ReadResult::FILE_NOT_FOUND;
-        return readBimFile(fileName, options);
+
+        bim::ReadResult result;
+        if (!readScene(fileName, options, result)) return ReadResult::ERROR_IN_READING_FILE;
+        if (!result.scene.is2D())
+        {
+            OSG_WARN << "[ReaderWriterBIM] " << fileName << " is not 2D (planar) data: "
+                     << "FeatureCollection output is only defined for plan drawings; "
+                     << "use readNodeFile() for 3D models." << std::endl;
+            return ReadResult::ERROR_IN_READING_FILE;
+        }
+
+        size_t skipped = 0;
+        osgVerse::FeatureCollection* collection = sceneToFeatures(result.scene, skipped);
+        OSG_INFO << "[ReaderWriterBIM] " << fileName << ": " << collection->features.size()
+                 << " features (" << skipped << " elements without geometry)" << std::endl;
+        return collection;
     }
 
     virtual ReadResult readNode(const std::string& path, const Options* options) const
-    { return readObject(path, options); }
+    {
+        std::string ext;
+        std::string fileName = getRealFileName(path, ext);
+        if (!acceptsExtension(ext)) return ReadResult::FILE_NOT_HANDLED;
+        if (fileName.empty()) return ReadResult::FILE_NOT_FOUND;
+
+        bim::ReadResult result;
+        if (!readScene(fileName, options, result)) return ReadResult::ERROR_IN_READING_FILE;
+        return result.scene.root();
+    }
 
     virtual ReadResult readObject(std::istream& stream, const Options* options) const
     {
-        // The stream entry has no reliable file name in this OSG version; format
-        // detection therefore relies on the data magic. SVF is a multi-file
-        // bundle and cannot be read from a single stream.
-        bim::ReadOptions ro; applyReadOptions(options, ro);
-        bim::ReadResult result = bim::readStream(stream, bim::ReadSource{}, ro);
-        if (!result.ok) { reportDiagnostics(result); return ReadResult::ERROR_IN_READING_FILE; }
-        reportDiagnostics(result);
+        bim::ReadResult result;
+        if (!readScene(stream, options, result)) return ReadResult::ERROR_IN_READING_FILE;
+        if (!result.scene.is2D())
+        {
+            OSG_WARN << "[ReaderWriterBIM] Stream is not 2D (planar) data: FeatureCollection "
+                     << "output is only defined for plan drawings; use readNode() for 3D models."
+                     << std::endl;
+            return ReadResult::ERROR_IN_READING_FILE;
+        }
+
+        size_t skipped = 0;
+        osgVerse::FeatureCollection* collection = sceneToFeatures(result.scene, skipped);
+        OSG_INFO << "[ReaderWriterBIM] " << collection->features.size() << " features ("
+                 << skipped << " elements without geometry)" << std::endl;
+        return collection;
+    }
+
+    virtual ReadResult readNode(std::istream& stream, const Options* options) const
+    {
+        bim::ReadResult result;
+        if (!readScene(stream, options, result)) return ReadResult::ERROR_IN_READING_FILE;
         return result.scene.root();
     }
 
     virtual WriteResult writeObject(const osg::Object& object, const std::string& path,
                                     const Options* options) const
     {
+        if (const osgVerse::FeatureCollection* features =
+                dynamic_cast<const osgVerse::FeatureCollection*>(&object))
+            return writeFeatures(*features, path, options);
+
         const osg::Node* node = object.asNode();
         if (!node) return WriteResult::ERROR_IN_WRITING_FILE;
 
-        std::string ext = osgDB::getLowerCaseFileExtension(path);
+        // Accepts the "xxx.dxf.verse_bim" pseudo path as well as the extension alias.
+        std::string ext;
+        const std::string fileName = getRealWriteFileName(path, ext);
         if (ext != "dxf" && ext != "glb" && ext != "ifc") return WriteResult::FILE_NOT_HANDLED;
 
         bim::Scene scene;
-        scene.info().file = path;
+        scene.info().file = fileName;
         if (ext == "dxf") scene.info().format = bim::SourceFormat::Dxf;
         if (ext == "ifc") scene.info().format = bim::SourceFormat::Ifc;
 
@@ -466,13 +633,13 @@ public:
         getBoolOption(options, "NoProperties", writeProperties);
         wo.writeProperties = writeProperties;
 
-        bim::WriteResult result = bim::writeFile(scene, path, wo);
+        bim::WriteResult result = bim::writeFile(scene, fileName, wo);
         for (const bim::Diagnostic& item : result.diagnostics)
             OSG_WARN << "[ReaderWriterBIM] " << item.code << ": " << item.message << std::endl;
         if (!result.ok) { OSG_WARN << "[ReaderWriterBIM] Write failed: " << result.error << std::endl; }
         else
             OSG_NOTICE << "[ReaderWriterBIM] Wrote " << result.elements << " elements / "
-                       << result.triangles << " triangles to " << path << std::endl;
+                       << result.triangles << " triangles to " << fileName << std::endl;
         return result.ok ? WriteResult::FILE_SAVED : WriteResult::ERROR_IN_WRITING_FILE;
     }
 
@@ -481,23 +648,120 @@ public:
     { return writeObject(node, path, options); }
 
 protected:
-    ReadResult readBimFile(const std::string& fileName, const Options* options) const
+    bool readScene(const std::string& fileName, const Options* options, bim::ReadResult& result) const
     {
-        if (fileName.empty()) return ReadResult::FILE_NOT_FOUND;
-
         bim::ReadOptions ro; applyReadOptions(options, ro);
-        bim::ReadResult result = bim::readFile(fileName, ro);
+        result = bim::readFile(fileName, ro);
         if (!result.ok)
         {
             OSG_WARN << "[ReaderWriterBIM] Failed to read " << fileName << ": "
                      << result.error << std::endl;
             reportDiagnostics(result);
-            return ReadResult::ERROR_IN_READING_FILE;
+            return false;
         }
         reportDiagnostics(result);
         OSG_INFO << "[ReaderWriterBIM] " << fileName << ": " << result.summary()
                  << " (" << result.seconds << " s)" << std::endl;
-        return result.scene.root();
+        return true;
+    }
+
+    bool readScene(std::istream& stream, const Options* options, bim::ReadResult& result) const
+    {
+        // The stream entry has no reliable file name in this OSG version; format
+        // detection therefore relies on the data magic. SVF is a multi-file
+        // bundle and cannot be read from a single stream.
+        bim::ReadOptions ro; applyReadOptions(options, ro);
+        result = bim::readStream(stream, bim::ReadSource{}, ro);
+        if (!result.ok) { reportDiagnostics(result); return false; }
+        reportDiagnostics(result);
+        return true;
+    }
+
+    // osgVerse::FeatureCollection -> DXF plan drawing: one element per feature,
+    // geometry tessellated by osgVerse::addFeatureToGeometry().
+    WriteResult writeFeatures(const osgVerse::FeatureCollection& features, const std::string& path,
+                              const Options* options) const
+    {
+        std::string ext;
+        const std::string fileName = getRealWriteFileName(path, ext);
+        if (ext == "dwg")
+        {
+            // bim_reader has no DWG writer; writing the proprietary container is
+            // out of scope. DXF is the interchange output for 2D plan data.
+            OSG_WARN << "[ReaderWriterBIM] DWG output is not supported by bim_reader, "
+                     << "write FeatureCollection data as DXF instead: " << fileName << std::endl;
+            return WriteResult::ERROR_IN_WRITING_FILE;
+        }
+        if (ext != "dxf") return WriteResult::FILE_NOT_HANDLED;
+
+        bim::Scene scene;
+        scene.info().file = fileName;
+        scene.info().format = bim::SourceFormat::Dxf;
+        scene.info().application = "osgVerse";
+        scene.info().unitName = "m";
+        scene.info().unitToMeter = 1.0;
+
+        size_t skipped = 0;
+        for (size_t i = 0; i < features.features.size(); ++i)
+        {
+            osgVerse::Feature* feature = features.features[i].get();
+            if (!feature) { ++skipped; continue; }
+
+            // Polygons are tessellated here; points / empty features end up with
+            // an empty mesh and are reported as skipped.
+            osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
+            osgVerse::addFeatureToGeometry(*feature, geometry.get(), true);
+            bim::Mesh mesh;
+            SceneBuilder::meshFromGeometry(*geometry, osg::Matrixd::identity(), mesh);
+            if (mesh.empty()) { ++skipped; continue; }
+
+            std::string guid, category, kindName;
+            osg::Vec4 color(0.82f, 0.82f, 0.82f, 1.0f);
+            feature->getUserValue("guid", guid);
+            feature->getUserValue("category", category);
+            feature->getUserValue("kind", kindName);
+            feature->getUserValue("color", color);
+
+            bim::ElementDraft draft;
+            draft.kind = elementKindFromString(kindName);
+            draft.guid = guid.empty() ? "feature-" + std::to_string(i) : guid;
+            draft.name = feature->getName().empty() ? draft.guid : feature->getName();
+            draft.category = category.empty() ? "0" : category;
+            draft.materialName = draft.category;
+            draft.sourceClass = "Feature";
+
+            bim::Part part;
+            part.mesh = std::move(mesh);
+            part.matrix = osg::Matrixd::identity();
+            part.material.color = color;
+            part.material.name = draft.materialName;
+            part.material.doubleSided = true;
+            draft.parts.push_back(std::move(part));
+            scene.addElement(std::move(draft));
+        }
+        scene.computeStats();
+
+        bim::WriteOptions wo;
+        bool writeProperties = true;
+        getBoolOption(options, "NoProperties", writeProperties);
+        wo.writeProperties = writeProperties;
+
+        bim::WriteResult result = bim::writeFile(scene, fileName, wo);
+        for (const bim::Diagnostic& item : result.diagnostics)
+            OSG_WARN << "[ReaderWriterBIM] " << item.code << ": " << item.message << std::endl;
+        if (!result.ok)
+        {
+            OSG_WARN << "[ReaderWriterBIM] Write failed: " << result.error << std::endl;
+            return WriteResult::ERROR_IN_WRITING_FILE;
+        }
+
+        OSG_NOTICE << "[ReaderWriterBIM] Wrote " << scene.stats().elements << " vector elements / "
+                   << result.triangles << " triangles / " << result.lines
+                   << " line segments to " << fileName << std::endl;
+        if (skipped > 0)
+            OSG_WARN << "[ReaderWriterBIM] " << skipped << " features had no writable geometry "
+                     << "(point features are not supported by the DXF writer)" << std::endl;
+        return WriteResult::FILE_SAVED;
     }
 
     bool acceptsExtension(const std::string& ext) const

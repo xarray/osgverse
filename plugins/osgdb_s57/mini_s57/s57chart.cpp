@@ -4,6 +4,7 @@
 #include "s57chart.h"
 
 #include <cctype>
+#include <cmath>
 
 namespace osgS57 {
 namespace S57 {
