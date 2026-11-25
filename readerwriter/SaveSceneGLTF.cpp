@@ -469,10 +469,10 @@ protected:
 namespace osgVerse
 {
     SaverGLTF::SaverGLTF(const osg::Node& node, std::ostream& out, const std::string& dir,
-                         const std::string& imgHint, bool isBinary)
+                         const std::string& imgHint, bool isBinary, bool yAxisUp)
     {
         _modelDef = new tinygltf::Model;
-        GltfSceneWriter sceneWriter(_modelDef, dir, imgHint, true);
+        GltfSceneWriter sceneWriter(_modelDef, dir, imgHint, yAxisUp);
         const_cast<osg::Node&>(node).accept(sceneWriter); _done = true;
 
         sceneWriter.scene().name = "Scene: " + node.getName();
@@ -497,7 +497,7 @@ namespace osgVerse
     }
 
     bool saveGltf(const osg::Node& node, const std::string& file,
-                  const std::string& imgHint, bool isBinary)
+                  const std::string& imgHint, bool isBinary, bool yAxisUp)
     {
         std::string workDir = osgDB::getFilePath(file);
         std::ofstream out(file.c_str(), std::ios::out | std::ios::binary);
@@ -507,14 +507,15 @@ namespace osgVerse
             return false;
         }
 
-        osg::ref_ptr<SaverGLTF> saver = new SaverGLTF(node, out, workDir, imgHint, isBinary);
+        osg::ref_ptr<SaverGLTF> saver =
+            new SaverGLTF(node, out, workDir, imgHint, isBinary, yAxisUp);
         return saver->getResult();
     }
 
     bool saveGltf2(const osg::Node& node, std::ostream& out, const std::string& dir,
-                   const std::string& imgHint, bool isBinary)
+                   const std::string& imgHint, bool isBinary, bool yAxisUp)
     {
-        osg::ref_ptr<SaverGLTF> saver = new SaverGLTF(node, out, dir, imgHint, isBinary);
+        osg::ref_ptr<SaverGLTF> saver = new SaverGLTF(node, out, dir, imgHint, isBinary, yAxisUp);
         return saver->getResult();
     }
 }

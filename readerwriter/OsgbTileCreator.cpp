@@ -343,13 +343,22 @@ void TileGeometryCollector::collectGeometry(osg::Geometry& geom, osg::StateSet* 
     }
 
     obj->border.assign(n, 0);
+    int nanSkipped = 0;
     for (size_t i = 0; i + 2 < indices.size(); i += 3)
     {
         unsigned int i0 = indices[i], i1 = indices[i + 1], i2 = indices[i + 2];
         if (i0 >= n || i1 >= n || i2 >= n) continue;
         if (i0 == i1 || i1 == i2 || i0 == i2) continue;
+        // Skip triangles containing NaN/Inf vertices: they poison sorting and bbox
+        auto finiteVec3 = [](const osg::Vec3& v)
+        { return std::isfinite(v.x()) && std::isfinite(v.y()) && std::isfinite(v.z()); };
+        if (!(finiteVec3(obj->vertices[i0]) && finiteVec3(obj->vertices[i1]) &&
+              finiteVec3(obj->vertices[i2])))
+        { nanSkipped++; continue; }
         obj->triangles.push_back(i0); obj->triangles.push_back(i1); obj->triangles.push_back(i2);
     }
+    if (nanSkipped > 0)
+    { std::cerr << "[OsgbTileCreator] Skipped " << nanSkipped << " invalid (NaN/Inf) triangles\n"; }
     if (obj->triangles.empty()) return;
 
     if (_weld) weldSourceObject(*obj);
@@ -371,13 +380,20 @@ static void splitTriangleList(const std::vector<std::shared_ptr<SourceObject>>& 
                               EdgeCutCache& cuts)
 {
     left.clear(); right.clear();
+    int dbgCuts = 0;
     for (size_t i = 0; i < tris.size(); ++i)
     {
         const TileTri& tri = tris[i];
+        if ((i & 0xFFFFF) == 0)
+        {
+            std::cerr << "  [cut] " << i << "/" << tris.size() << " L=" << left.size()
+                      << " R=" << right.size() << std::endl;
+        }
         SourceObject& obj = *objects[tri.obj];
-        const osg::Vec3& va = obj.vertices[tri.i0];
-        const osg::Vec3& vb = obj.vertices[tri.i1];
-        const osg::Vec3& vc = obj.vertices[tri.i2];
+        // NOTE: copies, NOT references — push_back() below may reallocate the vectors
+        const osg::Vec3 va = obj.vertices[tri.i0];
+        const osg::Vec3 vb = obj.vertices[tri.i1];
+        const osg::Vec3 vc = obj.vertices[tri.i2];
         float c0 = va[axis], c1 = vb[axis], c2 = vc[axis];
         float minC = osg::minimum(osg::minimum(c0, c1), c2);
         float maxC = osg::maximum(osg::maximum(c0, c1), c2);
@@ -427,11 +443,11 @@ static void splitTriangleList(const std::vector<std::shared_ptr<SourceObject>>& 
                         if (so.normals.size() > tri.i0 && so.normals.size() > tri.i1 &&
                             so.normals.size() > tri.i2)
                         {
-                            osg::Vec3& n0 = so.normals[tri.i0];
-                            osg::Vec3& n1 = so.normals[tri.i1];
-                            osg::Vec3& n2 = so.normals[tri.i2];
-                            osg::Vec3& nCur = (cur == tri.i0) ? n0 : ((cur == tri.i1) ? n1 : n2);
-                            osg::Vec3& nNxt = (nxt == tri.i0) ? n0 : ((nxt == tri.i1) ? n1 : n2);
+                            const osg::Vec3 n0 = so.normals[tri.i0];
+                            const osg::Vec3 n1 = so.normals[tri.i1];
+                            const osg::Vec3 n2 = so.normals[tri.i2];
+                            const osg::Vec3& nCur = (cur == tri.i0) ? n0 : ((cur == tri.i1) ? n1 : n2);
+                            const osg::Vec3& nNxt = (nxt == tri.i0) ? n0 : ((nxt == tri.i1) ? n1 : n2);
                             osg::Vec3 nA = (cur < nxt) ? nCur : nNxt;
                             osg::Vec3 nB = (cur < nxt) ? nNxt : nCur;
                             osg::Vec3 nn = nA + (nB - nA) * t;
@@ -445,9 +461,9 @@ static void splitTriangleList(const std::vector<std::shared_ptr<SourceObject>>& 
                         if (so.texcoords.size() > tri.i0 && so.texcoords.size() > tri.i1 &&
                             so.texcoords.size() > tri.i2)
                         {
-                            osg::Vec2& u0 = so.texcoords[tri.i0];
-                            osg::Vec2& u1 = so.texcoords[tri.i1];
-                            osg::Vec2& u2 = so.texcoords[tri.i2];
+                            const osg::Vec2 u0 = so.texcoords[tri.i0];
+                            const osg::Vec2 u1 = so.texcoords[tri.i1];
+                            const osg::Vec2 u2 = so.texcoords[tri.i2];
                             osg::Vec2 tCur = (cur == tri.i0) ? u0 : ((cur == tri.i1) ? u1 : u2);
                             osg::Vec2 tNxt = (nxt == tri.i0) ? u0 : ((nxt == tri.i1) ? u1 : u2);
                             osg::Vec2 tA = (cur < nxt) ? tCur : tNxt;
@@ -461,9 +477,9 @@ static void splitTriangleList(const std::vector<std::shared_ptr<SourceObject>>& 
                         if (so.colors.size() > tri.i0 && so.colors.size() > tri.i1 &&
                             so.colors.size() > tri.i2)
                         {
-                            osg::Vec4& c0v = so.colors[tri.i0];
-                            osg::Vec4& c1v = so.colors[tri.i1];
-                            osg::Vec4& c2v = so.colors[tri.i2];
+                            const osg::Vec4 c0v = so.colors[tri.i0];
+                            const osg::Vec4 c1v = so.colors[tri.i1];
+                            const osg::Vec4 c2v = so.colors[tri.i2];
                             osg::Vec4 cCur = (cur == tri.i0) ? c0v : ((cur == tri.i1) ? c1v : c2v);
                             osg::Vec4 cNxt = (nxt == tri.i0) ? c0v : ((nxt == tri.i1) ? c1v : c2v);
                             osg::Vec4 cA = (cur < nxt) ? cCur : cNxt;
@@ -530,19 +546,25 @@ static void splitTileRecursively(TileNode& node,
             if ((int)bucket.tris.size() < 2 * p.minTrianglesToSplit)
             { next.push_back(bucket); continue; }
 
-            std::vector<float> centroids(bucket.tris.size());
+            std::vector<float> centroids;
+            centroids.reserve(bucket.tris.size());
             for (size_t t = 0; t < bucket.tris.size(); ++t)
             {
                 const TileTri& tri = bucket.tris[t];
                 const std::vector<osg::Vec3>& vs = objects[tri.obj]->vertices;
-                centroids[t] = (vs[tri.i0][axis] + vs[tri.i1][axis] + vs[tri.i2][axis]) / 3.f;
+                float c = (vs[tri.i0][axis] + vs[tri.i1][axis] + vs[tri.i2][axis]) / 3.f;
+                if (std::isfinite(c)) centroids.push_back(c);  // NaN would corrupt nth_element
             }
+            if (centroids.size() < bucket.tris.size() / 2) { next.push_back(bucket); continue; }
             size_t mid = centroids.size() / 2;
             std::nth_element(centroids.begin(), centroids.begin() + mid, centroids.end());
             float q = centroids[mid];
 
             std::vector<TileTri> leftTris, rightTris;
+            { std::cerr << "  [split] bucket " << b << "/" << buckets.size() << ", tris="
+                        << bucket.tris.size() << ", axis=" << axis << ", q=" << q << std::endl; }
             splitTriangleList(objects, bucket.tris, axis, q, leftTris, rightTris, cuts);
+            { std::cerr << "  [split] done L=" << leftTris.size() << " R=" << rightTris.size() << std::endl; }
             if (leftTris.empty() || rightTris.empty())
             { next.push_back(bucket); continue; }  // plane ineffective on this bucket
 
@@ -991,6 +1013,15 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
                  << std::endl;
         return false;
     }
+    {
+        std::ostringstream os; os << "[OsgbTileCreator] Collected " << objects.size()
+            << " objects, " << std::flush;
+        size_t nv = 0, nt = 0;
+        for (size_t i = 0; i < objects.size(); ++i)
+        { nv += objects[i]->vertices.size(); nt += objects[i]->triangles.size() / 3; }
+        os << nv << " vertices, " << nt << " triangles" << std::endl;
+        std::cerr << os.str();
+    }
 
     // 2. Build the split tree (quadtree / octree with real triangle cutting)
     std::shared_ptr<TileNode> root(new TileNode);
@@ -1006,7 +1037,9 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
         }
     }
     _numTriangles = root->tris.size();
+    { std::cerr << "[OsgbTileCreator] Splitting " << _numTriangles << " triangles..." << std::endl; }
     splitTileRecursively(*root, objects, _params);
+    { std::cerr << "[OsgbTileCreator] Split tree done" << std::endl; }
 
     // 3. Write tiles bottom-up as schedulable osgb files
     if (!osgDB::fileExists(outputDir) && !osgDB::makeDirectory(outputDir))

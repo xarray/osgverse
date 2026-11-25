@@ -116,6 +116,27 @@ public:
     {
         std::string ext = options ? options->getPluginStringData("extension") : "";
         std::string prefix = options ? options->getPluginStringData("prefix") : "";
+        if (ext == "b3dm")
+        {   // Batched 3D model: strip the container and delegate the GLB body to the gltf reader
+            std::string magic(4, '0'); unsigned int v = 0, len = 0, ftJson = 0, ftBin = 0, btJson = 0, btBin = 0;
+            fin.read(&magic[0], 4); fin.read((char*)&v, 4); fin.read((char*)&len, 4);
+            fin.read((char*)&ftJson, 4); fin.read((char*)&ftBin, 4);
+            fin.read((char*)&btJson, 4); fin.read((char*)&btBin, 4);
+            if (magic != "b3dm") return ReadResult::ERROR_IN_READING_FILE;
+            size_t bodyOffset = 28u + ftJson + ftBin + btJson + btBin;
+            std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+            fin.seekg(bodyOffset, std::ios::beg); ss << fin.rdbuf(); ss.seekg(0, std::ios::beg);
+
+            osgDB::ReaderWriter* rw = osgDB::Registry::instance()->getReaderWriterForExtension("glb");
+            if (!rw) return ReadResult::ERROR_IN_READING_FILE;
+            osg::ref_ptr<osgDB::Options> opt = options ? options->cloneOptions() : new osgDB::Options;
+            if (opt->getPluginStringData("filename").empty())
+                opt->setPluginStringData("filename", "tile.glb");  // force binary GLB parsing
+            osgDB::ReaderWriter::ReadResult rr = rw->readNode(ss, opt.get());
+            osg::Node* node = rr.takeNode();
+            return node ? node : ReadResult(osgDB::ReaderWriter::ReadResult::ERROR_IN_READING_FILE);
+        }
+
         if (ext == "xml")
         {
             std::string xml_contents((std::istreambuf_iterator<char>(fin)),
@@ -342,12 +363,15 @@ protected:
 
             osgDB::Options* childOpt = options ? options->cloneOptions() : new osgDB::Options;
             childOpt->setOptionString(children.serialize());
-            childOpt->setPluginStringData("fallback", uri + (ext == "json" ? ".verse_tiles" : ".verse_gltf"));
+            childOpt->setPluginStringData("fallback", uri + (ext == "json" || ext == "b3dm" ? ".verse_tiles" : ".verse_gltf"));
             childOpt->setPluginStringData("refinement", st);
 
             // Create the rough level node
             osg::ref_ptr<osg::Node> child0;
-            if (ext == "json") child0 = osgDB::readNodeFile(uri + ".verse_tiles", options);
+            if (ext == "json" || ext == "b3dm")
+                child0 = osgDB::readNodeFile(uri + ".verse_tiles", options);
+            else if (ext == "osgb" || ext == "osg")
+                child0 = osgDB::readNodeFile(uri, options);  // osgVerse-native tile content
             else if (!ext.empty()) child0 = osgDB::readNodeFile(uri + ".verse_gltf", options);
             else return osgDB::readNodeFile(prefix + sep + childPseudoFile, childOpt);
 

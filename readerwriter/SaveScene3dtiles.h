@@ -1,0 +1,69 @@
+#ifndef MANA_READERWRITER_SAVESCENE_3DTILES_HPP
+#define MANA_READERWRITER_SAVESCENE_3DTILES_HPP
+
+#include <osg/Node>
+#include <string>
+#include "Export.h"
+
+namespace osgVerse
+{
+    /** SaveScene3dtiles: converts a PagedLOD-based tile pyramid (e.g. one produced by
+        OsgbTileCreator / GaussianTileCreator, or a ContextCapture-style osgb dataset)
+        into a Cesium 3D Tiles tileset (tileset.json + b3dm / glb / osgb tile contents).
+
+        Reference: the osgb -> 3dtiles pipeline of github.com/fanvanzh/3dtiles.
+        - Tile contents are converted to GLB (Z-up, declared by asset.gltfUpAxis = "Z")
+          and wrapped as b3dm (empty feature/batch tables), or kept as osgb files for
+          osgVerse-native scheduling.
+        - boundingVolume.box values are in the tile pyramid's local coordinates. When an
+          ENU origin (lon/lat/height) is given, the root tile carries the ENU -> ECEF
+          transform so the tileset is directly georeferenced in Cesium.
+        - geometricError follows the fanvanzh convention: leaf = maxExtent / 2 * scale,
+          parent = 2 * max(child). REPLACE refinement is written on the root.
+    */
+    class OSGVERSE_RW_EXPORT SaveScene3dtiles : public osg::Referenced
+    {
+    public:
+        enum ContentFormat { B3DM_CONTENT, OSGB_CONTENT };
+
+        struct Parameters
+        {
+            Parameters()
+                : format(B3DM_CONTENT), hasOrigin(false), lonDeg(0.0), latDeg(0.0), heightM(0.0),
+                  geometricErrorScale(0.5f), textureImageHint(""),
+                  maxTrianglesPerContent(0), simplifyContentRatio(0.0f)
+            {}
+            ContentFormat format;          // B3DM_CONTENT: Cesium-compatible; OSGB_CONTENT: osgVerse-native
+            bool hasOrigin;                // georeference the tileset with an ENU origin
+            double lonDeg, latDeg, heightM;
+            float geometricErrorScale;     // leaf GE = maxExtent * scale (0.5 as fanvanzh)
+            std::string textureImageHint;  // image hint passed to SaverGLTF (default: embedded)
+            /** Optional triangle threshold per b3dm content: geometry beyond this count is
+                simplified before GLB writing (0 = never simplify). */
+            int maxTrianglesPerContent;
+            float simplifyContentRatio;    // target ratio when simplifying content geometry
+        };
+
+        SaveScene3dtiles();
+
+        void setParameters(const Parameters& p) { _params = p; }
+        const Parameters& getParameters() const { return _params; }
+
+        /** Convert the tile pyramid under rootTileFile (a PagedLOD osgb root, possibly
+            written by OsgbTileCreator) into a 3D Tiles tileset under outputDir. */
+        bool run(const std::string& rootTileFile, const std::string& outputDir);
+
+        /** File name of the written tileset.json (valid after a successful run()) */
+        const std::string& getTilesetFileName() const { return _tilesetFileName; }
+
+        int getNumTiles() const { return _numTiles; }
+
+    protected:
+        virtual ~SaveScene3dtiles();
+        Parameters _params;
+        std::string _tilesetFileName;
+        int _numTiles;
+    };
+}
+
+#endif

@@ -6,6 +6,7 @@
 
      paging_lod_test create <input_model> <output_dir> [options]
      paging_lod_test gaussian <input_splats> <output_dir> [options]
+     paging_lod_test vector <input_features> <output_dir> [options]
      paging_lod_test verify <tile_dir> [root_name]
      paging_lod_test verify-gaussian <tile_dir> [root_name]
      paging_lod_test adj  <src_dir> <dst_dir> [options]
@@ -55,6 +56,8 @@
 #include <readerwriter/OsgbTileOptimizer.h>
 #include <readerwriter/OsgbTileCreator.h>
 #include <readerwriter/GaussianTileCreator.h>
+#include <readerwriter/VectorTileCreator.h>
+#include <readerwriter/SaveScene3dtiles.h>
 #include <readerwriter/DracoProcessor.h>
 
 #include <wrappers/Export.h>
@@ -554,8 +557,35 @@ static void printShortUsage(osg::ArgumentParser& arguments, const std::string& c
     else if (command == "gaussian")
         std::cout << "Usage: " << app << " gaussian <input_splats> <output_dir> [--splats-per-tile N]\n"
                   << "       ...    Add --help for all options.\n";
+    else if (command == "vector")
+        std::cout << "Usage: " << app << " vector <input_features> <output_dir> [--feats-per-tile N]\n"
+                  << "       ...    Add --help for all options.\n";
     else
         std::cout << "Usage: " << app << " " << command << " ...  Add --help for all options.\n";
+}
+
+/* Export an existing tile pyramid to a Cesium 3D Tiles tileset (--3dtiles <dir>). */
+static bool exportTo3dtiles(osg::ArgumentParser& arguments, const std::string& rootTileFile,
+                            bool defaultOsgbContent)
+{
+    std::string outDir;
+    if (!arguments.read("--3dtiles", outDir) || outDir.empty()) return true;  // not requested
+
+    osgVerse::SaveScene3dtiles::Parameters p3;
+    if (defaultOsgbContent || arguments.read("--3dtiles-osgb"))
+        p3.format = osgVerse::SaveScene3dtiles::OSGB_CONTENT;  // payload not expressible as b3dm
+    double lon = 0.0, lat = 0.0, h = 0.0;
+    if (arguments.read("--origin", lon, lat, h))
+    { p3.hasOrigin = true; p3.lonDeg = lon; p3.latDeg = lat; p3.heightM = h; }
+
+    osg::ref_ptr<osgVerse::SaveScene3dtiles> saver = new osgVerse::SaveScene3dtiles;
+    saver->setParameters(p3);
+    std::cout << "Exporting 3D Tiles => " << outDir << "...\n";
+    if (!saver->run(rootTileFile, outDir))
+    { std::cout << "[Error] 3D Tiles export failed\n"; return false; }
+    std::cout << saver->getNumTiles() << " tiles exported, tileset: "
+              << saver->getTilesetFileName() << "\n";
+    return true;
 }
 
 /* -------------------------------- commands -------------------------------- */
@@ -592,6 +622,7 @@ static int runCreate(osg::ArgumentParser& arguments)
     }
     std::cout << creator->getNumTiles() << " tile files created ("
               << creator->getNumTriangles() << " source triangles)\n";
+    if (!exportTo3dtiles(arguments, creator->getRootTileFileName(), false)) return 1;
     if (noView) return 0;
 
     osg::ref_ptr<osg::Node> tileRoot = osgDB::readNodeFile(creator->getRootTileFileName());
@@ -641,6 +672,7 @@ static int runGaussian(osg::ArgumentParser& arguments)
               << creator->getNumSplitLevels() << ")\n";
     if (!creator->getLcc2MetaFileName().empty())
         std::cout << "LCC2 index: " << creator->getLcc2MetaFileName() << "\n";
+    if (!exportTo3dtiles(arguments, creator->getRootTileFileName(), true)) return 1;
     if (noView) return 0;
 
     std::string readFile = creator->getLcc2MetaFileName();
@@ -649,6 +681,53 @@ static int runGaussian(osg::ArgumentParser& arguments)
     if (!tileRoot.valid())
     {
         std::cout << "[Error] Cannot reload tile index: " << readFile << "\n";
+        return 1;
+    }
+    return viewScene(tileRoot.get(), 1.0f, "");
+}
+
+static int runVector(osg::ArgumentParser& arguments)
+{
+    osgVerse::VectorTileCreator::Parameters params;
+    int tmp = 0; float tmpf = 0.0f;
+    if (arguments.read("--feats-per-tile", tmp)) params.maxFeaturesPerTile = tmp;
+    if (arguments.read("--max-level", tmp)) params.maxSplitLevels = tmp;
+    if (arguments.read("--pixel", tmpf)) params.pixelSizeThreshold = tmpf;
+    if (arguments.read("--buffer", tmpf)) params.bufferRatio = tmpf;
+    if (arguments.read("--with-features")) params.writeFeatureObjects = true;
+    bool noView = arguments.read("--no-view");
+
+    std::vector<std::string> pos = gatherPositional(arguments);
+    if (pos.size() < 2) { printShortUsage(arguments, "vector"); return 1; }
+
+    std::string input = pos[0];
+    if (osgDB::getFileExtension(input) == "shp") input += ".verse_shp";
+    osg::ref_ptr<osg::Object> obj = osgDB::readObjectFile(input);
+    osg::ref_ptr<osgVerse::FeatureCollection> fc =
+        dynamic_cast<osgVerse::FeatureCollection*>(obj.get());
+    if (!fc.valid())
+    { std::cout << "[Error] Cannot read feature collection from " << pos[0] << "\n"; return 1; }
+    std::cout << fc->features.size() << " features read from " << pos[0] << "\n";
+
+    osg::ref_ptr<osgVerse::VectorTileCreator> creator = new osgVerse::VectorTileCreator;
+    creator->setParameters(params);
+    std::cout << "Creating vector tiles => " << pos[1] << "...\n";
+    if (!creator->run(fc.get(), pos[1]))
+    { std::cout << "[Error] Vector tile creation failed\n"; return 1; }
+    std::cout << creator->getNumTiles() << " vector tile files created"
+              << (creator->isGeographic() ? " (geographic degrees input)" : "") << "\n";
+    if (creator->isGeographic())
+    {
+        const osg::Vec3d& o = creator->getOriginLLA();
+        std::cout << "Origin LLA: " << o.x() << ", " << o.y() << ", " << o.z() << "\n";
+    }
+    if (!exportTo3dtiles(arguments, creator->getRootTileFileName(), false)) return 1;
+    if (noView) return 0;
+
+    osg::ref_ptr<osg::Node> tileRoot = osgDB::readNodeFile(creator->getRootTileFileName());
+    if (!tileRoot.valid())
+    {
+        std::cout << "[Error] Cannot reload root tile: " << creator->getRootTileFileName() << "\n";
         return 1;
     }
     return viewScene(tileRoot.get(), 1.0f, "");
@@ -850,7 +929,11 @@ static void setupUsage(osg::ArgumentParser& arguments)
         "Create tiles from any mesh scene, then open the result. Options: "
         "--tri-per-tile N (default 10000) --min-tris N (500) --max-level N (8) "
         "--lod-levels N (4) --min-lod-tris N (64) --lod-ratio R (0.5) "
-        "--lod-max-error E (1.0) --pixel P (512) --no-weld --draco --octree --no-view");
+        "--lod-max-error E (1.0) --pixel P (512) --no-weld --draco --octree --no-view. "
+        "3D Tiles export: --3dtiles <dir> converts every tile to b3dm (GLB, Z-up, declared "
+        "by asset.gltfUpAxis) with tileset.json; --origin <lon> <lat> <h> adds an "
+        "ENU->ECEF transform for georeferencing; --3dtiles-osgb keeps osgb tile URIs "
+        "instead of b3dm conversion.");
     usage->addCommandLineOption("gaussian <input_splats> <output_dir> [options]",
         "Create tiles from a 3D Gaussian model (ply/splat/spz/ksplat/sog/lcc/lcc2), then open "
         "the result. Splats are cut by center (quadtree in X/Y, or --octree for X/Y/Z) and "
@@ -865,7 +948,21 @@ static void setupUsage(osg::ArgumentParser& arguments)
         "is read-only in this build. --no-stream disables the row-streaming PLY reader "
         "(used by default for huge PLY inputs to avoid multi-GB IR/scene overhead). "
         "--lcc2 also writes meta.lcc2, an LCC2 JSON index over the payload files that can "
-        "be opened directly by the 3DGS reader (requires --format spz/splat/ksplat/ply).");
+        "be opened directly by the 3DGS reader (requires --format spz/splat/ksplat/ply). "
+        "3D Tiles export: --3dtiles <dir> writes a tileset.json referencing the tiles as "
+        "osgb content (osgVerse-native; use --origin <lon> <lat> <h> for ENU->ECEF "
+        "georeferencing).");
+    usage->addCommandLineOption("vector <input_features> <output_dir> [options]",
+        "Create tiles from a vector feature collection (shp / FeatureCollection osgb), then "
+        "open the result. Features are split by a quadtree over feature bounds; those "
+        "crossing a tile boundary are clipped (polygons: Sutherland-Hodgman, lines: segment "
+        "clipping) and duplicated into neighbours expanded by a buffer, tippecanoe style. "
+        "Attributes (DBF fields) are kept as UserValues on each per-feature geometry. "
+        "Geographic degree input is converted to local ENU meters (origin recorded as the "
+        "'OriginLLA' UserValue on every tile). Options: --feats-per-tile N (200) "
+        "--max-level N (6) --pixel P (512) --buffer R (0.02) --with-features (also write a "
+        "FeatureCollection osgt per leaf) --no-view. 3D Tiles export: --3dtiles <dir> "
+        "--origin <lon> <lat> <h> (georeference the tileset with an ENU->ECEF transform).");
     usage->addCommandLineOption("verify <tile_dir> [root_name]",
         "Load the root tile (default Tile_+000_+000.osgb), follow every PagedLOD reference and "
         "report unreadable files, shared cut-plane vertices across leaf tiles and whether all "
@@ -916,6 +1013,7 @@ int main(int argc, char** argv)
     std::string command = arguments.argv()[1];
     if (command == "create") return runCreate(arguments);
     if (command == "gaussian") return runGaussian(arguments);
+    if (command == "vector") return runVector(arguments);
     if (command == "verify") return runVerify(arguments, false);
     if (command == "verify-gaussian") return runVerify(arguments, true);
     if (command == "adj" || command == "top") return runOptimize(arguments, command);
