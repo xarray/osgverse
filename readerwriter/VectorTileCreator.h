@@ -4,8 +4,10 @@
 #include <osg/Node>
 #include <osg/Geometry>
 #include <string>
+#include <vector>
 #include "FeatureDefinition.h"
 #include "Export.h"
+#include "TileTopGrid.h"
 
 namespace osgVerse
 {
@@ -40,6 +42,10 @@ namespace osgVerse
             float bufferRatio;         // tile buffer ratio for cross-boundary duplication
             bool writeFeatureObjects;  // additionally write a FeatureCollection osgb per tile
             std::string rootTileName;
+            /** Top-level NxM grid: how many root pyramids to create before the
+                recursive quadtree starts. GEOGRAPHIC mode uses the degree-space
+                bounds, i.e. it must be applied before the degree -> meter conversion. */
+            TileTopGridOptions topGrid;
         };
 
         VectorTileCreator();
@@ -50,8 +56,12 @@ namespace osgVerse
         /** Build the tile pyramid under outputDir from a feature collection. */
         bool run(osgVerse::FeatureCollection* features, const std::string& outputDir);
 
-        /** File name of the root tile (valid after a successful run()) */
+        /** File name of the root tile (valid after a successful run())
+            With a top-level NxM grid this is the first root; see getRootTileFileNames() */
         const std::string& getRootTileFileName() const { return _rootTileFileName; }
+
+        /** All root tiles written by run() (one per top-grid cell, SINGLE mode: one entry) */
+        const std::vector<std::string>& getRootTileFileNames() const { return _rootTileFileNames; }
 
         int getNumTiles() const { return _numTiles; }
 
@@ -65,6 +75,7 @@ namespace osgVerse
         virtual ~VectorTileCreator();
         Parameters _params;
         std::string _rootTileFileName;
+        std::vector<std::string> _rootTileFileNames;
         int _numTiles;
         bool _geographic;
         osg::Vec3d _originLLA;

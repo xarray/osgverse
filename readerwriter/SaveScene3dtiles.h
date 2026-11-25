@@ -3,6 +3,7 @@
 
 #include <osg/Node>
 #include <string>
+#include <vector>
 #include "Export.h"
 
 namespace osgVerse
@@ -31,7 +32,7 @@ namespace osgVerse
             Parameters()
                 : format(B3DM_CONTENT), hasOrigin(false), lonDeg(0.0), latDeg(0.0), heightM(0.0),
                   geometricErrorScale(0.5f), textureImageHint(""),
-                  maxTrianglesPerContent(0), simplifyContentRatio(0.0f)
+                  maxTrianglesPerContent(0), simplifyContentRatio(0.0f), tileSubdirectories(true)
             {}
             ContentFormat format;          // B3DM_CONTENT: Cesium-compatible; OSGB_CONTENT: osgVerse-native
             bool hasOrigin;                // georeference the tileset with an ENU origin
@@ -42,6 +43,11 @@ namespace osgVerse
                 simplified before GLB writing (0 = never simplify). */
             int maxTrianglesPerContent;
             float simplifyContentRatio;    // target ratio when simplifying content geometry
+            /** Oblique-photography style layout: the top-level grid cell is the only
+                directory level, e.g. <outputDir>/<TopGridRoot>/<TileName>.b3dm for every
+                LOD/quadtree tile of that cell. OSGB_CONTENT keeps its files flat because
+                PagedLOD children resolve by bare filename. */
+            bool tileSubdirectories;
         };
 
         SaveScene3dtiles();
@@ -52,6 +58,11 @@ namespace osgVerse
         /** Convert the tile pyramid under rootTileFile (a PagedLOD osgb root, possibly
             written by OsgbTileCreator) into a 3D Tiles tileset under outputDir. */
         bool run(const std::string& rootTileFile, const std::string& outputDir);
+
+        /** Multi-root version (oblique-photography style top-level NxM grid): every
+            root pyramid becomes a child of a virtual tileset root. All roots are
+            expected to be PagedLOD osgb files. */
+        bool run(const std::vector<std::string>& rootTileFiles, const std::string& outputDir);
 
         /** File name of the written tileset.json (valid after a successful run()) */
         const std::string& getTilesetFileName() const { return _tilesetFileName; }

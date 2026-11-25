@@ -4,7 +4,9 @@
 #include <osg/Node>
 #include <osg/Vec3d>
 #include <string>
+#include <vector>
 #include "Export.h"
+#include "TileTopGrid.h"
 
 namespace osgVerse
 {
@@ -76,8 +78,12 @@ namespace osgVerse
             /** Also write "meta.lcc2", an XGrids LCC2-style JSON index over the written
                 payload files, so the 3DGS reader can load and page the tile set directly
                 (osgDB::readNodeFile("<outputDir>/meta.lcc2")). Requires a gaussian payload
-                format (spz/splat/ksplat/ply), not osgb. */
+                format (spz/splat/ksplat/ply), not osgb. Only supported with a single
+                root tile (a top-level NxM grid produces several independent pyramids). */
             bool writeLcc2Meta;
+            /** Top-level NxM grid: how many root pyramids to create before the
+                recursive quadtree/octree starts (oblique-photography style). */
+            TileTopGridOptions topGrid;
         };
 
         GaussianTileCreator();
@@ -95,8 +101,12 @@ namespace osgVerse
         bool run(const std::string& inputFile, const std::string& outputDir,
                  const std::string& rootTileName = "GaussianTile_+000_+000");
 
-        /** File name of the schedulable root tile (valid after a successful run()) */
+        /** File name of the schedulable root tile (valid after a successful run())
+            With a top-level NxM grid this is the first root; see getRootTileFileNames() */
         const std::string& getRootTileFileName() const { return _rootFileName; }
+
+        /** All root tiles written by run() (one per top-grid cell, SINGLE mode: one entry) */
+        const std::vector<std::string>& getRootTileFileNames() const { return _rootFileNames; }
 
         /** File name of the LCC2 index (valid after a successful run with writeLcc2Meta) */
         const std::string& getLcc2MetaFileName() const { return _lcc2MetaFileName; }
@@ -114,6 +124,7 @@ namespace osgVerse
 
         Parameters _params;
         std::string _rootFileName, _lcc2MetaFileName;
+        std::vector<std::string> _rootFileNames;
         int _numTiles, _numSplitLevels;
         size_t _numSplats;
     };

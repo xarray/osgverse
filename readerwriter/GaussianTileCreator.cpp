@@ -1033,16 +1033,33 @@ bool GaussianTileCreator::buildTiles(const GaussianSplatCloud& cloud, int render
     GaussianGeometry::RenderMethod method = (GaussianGeometry::RenderMethod)renderMethod;
     _numSplats = cloud.count;
 
-    // 2. Build the split tree (quadtree / octree on splat centers)
-    std::shared_ptr<TileNode> root(new TileNode);
-    root->tilePath = rootTileName;
-    root->lcc2Id = "0";
-    root->splats.resize(cloud.count);
-    for (size_t i = 0; i < cloud.count; ++i) root->splats[i] = (unsigned int)i;
-    splitTileRecursively(*root, cloud, _params);
-    _numSplitLevels = computeMaxDepth(*root);
+    // 2. Compute the top-level grid (NxM root pyramids, oblique-photography style)
+    osg::BoundingBox sceneBound; sceneBound.init();
+    for (size_t i = 0; i < cloud.count; ++i) sceneBound.expandBy(cloud.positions[i]);
+    TileTopGrid grid;
+    if (!grid.compute(sceneBound, cloud.count, _params.topGrid,
+                      TileTopGrid::looksGeographic(sceneBound)))
+    {
+        if (_params.topGrid.mode != TileTopGridOptions::SINGLE)
+        {
+            OSG_WARN << "[GaussianTileCreator] Invalid top-grid options, falling back to "
+                     << "a single root tile" << std::endl;
+            TileTopGridOptions fallback;
+            fallback.mode = TileTopGridOptions::SINGLE;
+            grid.compute(sceneBound, cloud.count, fallback, false);
+        }
+    }
 
-    // 3. Write tiles bottom-up as schedulable files
+    // Assign splats to top cells by position: a splat belongs to exactly one pyramid
+    std::vector<std::vector<unsigned int>> topSplats(grid.cells.size());
+    for (size_t i = 0; i < cloud.count; ++i)
+    {
+        int idx = grid.cellIndexAt(cloud.positions[i].x(), cloud.positions[i].y());
+        if (idx < 0) idx = 0;
+        topSplats[idx].push_back((unsigned int)i);
+    }
+
+    // 3. Write tiles bottom-up as schedulable files, one pyramid per top cell
     if (!osgDB::fileExists(outputDir) && !osgDB::makeDirectory(outputDir))
     {
         OSG_WARN << "[GaussianTileCreator] Cannot create output dir: " << outputDir << std::endl;
@@ -1050,30 +1067,59 @@ bool GaussianTileCreator::buildTiles(const GaussianSplatCloud& cloud, int render
     }
 
     WriteStats stats; std::string rootMain;
-    GaussianSplatCloud rootCoarsest;
-    if (!processTileRecursively(*root, cloud, outputDir, _params, method,
-                                rootMain, rootCoarsest, stats))
-        return false;
+    std::shared_ptr<TileNode> singleRoot;
+    _rootFileNames.clear();
+    int maxDepth = 0;
+    for (size_t c = 0; c < grid.cells.size(); ++c)
+    {
+        if (topSplats[c].empty()) continue;
+        std::shared_ptr<TileNode> root(new TileNode);
+        root->tilePath = TileTopGrid::tileNameFor(rootTileName, grid.cells[c].ix, grid.cells[c].iy);
+        root->lcc2Id = "0";
+        root->splats.swap(topSplats[c]);
+        OSG_NOTICE << "[GaussianTileCreator] Root tile " << root->tilePath << ": "
+                   << root->splats.size() << " splats" << std::endl;
+        splitTileRecursively(*root, cloud, _params);
+        maxDepth = osg::maximum(maxDepth, computeMaxDepth(*root));
 
+        std::string mainFile; GaussianSplatCloud coarsest;
+        if (!processTileRecursively(*root, cloud, outputDir, _params, method,
+                                    mainFile, coarsest, stats))
+            return false;
+        _rootFileNames.push_back(osgDB::concatPaths(outputDir, mainFile));
+        if (_rootFileNames.size() == 1) rootMain = mainFile;
+        if (grid.cells.size() == 1) singleRoot = root;
+    }
+
+    _numSplitLevels = maxDepth;
     _numTiles = stats.tiles;
     _rootFileName = osgDB::concatPaths(outputDir, rootMain);
     if (_params.writeLcc2Meta)
     {
-        std::string metaName = "meta.lcc2";
-        if (!writeLcc2Meta(*root, outputDir, metaName, "." + _params.tileFormat,
-                           sceneOffset, epsg, _numSplats))
-            return false;
-        _lcc2MetaFileName = osgDB::concatPaths(outputDir, metaName);
+        if (!singleRoot)
+        {
+            OSG_WARN << "[GaussianTileCreator] The LCC2 index needs a single root tile; "
+                     << "it is skipped when a top-level NxM grid is used" << std::endl;
+        }
+        else
+        {
+            std::string metaName = "meta.lcc2";
+            if (!writeLcc2Meta(*singleRoot, outputDir, metaName, "." + _params.tileFormat,
+                               sceneOffset, epsg, _numSplats))
+                return false;
+            _lcc2MetaFileName = osgDB::concatPaths(outputDir, metaName);
+        }
     }
 
     OSG_NOTICE << "[GaussianTileCreator] Finished: " << _numTiles << " tile files ("
                << _params.tileFormat << " payload), depth " << _numSplitLevels << ", "
-               << _numSplats << " source splats => " << _rootFileName << std::endl;
-    if (root->bbox.valid())
-        OSG_NOTICE << "[GaussianTileCreator] Bounds: min (" << root->bbox.xMin() << ", "
-                   << root->bbox.yMin() << ", " << root->bbox.zMin() << ") max ("
-                   << root->bbox.xMax() << ", " << root->bbox.yMax() << ", "
-                   << root->bbox.zMax() << ")" << std::endl;
+               << _numSplats << " source splats, " << _rootFileNames.size()
+               << " root tiles => " << _rootFileName << std::endl;
+    if (sceneBound.valid())
+        OSG_NOTICE << "[GaussianTileCreator] Bounds: min (" << sceneBound.xMin() << ", "
+                   << sceneBound.yMin() << ", " << sceneBound.zMin() << ") max ("
+                   << sceneBound.xMax() << ", " << sceneBound.yMax() << ", "
+                   << sceneBound.zMax() << ")" << std::endl;
     return true;
 }
 

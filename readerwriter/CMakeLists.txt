@@ -4,7 +4,7 @@ SET(LIBRARY_INCLUDE_FILES
     TextureSizeAdvisor.h TileCallback.h EarthManipulator.h OrbitObjectManipulator.h
     VisionDevice.h MaterialGraph.h NamedObjectFinder.h FeatureDefinition.h SolarPosition.h
     MeshInternalOptimizer.h TextureReprojector.h OsgbTileCreator.h GaussianTileCreator.h
-    VectorTileCreator.h SaveScene3dtiles.h Export.h
+    VectorTileCreator.h SaveScene3dtiles.h TileTopGrid.h Export.h
 )
 SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES}
     LoadSceneFBX.cpp LoadSceneFBX.h SaveSceneFBX.cpp SaveSceneFBX.h

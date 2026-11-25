@@ -2,7 +2,10 @@
 #define MANA_READERWRITER_OSGBTILECREATOR_HPP
 
 #include <osg/Node>
+#include <string>
+#include <vector>
 #include "Export.h"
+#include "TileTopGrid.h"
 
 namespace osgVerse
 {
@@ -49,6 +52,9 @@ namespace osgVerse
             bool weldVertices;          // weld identical vertices before splitting
             bool withDraco;             // encode tile geometry with DracoGeometry
             bool writeImagesEmbedded;   // WriteImageHint=IncludeFile, else WriteOut
+            /** Top-level NxM grid: how many root pyramids to create before the
+                recursive quadtree/octree starts (oblique-photography style). */
+            TileTopGridOptions topGrid;
         };
 
         OsgbTileCreator();
@@ -61,8 +67,12 @@ namespace osgVerse
         bool run(osg::Node* scene, const std::string& outputDir,
                  const std::string& rootTileName = "Tile_+000_+000");
 
-        /** File name of the schedulable root tile (valid after a successful run()) */
+        /** File name of the schedulable root tile (valid after a successful run())
+            With a top-level NxM grid this is the first root; see getRootTileFileNames() */
         const std::string& getRootTileFileName() const { return _rootFileName; }
+
+        /** All root tiles written by run() (one per top-grid cell, SINGLE mode: one entry) */
+        const std::vector<std::string>& getRootTileFileNames() const { return _rootFileNames; }
 
         int getNumTiles() const { return _numTiles; }
         size_t getNumTriangles() const { return _numTriangles; }
@@ -74,6 +84,7 @@ namespace osgVerse
         virtual ~OsgbTileCreator();
         Parameters _params;
         std::string _rootFileName;
+        std::vector<std::string> _rootFileNames;
         int _numTiles;
         size_t _numTriangles;
     };

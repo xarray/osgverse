@@ -140,13 +140,39 @@ namespace osgVerse
             return result.empty() ? fullPath : result;
         }
 
+        /* Top-grid root of a tile name: "Tile_+001_+000_L1_0" and
+           "Tile_+001_+000_LOD0" both map to "Tile_+001_+000". */
+        static std::string topGridRootName(const std::string& tileName)
+        {
+            for (size_t i = 0; i + 2 < tileName.size(); ++i)
+            {
+                if (tileName[i] != '_' || tileName[i + 1] != 'L') continue;
+                if (isdigit((unsigned char)tileName[i + 2])) return tileName.substr(0, i);
+                if (i + 4 < tileName.size() && tileName[i + 2] == 'O' &&
+                    tileName[i + 3] == 'D' && isdigit((unsigned char)tileName[i + 4]))
+                    return tileName.substr(0, i);
+            }
+            return tileName;
+        }
+
         /* Write one tile's inline content as a b3dm file; returns the content URI or "". */
         static std::string writeB3dmContent(osg::Node* content, const std::string& tilePath,
                                             const std::string& outputDir,
                                             const SaveScene3dtiles::Parameters& params)
         {
-            std::string uriName = osgDB::getNameLessExtension(osgDB::getSimpleFileName(tilePath)) + ".b3dm";
-            std::string b3dmPath = osgDB::concatPaths(outputDir, uriName);
+            std::string tileName = osgDB::getNameLessExtension(osgDB::getSimpleFileName(tilePath));
+            std::string uriName = tileName + ".b3dm";
+            std::string b3dmDir = outputDir;
+            if (params.tileSubdirectories)
+            {
+                // Top grid cell is the only directory level: every LOD tile of that
+                // cell is written directly inside it.
+                std::string rootName = topGridRootName(tileName);
+                b3dmDir = osgDB::concatPaths(outputDir, rootName);
+                if (!osgDB::fileExists(b3dmDir)) osgDB::makeDirectory(b3dmDir);
+                uriName = rootName + "/" + uriName;
+            }
+            std::string b3dmPath = osgDB::concatPaths(b3dmDir, tileName + ".b3dm");
 
             if (params.maxTrianglesPerContent > 0 && params.simplifyContentRatio > 0.f &&
                 params.simplifyContentRatio < 1.f)
@@ -323,23 +349,44 @@ namespace osgVerse
 
     bool SaveScene3dtiles::run(const std::string& rootTileFile, const std::string& outputDir)
     {
+        std::vector<std::string> roots(1, rootTileFile);
+        return run(roots, outputDir);
+    }
+
+    bool SaveScene3dtiles::run(const std::vector<std::string>& rootTileFiles,
+                               const std::string& outputDir)
+    {
         try
         {
-        if (!osgDB::fileExists(rootTileFile))
-        { OSG_WARN << "[Save3dtiles] Root tile not found: " << rootTileFile << std::endl; return false; }
-        std::string baseDir = osgDB::getFilePath(rootTileFile);
+        if (rootTileFiles.empty())
+        { OSG_WARN << "[Save3dtiles] No root tile given" << std::endl; return false; }
+        for (size_t i = 0; i < rootTileFiles.size(); ++i)
+        {
+            if (!osgDB::fileExists(rootTileFiles[i]))
+            {
+                OSG_WARN << "[Save3dtiles] Root tile not found: " << rootTileFiles[i]
+                         << std::endl;
+                return false;
+            }
+        }
         if (!outputDir.empty() && !osgDB::fileExists(outputDir)) osgDB::makeDirectory(outputDir);
         _tilesetFileName = osgDB::concatPaths(outputDir, "tileset.json");
 
-        std::unique_ptr<TileInfo> rootInfo(processTileFile(
-            osgDB::getSimpleFileName(rootTileFile), baseDir, outputDir, _params));
-        if (!rootInfo) return false;
-        computeError(rootInfo.get(), _params.geometricErrorScale);
+        // Process every root pyramid (streaming, one at a time)
+        std::vector<std::unique_ptr<TileInfo>> rootInfos;
+        for (size_t i = 0; i < rootTileFiles.size(); ++i)
+        {
+            std::string baseDir = osgDB::getFilePath(rootTileFiles[i]);
+            rootInfos.push_back(std::unique_ptr<TileInfo>(processTileFile(
+                osgDB::getSimpleFileName(rootTileFiles[i]), baseDir, outputDir, _params)));
+            if (!rootInfos.back()) return false;
+            computeError(rootInfos.back().get(), _params.geometricErrorScale);
+        }
 
         _numTiles = 0;
         std::function<void(TileInfo*)> countTiles = [&](TileInfo* t)
         { _numTiles++; for (size_t i = 0; i < t->children.size(); ++i) countTiles(t->children[i]); };
-        countTiles(rootInfo.get());
+        for (size_t i = 0; i < rootInfos.size(); ++i) countTiles(rootInfos[i].get());
 
         picojson::object asset;
         asset["version"] = picojson::value("1.0");
@@ -348,8 +395,34 @@ namespace osgVerse
         picojson::object tilesetObj;
         tilesetObj["asset"] = picojson::value(asset);
         tilesetObj["refine"] = picojson::value("REPLACE");
-        tilesetObj["geometricError"] = picojson::value((double)(rootInfo->geometricError * 2.0f));
-        tilesetObj["root"] = encodeTileJson(rootInfo.get(), _params);
+
+        if (rootInfos.size() == 1)
+        {
+            tilesetObj["geometricError"] =
+                picojson::value((double)(rootInfos[0]->geometricError * 2.0f));
+            tilesetObj["root"] = encodeTileJson(rootInfos[0].get(), _params);
+        }
+        else
+        {   // Virtual tileset root: covers all root pyramids, references them as children
+            osg::BoundingBox rootBox;
+            float maxRootGe = 0.f;
+            for (size_t i = 0; i < rootInfos.size(); ++i)
+            {
+                rootBox.expandBy(rootInfos[i]->box);
+                maxRootGe = std::max(maxRootGe, rootInfos[i]->geometricError);
+            }
+            TileInfo virtualRoot;
+            virtualRoot.box = rootBox;
+            virtualRoot.geometricError = maxRootGe * 2.f;
+            virtualRoot.children.resize(rootInfos.size());
+            for (size_t i = 0; i < rootInfos.size(); ++i)
+                virtualRoot.children[i] = rootInfos[i].get();
+            tilesetObj["geometricError"] =
+                picojson::value((double)(virtualRoot.geometricError * 2.0f));
+            tilesetObj["root"] = encodeTileJson(&virtualRoot, _params);
+            virtualRoot.children.clear();  // ownership stays with rootInfos
+        }
+
         if (_params.hasOrigin)
         {
             std::vector<double> t = TileUtils::enuToEcefColumnMajor(

@@ -565,7 +565,29 @@ static void printShortUsage(osg::ArgumentParser& arguments, const std::string& c
 }
 
 /* Export an existing tile pyramid to a Cesium 3D Tiles tileset (--3dtiles <dir>). */
-static bool exportTo3dtiles(osg::ArgumentParser& arguments, const std::string& rootTileFile,
+/* Parse top-level grid options shared by the create / vector / gaussian commands */
+static bool readTopGridOptions(osg::ArgumentParser& arguments, osgVerse::TileTopGridOptions& opt)
+{
+    std::string mode;
+    if (!arguments.read("--top-grid", mode)) return true;
+    if (mode == "single") opt.mode = osgVerse::TileTopGridOptions::SINGLE;
+    else if (mode == "auto") opt.mode = osgVerse::TileTopGridOptions::AUTO_COUNT;
+    else if (mode == "geo") opt.mode = osgVerse::TileTopGridOptions::GEOGRAPHIC;
+    else if (mode == "manual") opt.mode = osgVerse::TileTopGridOptions::MANUAL;
+    else { std::cout << "[Error] Unknown --top-grid mode: " << mode << "\n"; return false; }
+
+    int tmp = 0, gx = 0, gy = 0;
+    double tmpd = 0.0, lonCell = 0.0, latCell = 0.0;
+    if (arguments.read("--top-per-root", tmp) && tmp > 0) opt.maxItemsPerRoot = (size_t)tmp;
+    if (arguments.read("--top-grid-manual", gx, gy) && gx > 0 && gy > 0)
+    { opt.gridX = gx; opt.gridY = gy; }
+    if (arguments.read("--geo-cell", lonCell, latCell) && lonCell > 0.0 && latCell > 0.0)
+    { opt.lonCellDeg = lonCell; opt.latCellDeg = latCell; }
+    return true;
+}
+
+static bool exportTo3dtiles(osg::ArgumentParser& arguments,
+                            const std::vector<std::string>& rootTileFiles,
                             bool defaultOsgbContent)
 {
     std::string outDir;
@@ -580,8 +602,9 @@ static bool exportTo3dtiles(osg::ArgumentParser& arguments, const std::string& r
 
     osg::ref_ptr<osgVerse::SaveScene3dtiles> saver = new osgVerse::SaveScene3dtiles;
     saver->setParameters(p3);
-    std::cout << "Exporting 3D Tiles => " << outDir << "...\n";
-    if (!saver->run(rootTileFile, outDir))
+    std::cout << "Exporting 3D Tiles (" << rootTileFiles.size() << " root tiles) => "
+              << outDir << "...\n";
+    if (!saver->run(rootTileFiles, outDir))
     { std::cout << "[Error] 3D Tiles export failed\n"; return false; }
     std::cout << saver->getNumTiles() << " tiles exported, tileset: "
               << saver->getTilesetFileName() << "\n";
@@ -605,6 +628,7 @@ static int runCreate(osg::ArgumentParser& arguments)
     if (arguments.read("--no-weld")) params.weldVertices = false;
     if (arguments.read("--draco")) params.withDraco = true;
     if (arguments.read("--octree")) params.useOctree = true;
+    if (!readTopGridOptions(arguments, params.topGrid)) return 1;
     bool noView = arguments.read("--no-view");
 
     std::vector<std::string> pos = gatherPositional(arguments);
@@ -621,8 +645,9 @@ static int runCreate(osg::ArgumentParser& arguments)
         std::cout << "[Error] Tile creation failed\n"; return 1;
     }
     std::cout << creator->getNumTiles() << " tile files created ("
-              << creator->getNumTriangles() << " source triangles)\n";
-    if (!exportTo3dtiles(arguments, creator->getRootTileFileName(), false)) return 1;
+              << creator->getNumTriangles() << " source triangles, "
+              << creator->getRootTileFileNames().size() << " root tiles)\n";
+    if (!exportTo3dtiles(arguments, creator->getRootTileFileNames(), false)) return 1;
     if (noView) return 0;
 
     osg::ref_ptr<osg::Node> tileRoot = osgDB::readNodeFile(creator->getRootTileFileName());
@@ -655,6 +680,7 @@ static int runGaussian(osg::ArgumentParser& arguments)
     params.writeLcc2Meta = arguments.read("--lcc2");
     std::string format; if (arguments.read("--format", format)) params.tileFormat = format;
     params.verbose = arguments.read("--verbose");
+    if (!readTopGridOptions(arguments, params.topGrid)) return 1;
     bool noView = arguments.read("--no-view");
 
     std::vector<std::string> pos = gatherPositional(arguments);
@@ -672,7 +698,7 @@ static int runGaussian(osg::ArgumentParser& arguments)
               << creator->getNumSplitLevels() << ")\n";
     if (!creator->getLcc2MetaFileName().empty())
         std::cout << "LCC2 index: " << creator->getLcc2MetaFileName() << "\n";
-    if (!exportTo3dtiles(arguments, creator->getRootTileFileName(), true)) return 1;
+    if (!exportTo3dtiles(arguments, creator->getRootTileFileNames(), true)) return 1;
     if (noView) return 0;
 
     std::string readFile = creator->getLcc2MetaFileName();
@@ -695,6 +721,7 @@ static int runVector(osg::ArgumentParser& arguments)
     if (arguments.read("--pixel", tmpf)) params.pixelSizeThreshold = tmpf;
     if (arguments.read("--buffer", tmpf)) params.bufferRatio = tmpf;
     if (arguments.read("--with-features")) params.writeFeatureObjects = true;
+    if (!readTopGridOptions(arguments, params.topGrid)) return 1;
     bool noView = arguments.read("--no-view");
     int maxFeatures = 0;
     arguments.read("--max-features", maxFeatures);
@@ -729,7 +756,7 @@ static int runVector(osg::ArgumentParser& arguments)
         const osg::Vec3d& o = creator->getOriginLLA();
         std::cout << "Origin LLA: " << o.x() << ", " << o.y() << ", " << o.z() << "\n";
     }
-    if (!exportTo3dtiles(arguments, creator->getRootTileFileName(), false)) return 1;
+    if (!exportTo3dtiles(arguments, creator->getRootTileFileNames(), false)) return 1;
     if (noView) return 0;
 
     osg::ref_ptr<osg::Node> tileRoot = osgDB::readNodeFile(creator->getRootTileFileName());
@@ -752,9 +779,12 @@ static int runSave3dtiles(osg::ArgumentParser& arguments)
 
     std::vector<std::string> pos = gatherPositional(arguments);
     if (pos.size() < 2) { printShortUsage(arguments, "save3dtiles"); return 1; }
+    // Oblique-photography style: several root tiles may be given (top-level NxM grid);
+    // all positional arguments except the last are root files, the last is the output dir
+    std::vector<std::string> roots(pos.begin(), pos.end() - 1);
     osg::ref_ptr<osgVerse::SaveScene3dtiles> saver = new osgVerse::SaveScene3dtiles;
     saver->setParameters(p3);
-    if (!saver->run(pos[0], pos[1]))
+    if (!saver->run(roots, pos.back()))
     { std::cout << "[Error] 3D Tiles export failed\n"; return 1; }
     std::cout << saver->getNumTiles() << " tiles exported, tileset: "
               << saver->getTilesetFileName() << "\n";
@@ -964,6 +994,10 @@ static void setupUsage(osg::ArgumentParser& arguments)
         "--tri-per-tile N (default 10000) --min-tris N (500) --max-level N (8) "
         "--lod-levels N (4) --min-lod-tris N (64) --lod-ratio R (0.5) "
         "--lod-max-error E (1.0) --pixel P (512) --no-weld --draco --octree --no-view. "
+        "Top-level NxM grid (oblique-photography style, shared with vector/gaussian): "
+        "--top-grid auto|geo|manual|single (default single) --top-per-root N (auto mode "
+        "item count per root) --top-grid-manual X Y (manual mode) --geo-cell LON LAT "
+        "(geo mode cell size in degrees). "
         "3D Tiles export: --3dtiles <dir> converts every tile to b3dm (GLB, Z-up, declared "
         "by asset.gltfUpAxis) with tileset.json; --origin <lon> <lat> <h> adds an "
         "ENU->ECEF transform for georeferencing; --3dtiles-osgb keeps osgb tile URIs "
@@ -982,7 +1016,10 @@ static void setupUsage(osg::ArgumentParser& arguments)
         "is read-only in this build. --no-stream disables the row-streaming PLY reader "
         "(used by default for huge PLY inputs to avoid multi-GB IR/scene overhead). "
         "--lcc2 also writes meta.lcc2, an LCC2 JSON index over the payload files that can "
-        "be opened directly by the 3DGS reader (requires --format spz/splat/ksplat/ply). "
+        "be opened directly by the 3DGS reader (requires --format spz/splat/ksplat/ply, "
+        "single root only). "
+        "Top-level NxM grid: --top-grid auto|geo|manual|single --top-per-root N "
+        "--top-grid-manual X Y --geo-cell LON LAT. "
         "3D Tiles export: --3dtiles <dir> writes a tileset.json referencing the tiles as "
         "osgb content (osgVerse-native; use --origin <lon> <lat> <h> for ENU->ECEF "
         "georeferencing).");
@@ -995,8 +1032,11 @@ static void setupUsage(osg::ArgumentParser& arguments)
         "Geographic degree input is converted to local ENU meters (origin recorded as the "
         "'OriginLLA' UserValue on every tile). Options: --feats-per-tile N (200) "
         "--max-level N (6) --pixel P (512) --buffer R (0.02) --with-features (also write a "
-        "FeatureCollection osgt per leaf) --no-view. 3D Tiles export: --3dtiles <dir> "
-        "--origin <lon> <lat> <h> (georeference the tileset with an ENU->ECEF transform).");
+        "FeatureCollection osgt per leaf) --no-view. Top-level NxM grid: --top-grid "
+        "auto|geo|manual|single --top-per-root N --top-grid-manual X Y --geo-cell LON LAT "
+        "(geo mode aligns to a lon/lat grid in degree space). 3D Tiles export: "
+        "--3dtiles <dir> --origin <lon> <lat> <h> (georeference the tileset with an "
+        "ENU->ECEF transform).");
     usage->addCommandLineOption("verify <tile_dir> [root_name]",
         "Load the root tile (default Tile_+000_+000.osgb), follow every PagedLOD reference and "
         "report unreadable files, shared cut-plane vertices across leaf tiles and whether all "

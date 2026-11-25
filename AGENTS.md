@@ -966,6 +966,18 @@ OSG 报 `DynamicLibrary::failed loading "osgPlugins-3.7.0/osgdb_xxx.dll"` 或
   `osgDB::makeRelativePath` 不可靠（返回空/绝对路径），用
   `TileUtils::makeRelativeUri`（前缀匹配 + 逐段 `../` 计算）。注意它在
   `TileUtils` 命名空间内，`osgVerse` 侧调用要加限定。
+- `Parameters::tileSubdirectories`（默认 true）：倾斜摄影式布局，顶层网格根是
+  **唯一**的目录层级——该块的所有 LOD/四叉树瓦片直接放在
+  `<outputDir>/<TopGridRoot>/<TileName>.b3dm`，`tileset.json` 在 `outputDir`
+  根目录、虚拟根 children 指向各网格根；不要为每个 tile 再套一层子目录。
+  `TileUtils::topGridRootName` 同时识别 `_L<depth>` 与 `_LOD<level>` 后缀
+  （模型 LOD 链用后者）。高斯多根同样把每个根金字塔整体放到
+  `<outputDir>/<GaussianTile_+xxx_+yyy>/`（无 `tiles` 父目录），因为 osgb
+  内部 PagedLOD 子元素按裸文件名解析，必须同目录。
+  `OSGB_CONTENT` 模式保持 osgb 文件平铺，因为 PagedLOD 子元素按裸文件名解析；
+  多根高斯可把每个根金字塔整体移入自己的子目录，内部引用仍有效。
+- picojson `serialize()` 会把 URI 里的 `/` 写成 `\/`（引号本身不转义）。
+  手工改 tileset.json 时替换模式要用 `"Name\/`，别写成 `\"Name/`。
 - b3dm 写出用 `std::ofstream(..., std::ios::binary)`，文本模式会破坏 GLB body。
 - 验证：`osgconv file.b3dm.verse_tiles out.osgt`（伪扩展路由）+ 解出
   Geometry/DrawElements 即为通过；osgt 读回 "Unsupported wrapper class
@@ -989,12 +1001,36 @@ OSG 报 `DynamicLibrary::failed loading "osgPlugins-3.7.0/osgdb_xxx.dll"` 或
 - 海量特征（如 440 万 feature 的 SHP）会内存爆炸，用 `--max-features N`
   先采样再切分。
 
+### 顶层 NxM 网格（倾斜摄影式多根金字塔）
+
+三个 creator 共用 `readerwriter/TileTopGrid.h`（`TileTopGridOptions` +
+`TileTopGrid`，header-only）。`Parameters::topGrid` 的四种模式：
+
+- `SINGLE`（默认）：单根 `Tile_+000_+000`，与旧行为完全一致；
+- `AUTO_COUNT`：按总量自动算 NxM，使每根不超过 `maxItemsPerRoot`
+  （nx = ceil(sqrt(N * 宽高比))，ny = ceil(N/nx)）；
+- `GEOGRAPHIC`：对齐全局经纬度格网（`floor(min/cell)*cell`），空格网自动跳过；
+  矢量 creator 必须在度→米转换**之前**在度空间计算，之后把格网矩形变换到米制；
+  非地理数据（bound 不在 ±180/±90）回退 SINGLE 并告警；
+- `MANUAL`：用户指定 gridX x gridY。
+
+要点：顶层划分**按质心/位置归属**，不切三角形（每个三角形只属于一个根金字塔，
+顶层之间天然无裂缝）；内部四叉树照旧做真实切割。测试 CLI：
+`--top-grid auto|geo|manual|single --top-per-root N --top-grid-manual X Y
+--geo-cell LON LAT`（manual 尺寸是独立选项 `--top-grid-manual`，别写成
+`--top-grid manual 2 2`，那样 2 2 会被当成位置参数）。
+
+调度侧：osgb 各根独立金字塔、无需索引根；`SaveScene3dtiles::run` 有多根重载
+（`run(vector<string> roots, dir)`），多根时写虚拟根（box 取并集、无 content，
+geometricError = max(子GE)*2）；单根保持原有 tileset 结构不变。测试里的
+`save3dtiles` 命令同样支持多根：除最后一个位置参数是输出目录外都是根文件。
+
 ### 已知限制
 
-- 当前三个 creator 都输出**单根**金字塔（`Tile_+000_+000` 一根到底，顶层
-  LOD 含全场景粗化内容），没有顶层 NxM 网格选项，超大输入的根 tile 很大。
+- Gaussian creator 的 `--lcc2` 索引只支持单根模式（多根时告警跳过）；
+- `verify` / `verify-gaussian` 只校验单个根（多根数据集需逐根调用）；
 - 验证命令：`osgVerse_Test_Paging_Lod create / vector / gaussian / verify /
-  verify-gaussian / save3dtiles <rootTile> <outDir> [--origin lon lat h]`，
+  verify-gaussian / save3dtiles <rootTile...> <outDir> [--origin lon lat h]`，
   完整三数据集流水线脚本在 `TODO\test_tiling_pipeline.ps1`。
 
 ## Contributing

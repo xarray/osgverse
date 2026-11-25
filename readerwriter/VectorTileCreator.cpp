@@ -274,10 +274,16 @@ namespace osgVerse
 
     static void assignPaths(VTileNode* node, const std::string& parentPath)
     {
-        std::ostringstream nameBuf;
-        nameBuf << "_L" << node->depth << "_" << (int)(node->rect.xMin() * 10)
-                << "_" << (int)(node->rect.yMin() * 10);
-        node->tilePath = parentPath + nameBuf.str();
+        // Root keeps the exact top-grid name (Tile_+001_+000); only its LOD children
+        // receive the "_L<depth>_<x>_<y>" suffix, like the other tile creators.
+        if (node->depth == 0) node->tilePath = parentPath;
+        else
+        {
+            std::ostringstream nameBuf;
+            nameBuf << "_L" << node->depth << "_" << (int)(node->rect.xMin() * 10)
+                    << "_" << (int)(node->rect.yMin() * 10);
+            node->tilePath = parentPath + nameBuf.str();
+        }
         for (size_t i = 0; i < node->children.size(); ++i)
             assignPaths(node->children[i], node->tilePath);
     }
@@ -378,15 +384,28 @@ namespace osgVerse
         _geographic = false;
         _originLLA.set(0.0, 0.0, 0.0);
         osg::BoundingBox bound = features->bound;
-        if (bound.valid() && fabs(bound.xMin()) <= 180.1 && fabs(bound.xMax()) <= 180.1 &&
-            fabs(bound.yMin()) <= 90.1 && fabs(bound.yMax()) <= 90.1)
+        TileTopGrid grid;
+        bool degGrid = false;
+        double mx = 0.0, my = 0.0;
+        if (TileTopGrid::looksGeographic(bound))
         {
             _geographic = true;
             _originLLA.set(bound.center().x(), bound.center().y(), bound.center().z());
             const double deg2rad = 3.14159265358979323846 / 180.0;
             double lon0 = _originLLA.x(), lat0 = _originLLA.y();
-            double mx = 6378137.0 * cos(lat0 * deg2rad) * deg2rad;
-            double my = 6378137.0 * deg2rad;
+            mx = 6378137.0 * cos(lat0 * deg2rad) * deg2rad;
+            my = 6378137.0 * deg2rad;
+
+            if (_params.topGrid.mode == TileTopGridOptions::GEOGRAPHIC)
+            {   // A lon/lat top grid must be computed in degree space, before conversion
+                if (!grid.compute(bound, features->features.size(), _params.topGrid, true))
+                {
+                    OSG_WARN << "[VectorTileCreator] Invalid GEOGRAPHIC top-grid options, "
+                             << "falling back to a single root tile" << std::endl;
+                }
+                else degGrid = true;
+            }
+
             for (size_t i = 0; i < features->features.size(); ++i)
             {
                 Feature* f = features->features[i].get();
@@ -416,18 +435,56 @@ namespace osgVerse
             bound = features->bound;
         }
 
-        // Build the quadtree over feature bounds (padded)
-        osg::BoundingBox rect = bound;
-        float pad = std::max(rect.xMax() - rect.xMin(), rect.yMax() - rect.yMin()) * 0.01f;
-        rect.xMin() -= pad; rect.xMax() += pad;
-        rect.yMin() -= pad; rect.yMax() += pad;
-        std::unique_ptr<VTileNode> root(buildTree(features, rect, 0, _params));
-        assignPaths(root.get(), _params.rootTileName);
-        buildContent(root.get(), _params);
+        if (!degGrid)
+        {
+            if (!grid.compute(bound, features->features.size(), _params.topGrid, false))
+            {
+                if (_params.topGrid.mode != TileTopGridOptions::SINGLE)
+                {
+                    OSG_WARN << "[VectorTileCreator] Invalid top-grid options, falling back "
+                             << "to a single root tile" << std::endl;
+                    TileTopGridOptions fallback;
+                    fallback.mode = TileTopGridOptions::SINGLE;
+                    grid.compute(bound, features->features.size(), fallback, false);
+                }
+            }
+        }
 
+        // Build + write one pyramid per top cell (oblique-photography style: the osgb
+        // side keeps independent pyramids; 3D Tiles references them all in tileset.json)
         _numTiles = 0;
-        _rootTileFileName = outputDir + "/" + root->tilePath + ".osgb";
-        if (!writeTileRecursive(&_numTiles, root.get(), outputDir, _params, _originLLA)) return false;
-        return true;
+        _rootTileFileNames.clear();
+        for (size_t c = 0; c < grid.cells.size(); ++c)
+        {
+            const TileTopGrid::Cell& cell = grid.cells[c];
+            osg::BoundingBox cellRect = cell.rect;
+            if (degGrid)
+            {   // Transform the degree-space cell rect into the local ENU meter frame
+                cellRect.set(
+                    osg::Vec3((float)((cell.rect.xMin() - _originLLA.x()) * mx),
+                              (float)((cell.rect.yMin() - _originLLA.y()) * my), cell.rect.zMin()),
+                    osg::Vec3((float)((cell.rect.xMax() - _originLLA.x()) * mx),
+                              (float)((cell.rect.yMax() - _originLLA.y()) * my), cell.rect.zMax()));
+            }
+
+            float pad = std::max(cellRect.xMax() - cellRect.xMin(),
+                                 cellRect.yMax() - cellRect.yMin()) * 0.01f;
+            osg::BoundingBox padded = cellRect;
+            padded.xMin() -= pad; padded.xMax() += pad;
+            padded.yMin() -= pad; padded.yMax() += pad;
+            std::unique_ptr<VTileNode> root(buildTree(features, padded, 0, _params));
+            if (root->features.empty()) continue;  // empty cell, nothing to write
+            assignPaths(root.get(), TileTopGrid::tileNameFor(
+                _params.rootTileName, cell.ix, cell.iy));
+            buildContent(root.get(), _params);
+
+            if (!writeTileRecursive(&_numTiles, root.get(), outputDir, _params, _originLLA))
+                return false;
+            std::string rootFile = outputDir + "/" + root->tilePath + ".osgb";
+            if (osgDB::fileExists(rootFile))  // wrapTile may skip a root with no renderable geometry
+                _rootTileFileNames.push_back(rootFile);
+        }
+        _rootTileFileName = _rootTileFileNames.empty() ? std::string() : _rootTileFileNames.front();
+        return !_rootTileFileNames.empty();
     }
 }

@@ -1014,9 +1014,8 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
         std::cerr << os.str();
     }
 
-    // 2. Build the split tree (quadtree / octree with real triangle cutting)
-    std::shared_ptr<TileNode> root(new TileNode);
-    root->tilePath = rootTileName;
+    // 2. Compute the top-level grid (NxM root pyramids, oblique-photography style)
+    std::vector<TileTri> allTris;
     for (size_t i = 0; i < objects.size(); ++i)
     {
         const std::vector<unsigned int>& tris = objects[i]->triangles;
@@ -1024,25 +1023,69 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
         {
             TileTri tri; tri.obj = (int)i;
             tri.i0 = tris[t]; tri.i1 = tris[t + 1]; tri.i2 = tris[t + 2];
-            root->tris.push_back(tri);
+            allTris.push_back(tri);
         }
     }
-    _numTriangles = root->tris.size();
-    { std::cerr << "[OsgbTileCreator] Splitting " << _numTriangles << " triangles..." << std::endl; }
-    splitTileRecursively(*root, objects, _params);
-    { std::cerr << "[OsgbTileCreator] Split tree done" << std::endl; }
+    _numTriangles = allTris.size();
 
-    // 3. Write tiles bottom-up as schedulable osgb files
+    osg::BoundingBox sceneBound; sceneBound.init();
+    for (size_t i = 0; i < allTris.size(); ++i)
+    {
+        const std::vector<osg::Vec3>& vs = objects[allTris[i].obj]->vertices;
+        sceneBound.expandBy(vs[allTris[i].i0]); sceneBound.expandBy(vs[allTris[i].i1]);
+        sceneBound.expandBy(vs[allTris[i].i2]);
+    }
+    TileTopGrid grid;
+    if (!grid.compute(sceneBound, allTris.size(), _params.topGrid,
+                      TileTopGrid::looksGeographic(sceneBound)))
+    {
+        if (_params.topGrid.mode != TileTopGridOptions::SINGLE)
+        {
+            OSG_WARN << "[OsgbTileCreator] Invalid top-grid options, falling back to a "
+                     << "single root tile" << std::endl;
+            TileTopGridOptions fallback;
+            fallback.mode = TileTopGridOptions::SINGLE;
+            grid.compute(sceneBound, allTris.size(), fallback, false);
+        }
+    }
+
+    // Assign triangles to top cells by centroid: no cutting at the top level, every
+    // triangle belongs to exactly one pyramid, so neighbouring top tiles never crack
+    std::vector<std::vector<TileTri>> topTris(grid.cells.size());
+    for (size_t i = 0; i < allTris.size(); ++i)
+    {
+        const std::vector<osg::Vec3>& vs = objects[allTris[i].obj]->vertices;
+        const osg::Vec3& a = vs[allTris[i].i0];
+        const osg::Vec3& b = vs[allTris[i].i1];
+        const osg::Vec3& c = vs[allTris[i].i2];
+        int idx = grid.cellIndexAt((a.x() + b.x() + c.x()) / 3.f, (a.y() + b.y() + c.y()) / 3.f);
+        if (idx < 0) idx = 0;
+        topTris[idx].push_back(allTris[i]);
+    }
+
+    // 3. Split + write one pyramid per top cell
     if (!osgDB::fileExists(outputDir) && !osgDB::makeDirectory(outputDir))
     {
         OSG_WARN << "[OsgbTileCreator] Cannot create output dir: " << outputDir << std::endl;
         return false;
     }
-    if (!writeTileRecursively(*this, *root, objects, outputDir, _params)) return false;
-
-    _rootFileName = osgDB::concatPaths(outputDir, rootTileName + ".osgb");
+    _rootFileNames.clear();
+    for (size_t c = 0; c < grid.cells.size(); ++c)
+    {
+        if (topTris[c].empty()) continue;
+        std::shared_ptr<TileNode> root(new TileNode);
+        root->tilePath = TileTopGrid::tileNameFor(rootTileName, grid.cells[c].ix, grid.cells[c].iy);
+        root->tris.swap(topTris[c]);
+        OSG_NOTICE << "[OsgbTileCreator] Root tile " << root->tilePath << ": "
+                   << root->tris.size() << " triangles" << std::endl;
+        splitTileRecursively(*root, objects, _params);
+        if (!writeTileRecursively(*this, *root, objects, outputDir, _params)) return false;
+        _rootFileNames.push_back(osgDB::concatPaths(outputDir, root->tilePath + ".osgb"));
+    }
+    _rootFileName = _rootFileNames.empty() ? std::string() : _rootFileNames.front();
     OSG_NOTICE << "[OsgbTileCreator] Finished: " << _numTiles << " tile files, "
-               << _numTriangles << " source triangles => " << _rootFileName << std::endl;
+               << _numTriangles << " source triangles, " << _rootFileNames.size()
+               << " root tiles => " << _rootFileName << std::endl;
     return true;
 }
 
