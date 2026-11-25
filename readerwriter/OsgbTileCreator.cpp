@@ -380,15 +380,9 @@ static void splitTriangleList(const std::vector<std::shared_ptr<SourceObject>>& 
                               EdgeCutCache& cuts)
 {
     left.clear(); right.clear();
-    int dbgCuts = 0;
     for (size_t i = 0; i < tris.size(); ++i)
     {
         const TileTri& tri = tris[i];
-        if ((i & 0xFFFFF) == 0)
-        {
-            std::cerr << "  [cut] " << i << "/" << tris.size() << " L=" << left.size()
-                      << " R=" << right.size() << std::endl;
-        }
         SourceObject& obj = *objects[tri.obj];
         // NOTE: copies, NOT references — push_back() below may reallocate the vectors
         const osg::Vec3 va = obj.vertices[tri.i0];
@@ -561,10 +555,7 @@ static void splitTileRecursively(TileNode& node,
             float q = centroids[mid];
 
             std::vector<TileTri> leftTris, rightTris;
-            { std::cerr << "  [split] bucket " << b << "/" << buckets.size() << ", tris="
-                        << bucket.tris.size() << ", axis=" << axis << ", q=" << q << std::endl; }
             splitTriangleList(objects, bucket.tris, axis, q, leftTris, rightTris, cuts);
-            { std::cerr << "  [split] done L=" << leftTris.size() << " R=" << rightTris.size() << std::endl; }
             if (leftTris.empty() || rightTris.empty())
             { next.push_back(bucket); continue; }  // plane ineffective on this bucket
 

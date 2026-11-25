@@ -105,7 +105,7 @@ public:
         }
         else
         {
-            std::ifstream fin(fileName.c_str());
+            std::ifstream fin(fileName.c_str(), std::ios::in | std::ios::binary);
             localOptions->setPluginStringData("simple_name", osgDB::getStrippedName(fileName));
             localOptions->setPluginStringData("extension", ext);
             return (!fin) ? ReadResult::FILE_NOT_FOUND : readNode(fin, localOptions.get());
@@ -128,6 +128,8 @@ public:
             fin.seekg(bodyOffset, std::ios::beg); ss << fin.rdbuf(); ss.seekg(0, std::ios::beg);
 
             osgDB::ReaderWriter* rw = osgDB::Registry::instance()->getReaderWriterForExtension("glb");
+            if (!rw) rw = osgDB::Registry::instance()->getReaderWriterForExtension("verse_gltf");
+            if (!rw) rw = osgDB::Registry::instance()->getReaderWriterForExtension("gltf");
             if (!rw) return ReadResult::ERROR_IN_READING_FILE;
             osg::ref_ptr<osgDB::Options> opt = options ? options->cloneOptions() : new osgDB::Options;
             if (opt->getPluginStringData("filename").empty())

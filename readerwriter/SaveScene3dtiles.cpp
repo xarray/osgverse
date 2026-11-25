@@ -53,13 +53,13 @@ namespace osgVerse
                         cloned->setNormalArray(nn, osg::Array::BIND_PER_VERTEX);
                     }
                 }
-                geometries.push_back(cloned.get());
+                geometries.push_back(cloned);  // keep ownership (ref_ptr)
             }
 
             osg::Matrix getCurrentMatrix() const
             { return _matrixStack.empty() ? osg::Matrix::identity() : _matrixStack.back(); }
 
-            std::vector<osg::Geometry*> geometries;
+            std::vector<osg::ref_ptr<osg::Geometry>> geometries;
             std::vector<osg::Matrix> _matrixStack;
         };
 
@@ -110,6 +110,34 @@ namespace osgVerse
         {
             return std::max(std::max(b.xMax() - b.xMin(), b.yMax() - b.yMin()),
                             b.zMax() - b.zMin());
+        }
+
+        /* Compute a URI for fullPath relative to outputDir (forward slashes; "../" when
+           the tile file lies outside the tileset dir). Returns fullPath if impossible. */
+        static std::string makeRelativeUri(const std::string& fullPath, const std::string& outputDir)
+        {
+            std::string fp = fullPath, od = outputDir;
+            for (size_t i = 0; i < fp.size(); ++i) if (fp[i] == '\\') fp[i] = '/';
+            for (size_t i = 0; i < od.size(); ++i) if (od[i] == '\\') od[i] = '/';
+            while (od.size() > 1 && od[od.size() - 1] == '/') od.erase(od.size() - 1);
+            if (fp.size() > od.size() && fp.compare(0, od.size(), od) == 0 &&
+                (od == "/" || fp[od.size()] == '/'))
+                return fp.substr(od.size() + 1);
+
+            // Split and drop the common prefix, emitting "../" for remaining output dirs
+            std::vector<std::string> pv, dv;
+            std::string tok;
+            std::istringstream ips(fp), ido(od);
+            while (std::getline(ips, tok, '/')) pv.push_back(tok);
+            while (std::getline(ido, tok, '/')) dv.push_back(tok);
+            if (pv.empty() || dv.empty() || pv[0] != dv[0]) return fp;  // different roots
+            size_t common = 0;
+            while (common < pv.size() && common < dv.size() && pv[common] == dv[common]) common++;
+            std::string result;
+            for (size_t i = common; i < dv.size(); ++i) result += "../";
+            for (size_t i = common; i < pv.size(); ++i)
+            { result += pv[i]; if (i + 1 < pv.size()) result += "/"; }
+            return result.empty() ? fullPath : result;
         }
 
         /* Write one tile's inline content as a b3dm file; returns the content URI or "". */
@@ -179,18 +207,30 @@ namespace osgVerse
         }
         else
         {   // OSGB content: reference the original file, no geometry conversion
-            std::string uri = fullPath;
-            if (fullPath.size() > outputDir.size() &&
-                fullPath.compare(0, outputDir.size(), outputDir) == 0)
-                uri = fullPath.substr(outputDir.size() + 1);
-            info->contentUri = uri;
+            info->contentUri = TileUtils::makeRelativeUri(fullPath, outputDir);
+            const osg::BoundingSphere& bs = node->getBound();
+            if (bs.valid())
+                info->box.expandBy(osg::BoundingBox(
+                    bs.center() - osg::Vec3(bs.radius(), bs.radius(), bs.radius()),
+                    bs.center() + osg::Vec3(bs.radius(), bs.radius(), bs.radius())));
         }
 
         if (params.format == SaveScene3dtiles::B3DM_CONTENT &&
             content->getNumDrawables() > 0)
         {
             info->contentUri = TileUtils::writeB3dmContent(content.get(), relPath, outputDir, params);
-            const osg::BoundingSphere& bs = content->getBound();
+            // Compute the bound defensively, drawable by drawable
+            osg::BoundingSphere bs;
+            for (unsigned int d = 0; d < content->getNumDrawables(); ++d)
+            {
+                osg::Geometry* geom = dynamic_cast<osg::Geometry*>(content->getDrawable(d));
+                if (!geom) continue;
+                osg::Vec3Array* va = dynamic_cast<osg::Vec3Array*>(geom->getVertexArray());
+                if (!va || va->empty()) continue;
+                osg::BoundingBox bb;
+                for (size_t v = 0; v < va->size(); ++v) bb.expandBy((*va)[v]);
+                if (bb.valid()) bs.expandBy(bb);
+            }
             if (bs.valid())
                 info->box.expandBy(osg::BoundingBox(
                     bs.center() - osg::Vec3(bs.radius(), bs.radius(), bs.radius()),
@@ -241,10 +281,17 @@ namespace osgVerse
                                           const SaveScene3dtiles::Parameters& params)
     {
         picojson::object obj;
-        osg::Vec3 c = info->box.center();
-        osg::Vec3 h((info->box.xMax() - info->box.xMin()) * 0.5f,
-                    (info->box.yMax() - info->box.yMin()) * 0.5f,
-                    (info->box.zMax() - info->box.zMin()) * 0.5f);
+        // Guard against NaN/Inf (picojson throws std::overflow_error for them)
+        auto finiteOr = [](float v, float fallback)
+        { return std::isfinite(v) ? v : fallback; };
+        osg::BoundingBox box = info->box;
+        if (!box.valid())
+        { box.set(osg::Vec3(-1.f, -1.f, -1.f), osg::Vec3(1.f, 1.f, 1.f)); }
+        osg::Vec3 c(finiteOr(box.center().x(), 0.f), finiteOr(box.center().y(), 0.f),
+                    finiteOr(box.center().z(), 0.f));
+        osg::Vec3 h(finiteOr((box.xMax() - box.xMin()) * 0.5f, 1.f),
+                    finiteOr((box.yMax() - box.yMin()) * 0.5f, 1.f),
+                    finiteOr((box.zMax() - box.zMin()) * 0.5f, 1.f));
         picojson::array bv(12);
         bv[0] = picojson::value((double)c.x()); bv[1] = picojson::value((double)c.y());
         bv[2] = picojson::value((double)c.z());
@@ -276,6 +323,8 @@ namespace osgVerse
 
     bool SaveScene3dtiles::run(const std::string& rootTileFile, const std::string& outputDir)
     {
+        try
+        {
         if (!osgDB::fileExists(rootTileFile))
         { OSG_WARN << "[Save3dtiles] Root tile not found: " << rootTileFile << std::endl; return false; }
         std::string baseDir = osgDB::getFilePath(rootTileFile);
@@ -314,5 +363,14 @@ namespace osgVerse
         if (!out) { OSG_WARN << "[Save3dtiles] Cannot write " << _tilesetFileName << std::endl; return false; }
         out << picojson::value(tilesetObj).serialize(); out.close();
         return true;
+        }
+        catch (const std::exception& e)
+        {
+            OSG_WARN << "[Save3dtiles] Exception [" << typeid(e).name() << "]: " << e.what()
+                     << std::endl;
+            return false;
+        }
+        catch (...)
+        { OSG_WARN << "[Save3dtiles] Unknown exception" << std::endl; return false; }
     }
 }

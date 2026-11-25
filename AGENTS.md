@@ -932,6 +932,71 @@ Automatic SIMD detection and compilation:
 - **TODO_cn.md**: Development roadmap (Chinese)
 - **THIRDPARTY_LICENSES.md**: Third-party license information
 
+## Tiling（OsgbTileCreator / VectorTileCreator / SaveScene3dtiles）调试经验
+
+Tiling 工具链（`readerwriter/OsgbTileCreator.cpp`、`readerwriter/VectorTileCreator.cpp`、
+`readerwriter/SaveScene3dtiles.cpp`，测试入口 `tests/paging_lod_test.cpp`）的实战经验：
+
+### 插件 / DLL 加载失败排查法
+
+OSG 报 `DynamicLibrary::failed loading "osgPlugins-3.7.0/osgdb_xxx.dll"` 或
+"Could not find plugin" 时，文件其实被 FindFileInPath 找到了，失败发生在
+`LoadLibrary`。两步定位根因：
+
+1. P/Invoke `LoadLibrary` 直接加载该 DLL，用 `Marshal.GetLastWin32Error()` 区分：
+   `126 ERROR_MOD_NOT_FOUND` = 缺依赖 DLL；`127 ERROR_PROC_NOT_FOUND` = 导入符号缺失。
+2. `dumpbin /IMPORTS`（按被依赖 DLL 过滤）对比该 DLL 的 `/EXPORTS`，找出缺失符号。
+
+实际踩过的坑：`osgdb_verse_gltf.dll` 是旧编译产物，导入的 `saveGltf/saveGltf2`
+是旧签名（缺尾部 `bool&` 参数），与当前 `osgVerseReaderWriter.dll` 导出不匹配 →
+127 错误。**修 lib 接口签名后必须重编所有引用它的插件**；重编后记得把
+`verse-build\compat_x64\bin\` 下的 DLL 同步拷贝到
+`verse-build\compat_x64\sdk\bin\`（插件还要进 `sdk\bin\osgPlugins-3.7.0\`）。
+
+运行时 PATH 顺序：`verse-build\compat_x64\bin`（新 osgVerse DLL）必须在
+`osg-build\compat_x64\sdk\bin`（只有这里有 OSG 核心 `osg202-osg.dll` /
+`ot21-OpenThreads.dll`）之前，再接 `Dependencies\x64\msvc18\bin`。
+
+### SaveScene3dtiles 规范性
+
+- picojson `value(double)` 遇 NaN/Inf 抛 `std::overflow_error`（空 `what()`）。
+  tileset.json 编码要用 `finiteOr` 守卫；OSGB-content 模式下 tile 无几何时
+  box 为默认无效 BoundingBox，必须回退用节点 bound 填充。
+- OSGB-content 的 `content.uri` 必须是相对 URI。OSG 的
+  `osgDB::makeRelativePath` 不可靠（返回空/绝对路径），用
+  `TileUtils::makeRelativeUri`（前缀匹配 + 逐段 `../` 计算）。注意它在
+  `TileUtils` 命名空间内，`osgVerse` 侧调用要加限定。
+- b3dm 写出用 `std::ofstream(..., std::ios::binary)`，文本模式会破坏 GLB body。
+- 验证：`osgconv file.b3dm.verse_tiles out.osgt`（伪扩展路由）+ 解出
+  Geometry/DrawElements 即为通过；osgt 读回 "Unsupported wrapper class
+  osgVerse::GaussianGeometry" 是无 wrapper 的已知噪音，不影响数据。
+
+### 切分器稳定性（OsgbTileCreator）
+
+- **悬垂引用**：切割路径里 `va/vb/vc = obj.vertices[tri.i0]` 若是引用，
+  切割顶点 `push_back` 使 vector 重分配后立即悬垂 → 大模型上非确定性的堆
+  损坏（表现为在某次 `[cut]` 打印之间崩溃、重跑位置漂移）。所有对顶点/法线/
+  UV/颜色数组的读取必须用值拷贝（`const osg::Vec3 va = ...`）。
+- NaN/Inf 顶点三角形要过滤（会污染 `nth_element` 中位数与 bbox）。
+
+### VectorTileCreator
+
+- `assignPaths` 会给**根节点**也追加 `_L0_{x}_{y}` 后缀，因此
+  `getRootTileFileName` 必须用 `root->tilePath` 而不是 `params.rootTileName`，
+  否则 SaveScene3dtiles 报 "Root tile not found"。
+- 度→米坐标转换后必须重建 `features->bound`，否则切分用旧度空间 bound →
+  0 tiles。
+- 海量特征（如 440 万 feature 的 SHP）会内存爆炸，用 `--max-features N`
+  先采样再切分。
+
+### 已知限制
+
+- 当前三个 creator 都输出**单根**金字塔（`Tile_+000_+000` 一根到底，顶层
+  LOD 含全场景粗化内容），没有顶层 NxM 网格选项，超大输入的根 tile 很大。
+- 验证命令：`osgVerse_Test_Paging_Lod create / vector / gaussian / verify /
+  verify-gaussian / save3dtiles <rootTile> <outDir> [--origin lon lat h]`，
+  完整三数据集流水线脚本在 `TODO\test_tiling_pipeline.ps1`。
+
 ## Contributing
 
 When contributing:

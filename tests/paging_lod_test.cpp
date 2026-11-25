@@ -696,6 +696,8 @@ static int runVector(osg::ArgumentParser& arguments)
     if (arguments.read("--buffer", tmpf)) params.bufferRatio = tmpf;
     if (arguments.read("--with-features")) params.writeFeatureObjects = true;
     bool noView = arguments.read("--no-view");
+    int maxFeatures = 0;
+    arguments.read("--max-features", maxFeatures);
 
     std::vector<std::string> pos = gatherPositional(arguments);
     if (pos.size() < 2) { printShortUsage(arguments, "vector"); return 1; }
@@ -707,6 +709,12 @@ static int runVector(osg::ArgumentParser& arguments)
         dynamic_cast<osgVerse::FeatureCollection*>(obj.get());
     if (!fc.valid())
     { std::cout << "[Error] Cannot read feature collection from " << pos[0] << "\n"; return 1; }
+    if (maxFeatures > 0 && (int)fc->features.size() > maxFeatures)
+    {
+        std::cout << "Sampling " << maxFeatures << " of " << fc->features.size()
+                  << " features (--max-features)\n";
+        fc->features.resize(maxFeatures);
+    }
     std::cout << fc->features.size() << " features read from " << pos[0] << "\n";
 
     osg::ref_ptr<osgVerse::VectorTileCreator> creator = new osgVerse::VectorTileCreator;
@@ -731,6 +739,32 @@ static int runVector(osg::ArgumentParser& arguments)
         return 1;
     }
     return viewScene(tileRoot.get(), 1.0f, "");
+}
+
+static int runSave3dtiles(osg::ArgumentParser& arguments)
+{
+    bool noView = arguments.read("--no-view");
+    osgVerse::SaveScene3dtiles::Parameters p3;
+    if (arguments.read("--3dtiles-osgb")) p3.format = osgVerse::SaveScene3dtiles::OSGB_CONTENT;
+    double lon = 0.0, lat = 0.0, h = 0.0;
+    if (arguments.read("--origin", lon, lat, h))
+    { p3.hasOrigin = true; p3.lonDeg = lon; p3.latDeg = lat; p3.heightM = h; }
+
+    std::vector<std::string> pos = gatherPositional(arguments);
+    if (pos.size() < 2) { printShortUsage(arguments, "save3dtiles"); return 1; }
+    osg::ref_ptr<osgVerse::SaveScene3dtiles> saver = new osgVerse::SaveScene3dtiles;
+    saver->setParameters(p3);
+    if (!saver->run(pos[0], pos[1]))
+    { std::cout << "[Error] 3D Tiles export failed\n"; return 1; }
+    std::cout << saver->getNumTiles() << " tiles exported, tileset: "
+              << saver->getTilesetFileName() << "\n";
+    if (noView) return 0;
+
+    osg::ref_ptr<osg::Node> tilesetNode =
+        osgDB::readNodeFile(saver->getTilesetFileName() + ".verse_tiles");
+    if (!tilesetNode.valid())
+    { std::cout << "[Error] Cannot reload tileset.json\n"; return 1; }
+    return viewScene(tilesetNode.get(), 1.0f, "");
 }
 
 static int runOptimize(osg::ArgumentParser& arguments, const std::string& command)
@@ -1014,6 +1048,7 @@ int main(int argc, char** argv)
     if (command == "create") return runCreate(arguments);
     if (command == "gaussian") return runGaussian(arguments);
     if (command == "vector") return runVector(arguments);
+    if (command == "save3dtiles") return runSave3dtiles(arguments);
     if (command == "verify") return runVerify(arguments, false);
     if (command == "verify-gaussian") return runVerify(arguments, true);
     if (command == "adj" || command == "top") return runOptimize(arguments, command);

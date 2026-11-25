@@ -426,7 +426,7 @@ namespace osgVerse
         buildContent(root.get(), _params);
 
         _numTiles = 0;
-        _rootTileFileName = outputDir + "/" + _params.rootTileName + ".osgb";
+        _rootTileFileName = outputDir + "/" + root->tilePath + ".osgb";
         if (!writeTileRecursive(&_numTiles, root.get(), outputDir, _params, _originLLA)) return false;
         return true;
     }
