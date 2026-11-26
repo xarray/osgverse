@@ -573,10 +573,14 @@ namespace osgVerse
         /** Temporal anti-aliasing. It needs the jittered projection & history buffer of the
             G-Buffer, and is switched off automatically on low-performance devices */
         bool enableTAA;
-        /** Bloom and eye adaptation (auto exposure). Both are switched off together: the tone
-            mapping then reads a black bloom and a fixed neutral exposure, so the rest of the
-            rendering and of the post effects is left untouched */
+        /** Bloom (brightness extraction -> downsampled chain -> combine). It is independent of
+            the eye adaptation below: turning the bloom off keeps the auto exposure alive, and
+            the tone mapping simply receives a black bloom buffer */
         bool enableBloom;
+        /** Eye adaptation (auto exposure) and its luminance metering chain. When it is disabled
+            the tone mapping receives a fixed neutral exposure and the image is displayed as-is
+            (no bloom is assumed here either way: the two features are controlled separately) */
+        bool enableExposure;
         /** Draw the sky as a full-screen stage inside the deferred pipeline (using skyboxMap
             and skyboxFS), so that it takes part in bloom, tone mapping and TAA instead of
             being painted by a sky box camera after the deferred stages */

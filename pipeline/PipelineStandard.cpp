@@ -598,8 +598,8 @@ namespace osgVerse
         withEmbeddedViewer(false), debugShadowModule(false), debugShadowCombination(false),
         enableVSync(true), enableMRT(true), enableAO(true), enablePostEffects(true),
         enableUserInput(false), enableDepthPartition(false), enableVR(false), enable3DGS(true),
-        enableTAA(false), enableBloom(true), useDeferredSky(false), upscaling(0), enableGI(true),
-        taaJitter(false)
+        enableTAA(false), enableBloom(true), enableExposure(true), useDeferredSky(false),
+        upscaling(0), enableGI(true), taaJitter(false)
     {
         obtainScreenResolution(originWidth, originHeight);
         if (!originWidth) originWidth = 1920; if (!originHeight) originHeight = 1080;
@@ -623,8 +623,8 @@ namespace osgVerse
         withEmbeddedViewer(false), debugShadowModule(false), debugShadowCombination(false),
         enableVSync(true), enableMRT(true), enableAO(true), enablePostEffects(true),
         enableUserInput(false), enableDepthPartition(false), enableVR(false), enable3DGS(true),
-        enableTAA(false), enableBloom(true), useDeferredSky(false), upscaling(0), enableGI(true),
-        taaJitter(false)
+        enableTAA(false), enableBloom(true), enableExposure(true), useDeferredSky(false),
+        upscaling(0), enableGI(true), taaJitter(false)
     {
         obtainScreenResolution(originWidth, originHeight);
         if (!originWidth) originWidth = 1920; if (!originHeight) originHeight = 1080;
@@ -960,14 +960,18 @@ namespace osgVerse
                 "DepthBuffer", osgVerse::Pipeline::DEPTH32);
 #else
             // VelocityBuffer (see std_gbuffer.frag.glsl): per-pixel UV displacement between
-            // this and the previous frame, feeding the temporal accumulation of SSAO/SSGI
+            // this and the previous frame. It is written every frame but not sampled by the
+            // current passes yet (the TAA resolve reprojects with the previous view-projection
+            // matrix and the depth buffer, and moving objects are handled by its neighborhood
+            // clamp), so it is kept at half precision to halve the bandwidth until a consumer
+            // (motion-vector based TAA / temporal GI) really needs it
             gbuffer = p->addInputStage("GBuffer", spp.deferredMask, msaa,
                 spp.shaders.gbufferVS, spp.shaders.gbufferFS, 6,
                 "NormalBuffer", osgVerse::Pipeline::RGBA_FLOAT16,
                 "DiffuseMetallicBuffer", osgVerse::Pipeline::RGBA_INT8,
                 "SpecularRoughnessBuffer", osgVerse::Pipeline::RGBA_INT8,
                 "EmissionBuffer", osgVerse::Pipeline::RGBA_FLOAT16,
-                "VelocityBuffer", osgVerse::Pipeline::RG_FLOAT32,
+                "VelocityBuffer", osgVerse::Pipeline::RG_FLOAT16,
                 "DepthBuffer", osgVerse::Pipeline::DEPTH24_STENCIL8);
 #endif
         }
@@ -1387,10 +1391,9 @@ namespace osgVerse
             // The whole chain has to stay in the HDR domain of the shadowing stage, otherwise
             // the extracted highlights (and every downsampled level built from them) would be
             // clamped back to 1.0. Embedded builds keep INT8 as before
-            // Bloom and eye adaptation are switched off together by spp.enableBloom: they are the
-            // expensive half of the post effects and a scene may need neither of them. The tone
-            // mapping always samples their results, so a black bloom and a neutral exposure are
-            // bound in their place below instead
+            // Bloom and eye adaptation are independent switches (spp.enableBloom and
+            // spp.enableExposure). The tone mapping always samples both results, so a black
+            // bloom and a neutral exposure are bound in their place when a feature is off
             osgVerse::Pipeline::Stage* blooming = NULL;
             osgVerse::Pipeline::Stage* eyeAdaptation0 = NULL, *eyeAdaptation1 = NULL;
             if (spp.enableBloom)
@@ -1532,7 +1535,9 @@ namespace osgVerse
             // depends on it. The chain is half float on the desktop builds while the embedded ones
             // have to keep 8 bit buffers, which is enough as the scene color they meter is stored
             // in 8 bit buffers itself and therefore never exceeds 1 (see the extraction shader)
-            if (spp.enableBloom)
+            // The chain is independent of the bloom: disabling the bloom (a purely artistic
+            // effect) no longer turns the auto exposure into a fixed neutral value
+            if (spp.enableExposure)
             {
 #if defined(VERSE_EMBEDDED)
                 const osgVerse::Pipeline::BufferType luminanceBuffer = osgVerse::Pipeline::RGB_INT8;

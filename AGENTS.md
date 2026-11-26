@@ -621,9 +621,12 @@ pixel, every frame) — any systematic rejection turns a frozen-grain artifact i
 flicker artifact**, and a screen-space effect without temporal accumulation should keep
 its noise pattern frozen in screen space. The `VelocityBuffer` MRT output and the
 `PrevWorldToClip` delivery in `DeferredRenderCallback::applyAndUpdateCameraUniforms` are
-KEPT — the TAA resolve still needs them. One piece of the experiment stayed even after the
-revert: the **firefly clamp in the SSGI tracer** (each sample radiance clamped to an
-absolute luminance cap 4.0 and 8x the running mean of the accepted samples). Without it
+KEPT for future motion-vector consumers, but note the current TAA resolve reprojects with
+the previous view-projection matrix and depth instead (it does not sample the velocity
+buffer yet), and the buffer was reduced to `RG_FLOAT16` to halve its bandwidth. One piece
+of the experiment stayed even after the revert: the **firefly clamp in the SSGI tracer**
+(each sample radiance clamped to an absolute luminance cap 4.0 and 8x the running mean of
+the accepted samples). Without it
 the 16-tap pattern hits bright light pools in some pixels and not the neighbors, and the
 blocky radiance spikes come out of the bloom as bright square patches on white surfaces.
 Uniform-set-on-stage-camera-StateSet never
@@ -770,7 +773,8 @@ Rules of thumb:
   alike: a wall whose hemisphere sees only the sky has no occluders/bouncers, so the
   fallback (IBL) takes over entirely. Verify GI on interior/corner views (e.g. inside
   Sponza), never judge it from an exterior wall; and remember eye adaptation is disabled
-  with `--no-bloom`, so A/B brightness changes are real, not exposure-compensated.
+  with `--no-exposure` (`--no-bloom` only turns the bloom off now), so A/B brightness
+  changes are real, not exposure-compensated.
 - **Runtime stage toggling pattern** (used by the 1-6 mode switcher in
   `many_lights_test`): set the stage camera's node mask to 0 to disable a stage (the cull
   visitor skips the whole slave, so its buffers keep stale content), then rebind every

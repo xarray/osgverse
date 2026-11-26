@@ -54,11 +54,12 @@ void main()
     fragData2/*SpecularRoughnessBuffer*/ = vec4(specular, metalRough.g);
     fragData3/*EmissionBuffer*/ = vec4(emission);
 #if defined(VERSE_FS_MRT) && !defined(VERSE_GLES3) && !defined(VERSE_VRMODE)
-    // VelocityBuffer: the per-pixel UV displacement (current - previous) which the temporal
-    // anti-aliasing resolve (std_taa.frag.glsl) uses to reproject its history. Both clip
-    // positions come from varyings of the same world point, so a background pixel or a first
-    // frame (identity matrix) simply reports a large motion and gets treated as invalid
-    // history by the TAA resolve
+    // VelocityBuffer: the per-pixel UV displacement (current - previous). It is recorded for
+    // future motion-vector consumers; the current TAA resolve (std_taa.frag.glsl) reprojects
+    // with the previous view-projection matrix and the depth buffer instead, so no pass
+    // samples this buffer yet (see the note in PipelineStandard.cpp about its half precision).
+    // Both clip positions come from varyings of the same world point, so a background pixel
+    // or a first frame (identity matrix) simply reports a large motion
     vec2 uvNow = (clipPosNow.xy / clipPosNow.w) * 0.5 + 0.5;
     vec2 uvPrev = (clipPosPrev.xy / clipPosPrev.w) * 0.5 + 0.5;
     fragData4 = vec4(uvNow - uvPrev, 0.0, 1.0);

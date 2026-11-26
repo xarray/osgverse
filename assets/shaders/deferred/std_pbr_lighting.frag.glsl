@@ -182,9 +182,10 @@ void main()
     float metallic = diffuseMetallic.a, roughness = specularRoughness.a, ao = normalAlpha.a;
     float nDotV = max(dot(eyeNormal, viewDir), 0.0);
 
-    // Calculate reflectance at normal incidence; if dia-electric (like plastic) use F0 of 0.04;
-    // if it's a metal, use the albedo color as F0 (metallic workflow)
-    vec3 F0 = mix(vec3(0.04), albedo, metallic), radianceOut = vec3(0.0);
+    // Calculate reflectance at normal incidence. The specular map (SpecularRoughnessBuffer.rgb)
+    // scales the dielectric F0 (0.04 by default, which keeps assets whose map is a constant
+    // white exactly as before), while a metal uses its albedo as F0 (metallic workflow)
+    vec3 F0 = mix(clamp(specular, 0.0, 1.0) * 0.04, albedo, metallic), radianceOut = vec3(0.0);
 
     // Compute lights: either the ones assigned to the cluster of this pixel (clustered light
     // culling, computed on the CPU by LightCluster), or the whole table when it is disabled
