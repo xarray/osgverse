@@ -177,6 +177,9 @@ bool MeshOptimizer::decodeVertexBuffer(std::istream& in, void* dst, size_t count
 
     switch (filter)  // EXT_meshopt_compression decoding filters, in-place
     {
+    case FILTER_COLOR:
+        if (stride != 4 && stride != 8) return false;
+        meshopt_decodeFilterColor(dst, count, stride); break;
     case FILTER_OCTAHEDRAL:
         if (stride != 4 && stride != 8) return false;
         meshopt_decodeFilterOct(dst, count, stride); break;
@@ -235,6 +238,44 @@ bool MeshOptimizer::encodeIndexBuffer(std::ostream& out, const unsigned int* src
     unsigned int dataLen = (unsigned int)encoded;
     out.write((const char*)&dataLen, 4);
     out.write((const char*)&data[0], dataLen);
+    return true;
+}
+
+bool MeshOptimizer::decodeVertexBuffer(const unsigned char* src, size_t srcSize, void* dst,
+                                       size_t count, size_t stride, Filter filter)
+{
+    if (!src || !dst || srcSize == 0 || count == 0 || stride == 0) return false;
+    if (meshopt_decodeVertexBuffer(dst, count, stride, src, srcSize) != 0)
+    { OSG_WARN << "[MeshOptimizer] meshopt_decodeVertexBuffer error\n"; return false; }
+
+    switch (filter)  // EXT_meshopt_compression decoding filters, in-place
+    {
+    case FILTER_COLOR:
+        if (stride != 4 && stride != 8) return false;
+        meshopt_decodeFilterColor(dst, count, stride); break;
+    case FILTER_OCTAHEDRAL:
+        if (stride != 4 && stride != 8) return false;
+        meshopt_decodeFilterOct(dst, count, stride); break;
+    case FILTER_QUATERNION:
+        if (stride != 8) return false;
+        meshopt_decodeFilterQuat(dst, count, stride); break;
+    case FILTER_EXPONENTIAL:
+        if (stride % 4 != 0) return false;
+        meshopt_decodeFilterExp(dst, count, stride); break;
+    default: break;
+    }
+    return true;
+}
+
+bool MeshOptimizer::decodeIndexBuffer(const unsigned char* src, size_t srcSize,
+                                      unsigned int* dst, size_t count, bool sequence)
+{
+    if (!src || !dst || srcSize == 0 || count == 0) return false;
+    int err = sequence
+        ? meshopt_decodeIndexSequence(dst, count, 4, src, srcSize)
+        : meshopt_decodeIndexBuffer(dst, count, 4, src, srcSize);
+    if (err != 0)
+    { OSG_WARN << "[MeshOptimizer] meshopt_decodeIndexBuffer error " << err << "\n"; return false; }
     return true;
 }
 

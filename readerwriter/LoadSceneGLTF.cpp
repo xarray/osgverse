@@ -27,6 +27,7 @@
 #include "LoadSceneGLTF.h"
 #include "Utilities.h"
 #include "SafeGltfInput.h"
+#include "DracoProcessor.h"
 #include <regex>
 
 #include <picojson.h>
@@ -47,6 +48,7 @@ namespace osgVerse
 #ifdef VERSE_USE_DRACO
         "KHR_draco_mesh_compression",
 #endif
+        "EXT_meshopt_compression",
         "EXT_texture_webp",
         "KHR_texture_basisu",
         "MSFT_texture_dds",
@@ -58,7 +60,63 @@ namespace osgVerse
         "VRM"
     };
 
-    picojson::value convertJson(const tinygltf::Value& v)
+static const std::vector<unsigned char> g_emptyMeshoptData;
+
+const std::vector<unsigned char>& LoaderGLTF::decodeMeshoptBufferView(int bufferViewID)
+{
+    std::map<int, std::vector<unsigned char>>::iterator cached = _meshoptDecodedViews.find(bufferViewID);
+    if (cached != _meshoptDecodedViews.end()) return cached->second;
+    if (bufferViewID < 0 || bufferViewID >= (int)_modelDef.bufferViews.size()) return g_emptyMeshoptData;
+
+    const tinygltf::BufferView& view = _modelDef.bufferViews[bufferViewID];
+    std::map<std::string, tinygltf::Value>::const_iterator eit = view.extensions.find("EXT_meshopt_compression");
+    if (eit == view.extensions.end()) return g_emptyMeshoptData;
+    const tinygltf::Value& ext = eit->second;
+
+    int bufferID = ext.Has("buffer") ? ext.Get("buffer").GetNumberAsInt() : view.buffer;
+    size_t byteOffset = ext.Has("byteOffset") ? (size_t)ext.Get("byteOffset").GetNumberAsInt() : 0;
+    size_t byteLength = ext.Has("byteLength") ? (size_t)ext.Get("byteLength").GetNumberAsInt() : 0;
+    size_t count = ext.Has("count") ? (size_t)ext.Get("count").GetNumberAsInt() : 0;
+    size_t stride = ext.Has("byteStride") ? (size_t)ext.Get("byteStride").GetNumberAsInt() : 0;
+    std::string mode = ext.Has("mode") ? ext.Get("mode").Get<std::string>() : std::string("ATTRIBUTES");
+    std::string filterName = ext.Has("filter") ? ext.Get("filter").Get<std::string>() : std::string("NONE");
+    if (bufferID < 0 || bufferID >= (int)_modelDef.buffers.size() || count == 0)
+    { OSG_WARN << "[LoaderGLTF] Invalid EXT_meshopt_compression bufferView " << bufferViewID << std::endl; return g_emptyMeshoptData; }
+
+    const tinygltf::Buffer& buffer = _modelDef.buffers[bufferID];
+    if (byteOffset + byteLength > buffer.data.size())
+    { OSG_WARN << "[LoaderGLTF] EXT_meshopt_compression data out of range\n"; return g_emptyMeshoptData; }
+    const unsigned char* src = (const unsigned char*)buffer.data.data() + byteOffset;
+
+    MeshOptimizer::Filter filter = MeshOptimizer::FILTER_NONE;
+    if (filterName == "OCTAHEDRAL") filter = MeshOptimizer::FILTER_OCTAHEDRAL;
+    else if (filterName == "QUATERNION") filter = MeshOptimizer::FILTER_QUATERNION;
+    else if (filterName == "EXPONENTIAL") filter = MeshOptimizer::FILTER_EXPONENTIAL;
+    else if (filterName == "COLOR") filter = MeshOptimizer::FILTER_COLOR;
+
+    std::vector<unsigned char> decoded;
+    if (mode == "ATTRIBUTES")
+    {
+        if (stride == 0) stride = (size_t)tinygltf::GetComponentSizeInBytes(TINYGLTF_COMPONENT_TYPE_FLOAT) * 3;
+        decoded.resize(count * stride);
+        if (!MeshOptimizer::decodeVertexBuffer(src, byteLength, &decoded[0], count, stride, filter))
+        { OSG_WARN << "[LoaderGLTF] Failed decoding meshopt attributes\n"; return g_emptyMeshoptData; }
+    }
+    else if (mode == "TRIANGLES" || mode == "INDICES")
+    {
+        // TRIANGLES uses meshopt_decodeIndexBuffer; INDICES uses meshopt_decodeIndexSequence
+        decoded.resize(count * 4);  // decoded to 32-bit indices, narrowed at accessor use
+        if (!MeshOptimizer::decodeIndexBuffer(src, byteLength, (unsigned int*)&decoded[0],
+                                              count, mode == "INDICES"))
+        { OSG_WARN << "[LoaderGLTF] Failed decoding meshopt indices\n"; return g_emptyMeshoptData; }
+    }
+    else
+    { OSG_WARN << "[LoaderGLTF] Unknown EXT_meshopt_compression mode " << mode << std::endl; return g_emptyMeshoptData; }
+
+    return _meshoptDecodedViews[bufferViewID] = decoded;
+}
+
+picojson::value convertJson(const tinygltf::Value& v)
     {
         switch (v.Type())
         {
@@ -925,15 +983,30 @@ namespace osgVerse
                 size_t offset = 0, stride = 0;
                 if (attrAccessor.bufferView >= 0)
                 {
-                    const tinygltf::BufferView& attrView = _modelDef.bufferViews[attrAccessor.bufferView];
-                    if (attrView.buffer >= 0)
+                    const std::vector<unsigned char>& decoded = decodeMeshoptBufferView(attrAccessor.bufferView);
+                    if (!decoded.empty())
                     {
-                        const tinygltf::Buffer& buffer = _modelDef.buffers[attrView.buffer];
-                        bufferData = buffer.data.data();
+                        if (decoded.size() < copySize)
+                        { OSG_WARN << "[LoaderGLTF] meshopt attribute data too small\n"; continue; }
+                        bufferData = decoded.data();
+                        const tinygltf::Value& ext = _modelDef.bufferViews[attrAccessor.bufferView]
+                                                    .extensions.at("EXT_meshopt_compression");
+                        size_t extStride = ext.Has("byteStride")
+                                           ? (size_t)ext.Get("byteStride").GetNumberAsInt() : 0;
+                        stride = (extStride > 0 && extStride != (compSize * compNum)) ? extStride : 0;
                     }
-                    offset = attrView.byteOffset + attrAccessor.byteOffset;
-                    stride = (attrView.byteStride > 0 && attrView.byteStride != (compSize * compNum))
-                           ? attrView.byteStride : 0;
+                    else
+                    {
+                        const tinygltf::BufferView& attrView = _modelDef.bufferViews[attrAccessor.bufferView];
+                        if (attrView.buffer >= 0)
+                        {
+                            const tinygltf::Buffer& buffer = _modelDef.buffers[attrView.buffer];
+                            bufferData = (const unsigned char*)buffer.data.data();
+                        }
+                        offset = attrView.byteOffset + attrAccessor.byteOffset;
+                        stride = (attrView.byteStride > 0 && attrView.byteStride != (compSize * compNum))
+                               ? attrView.byteStride : 0;
+                    }
                 }
                 else
                     {}  // TODO: process certain extension buffer?
@@ -1137,34 +1210,63 @@ namespace osgVerse
                     p = new osg::DrawArrays(GL_POINTS, 0, va ? va->size() : 0);
                 else  // ELEMENT_ARRAY_BUFFER = 34963
                 {
-                    const tinygltf::Buffer& indexBuffer = _modelDef.buffers[indexView.buffer];
                     int compSize = tinygltf::GetComponentSizeInBytes(indexAccessor.componentType);
                     int size = indexAccessor.count; if (!size) continue;
-                    size_t stride = (indexView.byteStride > 0 && indexView.byteStride != compSize)
-                                  ? indexView.byteStride : 0;
-                    size_t offset = indexView.byteOffset + indexAccessor.byteOffset;
-                    switch (compSize)
+                    const std::vector<unsigned char>& decoded = decodeMeshoptBufferView(indexAccessor.bufferView);
+                    if (!decoded.empty())
                     {
-                    case 1:
+                        if (decoded.size() < (size_t)size * 4)
+                        { OSG_WARN << "[LoaderGLTF] meshopt index data too small\n"; continue; }
+                        const unsigned int* src = (const unsigned int*)decoded.data();
+                        if (compSize == 1)
                         {
                             osg::DrawElementsUByte* de = new osg::DrawElementsUByte(GL_POINTS, size); p = de;
-                            copyBufferData(&(*de)[0], &indexBuffer.data[offset], size * compSize, stride, size);
+                            for (int i = 0; i < size; ++i) (*de)[i] = (unsigned char)src[i];
                         }
-                        break;
-                    case 2:
+                        else if (compSize == 2)
                         {
                             osg::DrawElementsUShort* de = new osg::DrawElementsUShort(GL_POINTS, size); p = de;
-                            copyBufferData(&(*de)[0], &indexBuffer.data[offset], size * compSize, stride, size);
+                            for (int i = 0; i < size; ++i) (*de)[i] = (unsigned short)src[i];
                         }
-                        break;
-                    case 4:
+                        else if (compSize == 4)
                         {
                             osg::DrawElementsUInt* de = new osg::DrawElementsUInt(GL_POINTS, size); p = de;
-                            copyBufferData(&(*de)[0], &indexBuffer.data[offset], size * compSize, stride, size);
+                            memcpy(&(*de)[0], src, size * 4);
                         }
-                        break;
-                    default:
-                        OSG_WARN << "[LoaderGLTF] Unknown size " << compSize << std::endl; break;
+                        else OSG_WARN << "[LoaderGLTF] Unknown size " << compSize << std::endl;
+
+                        // Meshopt-compressed index buffers are triangles by construction
+                        p->setMode(GL_TRIANGLES);
+                    }
+                    else
+                    {
+                        const tinygltf::Buffer& indexBuffer = _modelDef.buffers[indexView.buffer];
+                        size_t stride = (indexView.byteStride > 0 && indexView.byteStride != compSize)
+                                      ? indexView.byteStride : 0;
+                        size_t offset = indexView.byteOffset + indexAccessor.byteOffset;
+                        switch (compSize)
+                        {
+                        case 1:
+                            {
+                                osg::DrawElementsUByte* de = new osg::DrawElementsUByte(GL_POINTS, size); p = de;
+                                copyBufferData(&(*de)[0], &indexBuffer.data[offset], size * compSize, stride, size);
+                            }
+                            break;
+                        case 2:
+                            {
+                                osg::DrawElementsUShort* de = new osg::DrawElementsUShort(GL_POINTS, size); p = de;
+                                copyBufferData(&(*de)[0], &indexBuffer.data[offset], size * compSize, stride, size);
+                            }
+                            break;
+                        case 4:
+                            {
+                                osg::DrawElementsUInt* de = new osg::DrawElementsUInt(GL_POINTS, size); p = de;
+                                copyBufferData(&(*de)[0], &indexBuffer.data[offset], size * compSize, stride, size);
+                            }
+                            break;
+                        default:
+                            OSG_WARN << "[LoaderGLTF] Unknown size " << compSize << std::endl; break;
+                        }
                     }
                 }
             }

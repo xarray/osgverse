@@ -73,6 +73,8 @@ namespace osgVerse
         osg::Node* createNode(int id, tinygltf::Node& node);
         osg::Texture* createTexture(const std::string& name, tinygltf::Texture& tex);
         osg::ref_ptr<osg::Geometry> createFromExtGaussianSplattingSPZ2(const std::string& name, int bufferViewID);
+        /** Decode one EXT_meshopt_compression bufferView; returns decoded bytes (or empty if no extension) */
+        const std::vector<unsigned char>& decodeMeshoptBufferView(int bufferViewID);
 
         bool createMesh(osg::Geode* geode, tinygltf::Mesh& mesh, int meshIndex, int skinIndex);
         void createMaterial(osg::StateSet* ss, tinygltf::Material mat);
@@ -97,6 +99,7 @@ namespace osgVerse
                 memcpy(dst, src, size);
         }
 
+        std::map<int, std::vector<unsigned char>> _meshoptDecodedViews;
         std::map<std::pair<int, int>, osg::observer_ptr<osg::Image>> _ormImageMap;
         std::map<int, osg::observer_ptr<osg::Image>> _imageMap;
         std::map<int, osg::Node*> _nodeCreationMap;

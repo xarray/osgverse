@@ -19,7 +19,8 @@ namespace osgVerse
     {
     public:
         SaverGLTF(const osg::Node& node, std::ostream& out, const std::string& dir,
-                  const std::string& imgHint, bool isBinary, bool yAxisUp = true);
+                  const std::string& imgHint, bool isBinary, bool yAxisUp = true,
+                  bool useMeshOpt = false);
         tinygltf::Model* getModelData() { return _modelDef; }
         bool getResult() const { return _done; }
 
@@ -32,10 +33,10 @@ namespace osgVerse
 
     OSGVERSE_RW_EXPORT bool saveGltf(const osg::Node& node, const std::string& file,
                                      const std::string& imgHint, bool isBinary,
-                                     bool yAxisUp = true);
+                                     bool yAxisUp = true, bool useMeshOpt = false);
     OSGVERSE_RW_EXPORT bool saveGltf2(const osg::Node& node, std::ostream& out, const std::string& dir,
                                       const std::string& imgHint, bool isBinary,
-                                      bool yAxisUp = true);
+                                      bool yAxisUp = true, bool useMeshOpt = false);
 }
 
 #endif
