@@ -946,6 +946,7 @@ namespace osgVerse
         std::map<std::string, tinygltf::Value>::const_iterator eit =
             primitive.extensions.find("EXT_mesh_gpu_instancing");
         if (eit == primitive.extensions.end() || !geom || !p) return 0;
+
         const tinygltf::Value& ext = eit->second;
         if (!ext.Has("attributes")) return 0;
         const tinygltf::Value& attrs = ext.Get("attributes");
@@ -957,14 +958,14 @@ namespace osgVerse
         // 4=gl_SecondaryColor, 5=gl_FogCoord (float!), 7=generic. All are overridden
         // with custom names via Program::addBindAttribLocation in ShaderLibrary.
         const char* names[3] = { "TRANSLATION", "ROTATION", "SCALE" };
-        const int slots[3] = { 4, 5, 7 };
-        int instanceCount = -1;
+        const int slots[3] = { 4, 5, 7 }; int instanceCount = -1;
         osg::ref_ptr<osg::Vec3Array> transArr, scaleArr;  // for bounding box below
         for (int k = 0; k < 3; ++k)
         {
             if (!attrs.Has(names[k])) continue;
             int aID = attrs.Get(names[k]).GetNumberAsInt();
             if (aID < 0 || aID >= (int)_modelDef.accessors.size()) continue;
+
             tinygltf::Accessor& a = _modelDef.accessors[aID];
             int compNum = (a.type != TINYGLTF_TYPE_SCALAR) ? a.type : 1;
             int compSize = tinygltf::GetComponentSizeInBytes(a.componentType);
@@ -1021,6 +1022,7 @@ namespace osgVerse
                 halfExt = osg::Vec3((protoBB.xMax() - protoBB.xMin()) * 0.5f,
                                     (protoBB.yMax() - protoBB.yMin()) * 0.5f,
                                     (protoBB.zMax() - protoBB.zMin()) * 0.5f);
+
             osg::BoundingBox fullBB;
             if (transArr.valid())
             {
@@ -1041,13 +1043,22 @@ namespace osgVerse
         // Divisors: instance data advances once per instance, not per vertex.
         // Must be set after the VAO is bound (see InstanceDivisorCallback above);
         // a VertexAttribDivisor StateAttribute is applied too early on GLCore.
+        // The callback is read-only during draw, so share one instance per attribute
+        // combination (at most 8) instead of allocating one per geometry.
+        unsigned int divisorMask = 0;
+        for (int k = 0; k < 3; ++k) if (attrs.Has(names[k])) divisorMask |= (1 << k);
+
+        static osg::ref_ptr<InstanceDivisorCallback> s_sharedDivisorCB[8];
+        if (!s_sharedDivisorCB[divisorMask].valid())
+        {
+            s_sharedDivisorCB[divisorMask] = new InstanceDivisorCallback;
+            for (int k = 0; k < 3; ++k)
+                if (divisorMask & (1 << k)) s_sharedDivisorCB[divisorMask]->addSlot(slots[k]);
+        }
+        geom->setDrawCallback(s_sharedDivisorCB[divisorMask].get());
+
         osg::StateSet* ss = geom->getOrCreateStateSet();
-        InstanceDivisorCallback* divisorCB = new InstanceDivisorCallback;
-        for (int k = 0; k < 3; ++k) if (attrs.Has(names[k]))
-            divisorCB->addSlot(slots[k]);
-        geom->setDrawCallback(divisorCB);
-        p->setNumInstances(instanceCount);
-        p->dirty();
+        p->setNumInstances(instanceCount); p->dirty();
 #if OSG_VERSION_GREATER_THAN(3, 3, 6)
         ss->setDefine("VERSE_INSTANCING");
 #endif

@@ -925,6 +925,62 @@ Automatic SIMD detection and compilation:
 - MSYS2/MinGW also supported
 - PDB files installed with `VERSE_INSTALL_PDB_FILES=ON`
 
+## Windows 构建/调试实战经验（agent 必读）
+
+以下均来自实际踩坑，处理本仓库 Windows 构建与验证时先对照检查。
+
+### 双平台构建树与产物安装
+
+- 本地常用两套构建树：`verse-build\compat_x64`（桌面 GL 兼容模式）与
+  `verse-build\core_x64`（GLCore），配置一律 `RelWithDebInfo`。
+  另有 `osg-build\compat_x64`（旧 sdk 副本，部分启动脚本仍指向它）。
+- 改完代码后**必须把产物复制进 sdk**，否则运行时用的还是旧版。一次完整的安装 =
+  三个位置 × 每位置的 { exe + 库 DLL + 插件 DLL }，例如：
+  - `verse-build\compat_x64\sdk\bin\`、`verse-build\core_x64\sdk\bin\`、
+    `osg-build\compat_x64\sdk\bin\`
+  - 插件装到 `sdk\bin\osgPlugins-3.7.0\`
+- shader 是运行时从 `sdk\shaders\` 读的（`SHADER_DIR`）：改 `master\assets\shaders\*.glsl`
+  后必须同步 `Copy-Item` 到 `verse-build\{compat_x64,core_x64}\sdk\shaders\`。
+
+### MSBuild 增量链接会静默不更新 DLL（最坑的一条）
+
+- 现象：`cmake --build` 输出正常、显示 `-> xxx.dll`，源文件也确实重编了，但目标
+  DLL/EXE 的 `LastWriteTime` 不变——链接器跳过或增量链接失败被吞掉（日志里偶见
+  `LINK : 没有找到 xxx 或上一个增量链接没有生成它；正在执行完全链接`）。
+- 后果：agent 会基于"编译成功"得出"已修复"的错误结论，反复浪费验证轮次。
+- **纪律**：改动源码后构建前先 `Remove-Item` 掉目标 DLL/EXE 强制完全链接；构建后用
+  `Get-Item ... | % LastWriteTime` 确认时间戳已更新；仍不放心就用
+  `[System.Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(dll)).Contains('特征字符串')`
+  验证内容真的是新版。
+- 注意链接关系：`readerwriter/*.cpp`（含 LoadSceneGLTF.cpp）编译进 **`osgVerseReaderWriter.dll`**，
+  `osgdb_verse_gltf.dll` 等插件只是薄入口。只复制插件 DLL 不会带上 loader 的修改；
+  `pipeline/*.cpp` 是静态库，改了要重编最终 exe。
+
+### 运行时环境变量
+
+- `OSG_NOTIFY_LEVEL=INFO`（或 DEBUG）才可见 `OSG_INFO` 日志；很多 loader 关键信息
+  （如 "Found GLTF extensions"、"EXT_mesh_gpu_instancing: N instances"）都是 INFO 级。
+- `OSG_GL_ERROR_CHECKING=ONCE_PER_ATTRIBUTE` 让 GL 错误日志直接指认触发它的 attribute/mode。
+- PATH 顺序：`verse-build\bin`（新构建产物）优先于 `osg-build\...\sdk\bin`（旧副本），
+  再加 `Dependencies\x64\msvc18\bin` 与 `sdk\bin`；`OSG_LIBRARY_PATH` 指向 sdk\bin 供插件搜索。
+- PowerShell 内联命令里 `$` 会被外层 shell 吃掉，复杂逻辑写成 `work\*.ps1` 再执行；
+  `-File` 方式下数组参数（`-CmdArgs "a","b"`）只会传进第一个元素——用单个字符串参数、
+  脚本内 `-split '\s+'` 拆分，并**在日志里确认参数真的进去了**再下结论。
+
+### 文件占用与编辑假成功
+
+- 残留的 `cl.exe`/`mspdbsrv.exe` 进程会独占源文件或 pdb：编辑工具可能"表面成功"实际
+  被缓存回滚。编辑报成功但读回内容没变时，先 `Stop-Process -Name cl,mspdbsrv` 再重试。
+
+### 验证纪律
+
+- 渲染问题以**日志客观证据**（GL 错误计数、attribute location、实例数）为准，
+  截图判读只能作辅助——相机角度/背景差异极易造成误判。
+- 修 bug 时先造**对照实验**（如 plain vs instanced 同场景跑日志对比错误计数），
+  能把根因从猜测变成实证。
+- 验证渲染行为前，先用 `OSG_NOTIFY_LEVEL=INFO` 确认新代码路径真的被执行了
+  （如临时一次性 INFO 日志），否则可能在调试一个根本没加载的旧 DLL。
+
 ## Resources
 
 - **README.md**: Full project documentation

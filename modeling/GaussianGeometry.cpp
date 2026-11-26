@@ -3,6 +3,8 @@
 #include <osg/io_utils>
 #include <osg/BufferIndexBinding>
 #include <osg/BufferObject>
+#include <osg/GLExtensions>
+#include <osg/RenderInfo>
 #include <osgUtil/CullVisitor>
 #include <parallel_radix_sort.h>
 #include <thread>
@@ -34,6 +36,40 @@ namespace
         int h = 1; while (w * h < count) h <<= 1;
         return std::pair<int, int>(w, h);
     }
+
+    // GLCore stores glVertexAttribDivisor() in the currently bound VAO. OSG applies
+    // VertexAttribDivisor as a StateAttribute *before* Drawable::draw() binds the
+    // geometry's VAO, so on core profiles it hits VAO 0 (GL_INVALID_OPERATION:
+    // "Invalid VAO bound") or the previously drawn geometry's VAO. A draw callback
+    // runs after the VAO is bound, so set the divisors there and reset them afterwards.
+    // Same fix as in readerwriter/LoadSceneGLTF.cpp.
+    class GaussianDivisorCallback : public osg::Drawable::DrawCallback
+    {
+    public:
+        GaussianDivisorCallback() {}
+        GaussianDivisorCallback(const GaussianDivisorCallback& rhs,
+                                const osg::CopyOp& op = osg::CopyOp::SHALLOW_COPY)
+            : osg::Drawable::DrawCallback(rhs, op), _slots(rhs._slots) {}
+        META_Object(osgVerse, GaussianDivisorCallback)
+
+        void addSlot(unsigned int slot) { _slots.push_back(slot); }
+
+        virtual void drawImplementation(osg::RenderInfo& renderInfo,
+                                        const osg::Drawable* drawable) const
+        {
+            osg::State* state = renderInfo.getState();
+            const osg::GLExtensions* ext = state ? state->get<osg::GLExtensions>() : NULL;
+            if (ext && ext->glVertexAttribDivisor)
+                for (size_t i = 0; i < _slots.size(); ++i)
+                    ext->glVertexAttribDivisor(_slots[i], 1);
+            drawable->drawImplementation(renderInfo);
+            if (ext && ext->glVertexAttribDivisor)
+                for (size_t i = 0; i < _slots.size(); ++i)
+                    ext->glVertexAttribDivisor(_slots[i], 0);
+        }
+    protected:
+        std::vector<unsigned int> _slots;
+    };
 
     class GaussianUniformCallback : public osg::NodeCallback
     {
@@ -451,7 +487,17 @@ bool GaussianGeometry::finalize(int vOffset, int vCount)
         if (indices->getVertexBufferObject()) indices->getVertexBufferObject()->setUsage(GL_DYNAMIC_DRAW);
 #if OSG_VERSION_GREATER_THAN(3, 3, 3)
         indices->setPreserveDataType(true);  // force using glVertexAttribIPointer in osg/VertexArrayState
-        getOrCreateStateSet()->setAttributeAndModes(new osg::VertexAttribDivisor(GLOBAL_3DGS_INDEX, 1));
+        
+        // Every geometry uses the same single slot, so share one callback instance:
+        // the callback is read-only during draw (GL calls act on the currently bound
+        // VAO), safe to share across geometries and rendering contexts.
+        static osg::ref_ptr<GaussianDivisorCallback> s_sharedDivisorCB;
+        if (!s_sharedDivisorCB.valid())
+        {
+            s_sharedDivisorCB = new GaussianDivisorCallback;
+            s_sharedDivisorCB->addSlot(GLOBAL_3DGS_INDEX);
+        }
+        setDrawCallback(s_sharedDivisorCB.get());
 #endif
         return addPrimitiveSet(de.get());
     }
