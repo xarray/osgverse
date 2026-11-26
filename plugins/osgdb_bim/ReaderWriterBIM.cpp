@@ -7,12 +7,14 @@
 #include <osgDB/FileNameUtils>
 #include <osgDB/FileUtils>
 #include <osgDB/Registry>
+#include <osgText/Text>
 
 #include <readerwriter/FeatureDefinition.h>
 #include <bim/BimReader.h>
 #include <bim/BimScene.h>
 #include <bim/BimWriter.h>
 
+#include <cstdlib>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -25,21 +27,42 @@
 // Read : IFC / ifczip / NWC / NWD / NWF / RVT / RFA / DWG / DXF / SVF -> osg::Node
 // Write: osg::Node -> DXF (ASCII) / GLB (glTF 2.0) / IFC4 STEP
 //
+// Every node returned by readNode() keeps the BIM semantics in OSG UserData,
+// so any visitor / pick handler can query it at any time:
+//   root group     bim::ModelInfoObject    (format, project/site/building,
+//                                           units, model bounds, extra counters)
+//   spatial group  bim::SpatialInfoObject  (kind/name/guid/elevation)
+//   element group  bim::ElementInfoObject  (kind/guid/name/typeName/category/
+//                                           levelName/hostGuid/materialName/
+//                                           sourceClass/nativeTypeId/sourceId)
+//                  bim::PropertySetObject (all property and type sets)
+//                  bim::TextObject         (text annotations, if any)
+//   elements are osg::Group -> osg::MatrixTransform("part") -> osg::Geode
+//   ("geometry" with the mesh, or "text" with osgText::Text drawables).
+// Helpers: bim::findModelInfo / findSpatialInfo / findElementInfo /
+//          findPropertySet / findTexts (see bim/BimScene.h).
+//
 // Vector (FeatureDefinition) support, exposed through readObject/writeObject:
 //   readObject : 2D plan data (DWG / DXF drawings, see bim::Scene::is2D()) ->
 //                osgVerse::FeatureCollection, one GL_LINES feature per element
 //                with GUID/kind/category/level/sourceClass and the drawing
 //                colour as user values. Non-planar (3D) models are rejected;
-//                use readNode for those.
+//                use readNode for those. Text annotations are not part of the
+//                collection (they stay in the node path, see above).
 //   writeObject: osgVerse::FeatureCollection -> DXF plan drawing (one element
 //                per feature, polygons are tessellated). DWG writing is not
 //                available because bim_reader has no DWG writer.
 //
-// Plugin options (osgDB::Options string or plugin string data):
-//   NoGeometry / NoProperties / NoSpaces / NoGrids / NoProxy : skip data on read
+// Plugin options (osgDB::Options string, e.g. "NoGeometry=1 MaxElements=100000",
+// or setPluginStringData on an Options object):
+//   NoGeometry / NoProperties / NoSpaces / NoGrids / NoProxy :
+//       set to 1/true to skip that data on read ("NoProperties" also skips
+//       property sets on write)
 //   CurveDeflection=x : chord tolerance in metres for curved sampling
 //   MaxElements=n     : limit number of elements read (0 = no limit)
-//   NoProperties      : skip property sets on write
+//   Units=mm|cm|m|in|ft|<metres> : override the unit declared in the file
+//   UnitToMetre=<x>   : same, as metres per drawing unit (e.g. 0.001 for mm)
+//   STREAM_FILENAME=x : file name hint for stream input (format detection)
 // ---------------------------------------------------------------------------
 
 namespace
@@ -54,14 +77,39 @@ bool getBoolOption(const osgDB::Options* options, const char* name, bool& value)
     return true;
 }
 
+// "NoXxx" options disable a feature, so the parsed value has to be inverted
+// before it reaches the library's include/load flag.
+void applyNoOption(const osgDB::Options* options, const char* name, bool& include)
+{
+    bool skip = false;
+    if (getBoolOption(options, name, skip)) include = !skip;
+}
+
+bool parseUnitOption(const std::string& text, double& metres)
+{
+    if (text == "mm") metres = 0.001;
+    else if (text == "cm") metres = 0.01;
+    else if (text == "m") metres = 1.0;
+    else if (text == "in") metres = 0.0254;
+    else if (text == "ft") metres = 0.3048;
+    else
+    {
+        char* end = NULL;
+        const double value = std::strtod(text.c_str(), &end);
+        if (!end || *end != '\0' || value <= 0.0) return false;
+        metres = value;
+    }
+    return true;
+}
+
 void applyReadOptions(const osgDB::Options* options, bim::ReadOptions& ro)
 {
     if (!options) return;
-    getBoolOption(options, "NoGeometry", ro.loadGeometry);
-    getBoolOption(options, "NoProperties", ro.loadProperties);
-    getBoolOption(options, "NoSpaces", ro.includeSpaces);
-    getBoolOption(options, "NoGrids", ro.includeGrids);
-    getBoolOption(options, "NoProxy", ro.includeProxyElements);
+    applyNoOption(options, "NoGeometry", ro.loadGeometry);
+    applyNoOption(options, "NoProperties", ro.loadProperties);
+    applyNoOption(options, "NoSpaces", ro.includeSpaces);
+    applyNoOption(options, "NoGrids", ro.includeGrids);
+    applyNoOption(options, "NoProxy", ro.includeProxyElements);
 
     std::string str = options->getPluginStringData("CurveDeflection");
     if (!str.empty())
@@ -71,6 +119,19 @@ void applyReadOptions(const osgDB::Options* options, bim::ReadOptions& ro)
     }
     str = options->getPluginStringData("MaxElements");
     if (!str.empty()) ro.maxElements = (size_t)atol(str.c_str());
+    str = options->getPluginStringData("Units");
+    if (!str.empty())
+    {
+        double metres = 0.0;
+        if (parseUnitOption(str, metres)) ro.unitToMetre = metres;
+        else OSG_WARN << "[ReaderWriterBIM] Unknown Units option: " << str << std::endl;
+    }
+    str = options->getPluginStringData("UnitToMetre");
+    if (!str.empty())
+    {
+        double metres = atof(str.c_str());
+        if (metres > 0.0) ro.unitToMetre = metres;
+    }
 }
 
 void reportDiagnostics(const bim::ReadResult& result)
@@ -159,6 +220,95 @@ struct SceneBuilder
         }
     }
 
+    static int horizontalFromAlignment(osgText::Text::AlignmentType alignment)
+    {
+        switch (alignment)
+        {
+        case osgText::Text::CENTER_TOP:
+        case osgText::Text::CENTER_CENTER:
+        case osgText::Text::CENTER_BOTTOM:
+        case osgText::Text::CENTER_BASE_LINE:
+        case osgText::Text::CENTER_BOTTOM_BASE_LINE:
+            return 1;
+        case osgText::Text::RIGHT_TOP:
+        case osgText::Text::RIGHT_CENTER:
+        case osgText::Text::RIGHT_BOTTOM:
+        case osgText::Text::RIGHT_BASE_LINE:
+        case osgText::Text::RIGHT_BOTTOM_BASE_LINE:
+            return 2;
+        default: return 0;
+        }
+    }
+
+    static int verticalFromAlignment(osgText::Text::AlignmentType alignment)
+    {
+        switch (alignment)
+        {
+        case osgText::Text::LEFT_TOP:
+        case osgText::Text::CENTER_TOP:
+        case osgText::Text::RIGHT_TOP:
+            return 3;
+        case osgText::Text::LEFT_CENTER:
+        case osgText::Text::CENTER_CENTER:
+        case osgText::Text::RIGHT_CENTER:
+            return 2;
+        case osgText::Text::LEFT_BOTTOM:
+        case osgText::Text::CENTER_BOTTOM:
+        case osgText::Text::RIGHT_BOTTOM:
+            return 1;
+        default: return 0;
+        }
+    }
+
+    static bim::Text textFromLabel(const osgText::Text& label)
+    {
+        bim::Text text;
+        text.value = label.getText().createUTF8EncodedString();
+        const osg::Vec3d position = label.getPosition();
+        text.position = position;
+        text.height = label.getCharacterHeight();
+        text.widthFactor = label.getCharacterAspectRatio();
+        text.maximumWidth = label.getMaximumWidth();
+        text.color = label.getColor();
+        text.horizontal = horizontalFromAlignment(label.getAlignment());
+        text.vertical = verticalFromAlignment(label.getAlignment());
+
+        double angle = 0.0; osg::Vec3d axis;
+        label.getRotation().getRotate(angle, axis);
+        text.rotation = (axis.z() < 0.0) ? -angle : angle;
+        return text;
+    }
+
+    // TextObjects written by bim::Scene are lossless; the drawable fallback
+    // recovers text from nodes built by other tools.
+    void collectTexts(const osg::Node& node, std::vector<bim::Text>& texts)
+    {
+        if (const bim::TextObject* object = bim::findTexts(&node))
+        {
+            texts = object->texts;
+            return;
+        }
+
+        if (const osg::Geode* geode = node.asGeode())
+        {
+            for (unsigned int i = 0; i < geode->getNumDrawables(); ++i)
+            {
+                const osgText::Text* label =
+                    dynamic_cast<const osgText::Text*>(geode->getDrawable(i));
+                if (label) texts.push_back(textFromLabel(*label));
+            }
+            return;
+        }
+
+        const osg::Group* group = node.asGroup();
+        if (!group) return;
+        for (unsigned int i = 0; i < group->getNumChildren(); ++i)
+        {
+            const osg::Node* child = group->getChild(i);
+            if (!hasBimData(*child)) collectTexts(*child, texts);
+        }
+    }
+
     void collectElement(const osg::Node& node, int spatialIndex)
     {
         const bim::ElementInfoObject* info = bim::findElementInfo(&node);
@@ -174,13 +324,15 @@ struct SceneBuilder
         draft.hostGuid = info->info.hostGuid;
         draft.materialName = info->info.materialName;
         draft.sourceClass = info->info.sourceClass;
+        draft.nativeTypeId = info->info.nativeTypeId;
         draft.sourceId = info->info.sourceId;
         draft.spatial = spatialIndex;
         if (const bim::PropertySetObject* properties = bim::findPropertySet(&node))
             draft.properties = properties->table;
 
         collectParts(node, osg::Matrixd::identity(), NULL, draft);
-        if (!draft.parts.empty()) elementDrafts.push_back(draft);
+        collectTexts(node, draft.texts);
+        if (!draft.parts.empty() || !draft.texts.empty()) elementDrafts.push_back(draft);
     }
 
     void walk(const osg::Group& group, int spatialIndex)
@@ -504,6 +656,9 @@ public:
         supportsOption("NoProxy", "Skip proxy elements on read. Default: 0");
         supportsOption("CurveDeflection", "Chord tolerance in metres for curved sampling");
         supportsOption("MaxElements", "Maximum number of elements to read (0 = no limit)");
+        supportsOption("Units", "Override the drawing unit (mm|cm|m|in|ft or metres per unit)");
+        supportsOption("UnitToMetre", "Metres per drawing unit, e.g. 0.001 for millimetres");
+        supportsOption("STREAM_FILENAME", "File name hint for stream input (format detection)");
     }
 
     virtual const char* className() const
@@ -612,6 +767,11 @@ public:
         if (ext != "dxf" && ext != "glb" && ext != "ifc") return WriteResult::FILE_NOT_HANDLED;
 
         bim::Scene scene;
+        // Keep model metadata (units, project/site/building, format specific
+        // extras) that readNode() left on the root node, so a read->write
+        // round trip does not silently fall back to metres / defaults.
+        if (const bim::ModelInfoObject* modelInfo = bim::findModelInfo(node))
+            scene.setInfo(modelInfo->info);
         scene.info().file = fileName;
         if (ext == "dxf") scene.info().format = bim::SourceFormat::Dxf;
         if (ext == "ifc") scene.info().format = bim::SourceFormat::Ifc;
@@ -629,8 +789,8 @@ public:
         scene.computeStats();
 
         bim::WriteOptions wo;
-        bool writeProperties = true;
-        getBoolOption(options, "NoProperties", writeProperties);
+        bool writeProperties = true, noProperties = false;
+        if (getBoolOption(options, "NoProperties", noProperties)) writeProperties = !noProperties;
         wo.writeProperties = writeProperties;
 
         bim::WriteResult result = bim::writeFile(scene, fileName, wo);
@@ -667,11 +827,15 @@ protected:
 
     bool readScene(std::istream& stream, const Options* options, bim::ReadResult& result) const
     {
-        // The stream entry has no reliable file name in this OSG version; format
-        // detection therefore relies on the data magic. SVF is a multi-file
-        // bundle and cannot be read from a single stream.
+        // The stream entry has no file name of its own; OSG passes it through
+        // the STREAM_FILENAME plugin option (same convention as osgdb_mesh).
+        // It is used for extension based format detection, NWF sibling model
+        // resolution and diagnostics, and does not have to exist on disk.
+        bim::ReadSource source;
+        if (options) source.name = options->getPluginStringData("STREAM_FILENAME");
+
         bim::ReadOptions ro; applyReadOptions(options, ro);
-        result = bim::readStream(stream, bim::ReadSource{}, ro);
+        result = bim::readStream(stream, source, ro);
         if (!result.ok) { reportDiagnostics(result); return false; }
         reportDiagnostics(result);
         return true;
@@ -742,8 +906,8 @@ protected:
         scene.computeStats();
 
         bim::WriteOptions wo;
-        bool writeProperties = true;
-        getBoolOption(options, "NoProperties", writeProperties);
+        bool writeProperties = true, noProperties = false;
+        if (getBoolOption(options, "NoProperties", noProperties)) writeProperties = !noProperties;
         wo.writeProperties = writeProperties;
 
         bim::WriteResult result = bim::writeFile(scene, fileName, wo);
