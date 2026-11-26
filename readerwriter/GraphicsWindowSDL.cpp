@@ -75,11 +75,12 @@ namespace
         if (g_numSdlWindows > 0) return false;  // Do not disturb existing windows
 
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
-#if VERSE_WITH_SDL == 2
+#ifdef SDL_HINT_VIDEODRIVER
         SDL_SetHint(SDL_HINT_VIDEODRIVER, "offscreen");
+#endif
+#if VERSE_WITH_SDL == 2
         if (SDL_InitSubSystem(SDL_INIT_VIDEO) < 0)
 #else
-        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
         if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
 #endif
         {

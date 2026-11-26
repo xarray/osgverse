@@ -347,6 +347,9 @@ namespace osgVerse
             std::vector<Pipeline::Stage*> stages;
             osg::ref_ptr<ScriptableProgram> prog = new ScriptableProgram;
             prog->setName("ShadowCaster_PROGRAM");
+            prog->addBindAttribLocation("osg_InstanceTranslation", 4);
+            prog->addBindAttribLocation("osg_InstanceRotation", 5);
+            prog->addBindAttribLocation("osg_InstanceScale", 7);
 
             int cxtVer = 0, glslVer = 0; guessOpenGLVersions(cxtVer, glslVer);
             if (_pipeline.valid())

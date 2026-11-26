@@ -60,6 +60,13 @@ void ShaderLibrary::refreshModules(const std::string& baseDir)
 void ShaderLibrary::updateProgram(osg::Program& program, Pipeline* pipeline,
                                   int moduleFlags, bool needDefinitions)
 {
+    // EXT_mesh_gpu_instancing: bind custom aliases to the free attribute slots.
+    // Slot 1 is reserved for skeletal weights; 4/5=gl_SecondaryColor/gl_FogCoord in
+    // compat profile (overridden by these bindings), 7=generic.
+    program.addBindAttribLocation("osg_InstanceTranslation", 4);
+    program.addBindAttribLocation("osg_InstanceRotation", 5);
+    program.addBindAttribLocation("osg_InstanceScale", 7);
+
     int cxtVer = 0, glslVer = 0; guessOpenGLVersions(cxtVer, glslVer);
     if (needDefinitions)
     {

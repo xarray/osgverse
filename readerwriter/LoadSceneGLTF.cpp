@@ -28,6 +28,9 @@
 #include "Utilities.h"
 #include "SafeGltfInput.h"
 #include "DracoProcessor.h"
+#include <osg/VertexAttribDivisor>
+#include <osg/GLExtensions>
+#include <osg/RenderInfo>
 #include <regex>
 
 #include <picojson.h>
@@ -49,6 +52,7 @@ namespace osgVerse
         "KHR_draco_mesh_compression",
 #endif
         "EXT_meshopt_compression",
+        "EXT_mesh_gpu_instancing",
         "EXT_texture_webp",
         "KHR_texture_basisu",
         "MSFT_texture_dds",
@@ -902,6 +906,155 @@ namespace osgVerse
         group->setMatrix(matrix); return group.release();
     }
 
+    // GLCore stores glVertexAttribDivisor() in the currently bound VAO. OSG applies
+    // VertexAttribDivisor as a StateAttribute *before* Drawable::draw() binds the
+    // geometry's VAO, so on core profiles it hits VAO 0 (GL_INVALID_OPERATION:
+    // "Invalid VAO bound") and leaves the divisor at 0 in the real VAO, i.e. every
+    // instance reads instance 0. A draw callback runs after the VAO is bound, so set
+    // the divisors there and reset them afterwards to avoid polluting the state stack.
+    class InstanceDivisorCallback : public osg::Drawable::DrawCallback
+    {
+    public:
+        InstanceDivisorCallback() {}
+        InstanceDivisorCallback(const InstanceDivisorCallback& rhs,
+                                const osg::CopyOp& op = osg::CopyOp::SHALLOW_COPY)
+            : osg::Drawable::DrawCallback(rhs, op), _slots(rhs._slots) {}
+        META_Object(osgVerse, InstanceDivisorCallback)
+
+        void addSlot(unsigned int slot) { _slots.push_back(slot); }
+
+        virtual void drawImplementation(osg::RenderInfo& renderInfo,
+                                        const osg::Drawable* drawable) const
+        {
+            osg::State* state = renderInfo.getState();
+            const osg::GLExtensions* ext = state ? state->get<osg::GLExtensions>() : NULL;
+            if (ext && ext->glVertexAttribDivisor)
+                for (size_t i = 0; i < _slots.size(); ++i)
+                    ext->glVertexAttribDivisor(_slots[i], 1);
+            drawable->drawImplementation(renderInfo);
+            if (ext && ext->glVertexAttribDivisor)
+                for (size_t i = 0; i < _slots.size(); ++i)
+                    ext->glVertexAttribDivisor(_slots[i], 0);
+        }
+    protected:
+        std::vector<unsigned int> _slots;
+    };
+
+    int LoaderGLTF::applyMeshInstancing(osg::Geometry* geom, osg::PrimitiveSet* p,
+                                        const tinygltf::Primitive& primitive)
+    {
+        std::map<std::string, tinygltf::Value>::const_iterator eit =
+            primitive.extensions.find("EXT_mesh_gpu_instancing");
+        if (eit == primitive.extensions.end() || !geom || !p) return 0;
+        const tinygltf::Value& ext = eit->second;
+        if (!ext.Has("attributes")) return 0;
+        const tinygltf::Value& attrs = ext.Get("attributes");
+        std::vector<std::string> keys = attrs.Keys();
+        if (keys.empty()) return 0;
+
+        // Keys: TRANSLATION(vec3) -> 4, ROTATION(vec4 quat) -> 5, SCALE(vec3) -> 7.
+        // Slot 1 is reserved for future skeletal weights; compat profile aliases:
+        // 4=gl_SecondaryColor, 5=gl_FogCoord (float!), 7=generic. All are overridden
+        // with custom names via Program::addBindAttribLocation in ShaderLibrary.
+        const char* names[3] = { "TRANSLATION", "ROTATION", "SCALE" };
+        const int slots[3] = { 4, 5, 7 };
+        int instanceCount = -1;
+        osg::ref_ptr<osg::Vec3Array> transArr, scaleArr;  // for bounding box below
+        for (int k = 0; k < 3; ++k)
+        {
+            if (!attrs.Has(names[k])) continue;
+            int aID = attrs.Get(names[k]).GetNumberAsInt();
+            if (aID < 0 || aID >= (int)_modelDef.accessors.size()) continue;
+            tinygltf::Accessor& a = _modelDef.accessors[aID];
+            int compNum = (a.type != TINYGLTF_TYPE_SCALAR) ? a.type : 1;
+            int compSize = tinygltf::GetComponentSizeInBytes(a.componentType);
+            if (instanceCount < 0) instanceCount = a.count;
+            else if (instanceCount != a.count)
+            { OSG_WARN << "[LoaderGLTF] Instancing attribute count mismatch\n"; return 0; }
+            if (k == 1 ? (compNum != 4 || compSize != 4) : (compNum != 3 || compSize != 4))
+            { OSG_WARN << "[LoaderGLTF] Unsupported instancing attribute " << names[k] << std::endl; continue; }
+
+            const unsigned char* dataPtr = NULL; size_t offset = 0, stride = 0;
+            if (a.bufferView >= 0)
+            {
+                const std::vector<unsigned char>& decoded = decodeMeshoptBufferView(a.bufferView);
+                if (!decoded.empty()) dataPtr = decoded.data();
+                else
+                {
+                    const tinygltf::BufferView& v = _modelDef.bufferViews[a.bufferView];
+                    if (v.buffer >= 0 && v.buffer < (int)_modelDef.buffers.size())
+                        dataPtr = (const unsigned char*)_modelDef.buffers[v.buffer].data.data();
+                    offset = v.byteOffset + a.byteOffset;
+                    stride = (v.byteStride > 0 && v.byteStride != (size_t)(compNum * compSize))
+                           ? v.byteStride : 0;
+                }
+            }
+            if (!dataPtr) continue;
+
+            size_t count = a.count, bytes = count * compNum * compSize;
+            if (k == 1)
+            {
+                osg::ref_ptr<osg::Vec4Array> arr = new osg::Vec4Array(count);
+                copyBufferData(&(*arr)[0], &dataPtr[offset], bytes, stride, count);
+                geom->setVertexAttribArray(slots[k], arr.get(), osg::Array::BIND_PER_VERTEX);
+            }
+            else
+            {
+                osg::ref_ptr<osg::Vec3Array> arr = new osg::Vec3Array(count);
+                copyBufferData(&(*arr)[0], &dataPtr[offset], bytes, stride, count);
+                geom->setVertexAttribArray(slots[k], arr.get(), osg::Array::BIND_PER_VERTEX);
+                if (k == 0) transArr = arr; else scaleArr = arr;
+            }
+        }
+        if (instanceCount <= 0) return 0;
+
+        // The vertex array covers only the prototype quad; expand the initial bounding
+        // box with all instance transforms, otherwise culled visitors will clip away
+        // instances placed outside the prototype bounds.
+        {
+            osg::BoundingBox protoBB;
+            osg::Array* va = geom->getVertexArray();
+            if (va) { const osg::Vec3Array* vs = dynamic_cast<const osg::Vec3Array*>(va);
+                      if (vs) for (size_t i = 0; i < vs->size(); ++i) protoBB.expandBy((*vs)[i]); }
+            osg::Vec3 halfExt(0.5f, 0.5f, 0.5f);
+            if (protoBB.valid())
+                halfExt = osg::Vec3((protoBB.xMax() - protoBB.xMin()) * 0.5f,
+                                    (protoBB.yMax() - protoBB.yMin()) * 0.5f,
+                                    (protoBB.zMax() - protoBB.zMin()) * 0.5f);
+            osg::BoundingBox fullBB;
+            if (transArr.valid())
+            {
+                for (size_t i = 0; i < transArr->size(); ++i)
+                {
+                    osg::Vec3 sc = scaleArr.valid() ? (*scaleArr)[i] : osg::Vec3(1, 1, 1);
+                    // Rotation may orient the prototype in any direction, so use the
+                    // worst-case extent (diagonal) for a safe AABB
+                    float r = halfExt.length();
+                    const osg::Vec3& t = (*transArr)[i];
+                    fullBB.expandBy(t - osg::Vec3(r * fabsf(sc.x()), r * fabsf(sc.y()), r * fabsf(sc.z())));
+                    fullBB.expandBy(t + osg::Vec3(r * fabsf(sc.x()), r * fabsf(sc.y()), r * fabsf(sc.z())));
+                }
+                if (fullBB.valid()) geom->setInitialBound(fullBB);
+            }
+        }
+
+        // Divisors: instance data advances once per instance, not per vertex.
+        // Must be set after the VAO is bound (see InstanceDivisorCallback above);
+        // a VertexAttribDivisor StateAttribute is applied too early on GLCore.
+        osg::StateSet* ss = geom->getOrCreateStateSet();
+        InstanceDivisorCallback* divisorCB = new InstanceDivisorCallback;
+        for (int k = 0; k < 3; ++k) if (attrs.Has(names[k]))
+            divisorCB->addSlot(slots[k]);
+        geom->setDrawCallback(divisorCB);
+        p->setNumInstances(instanceCount);
+        p->dirty();
+#if OSG_VERSION_GREATER_THAN(3, 3, 6)
+        ss->setDefine("VERSE_INSTANCING");
+#endif
+        OSG_INFO << "[LoaderGLTF] EXT_mesh_gpu_instancing: " << instanceCount << " instances\n";
+        return instanceCount;
+    }
+
     bool LoaderGLTF::createMesh(osg::Geode* geode, tinygltf::Mesh& mesh, int meshIndex, int skinIndex)
     {
         SkinningData* sd = (skinIndex < 0) ? NULL : &_skinningDataList[skinIndex];
@@ -1284,7 +1437,11 @@ namespace osgVerse
             }
 
             // Apply to geode and create material
-            if (!gsData.enabled) geom->addPrimitiveSet(p.get());
+            if (!gsData.enabled)
+            {
+                applyMeshInstancing(geom.get(), p.get(), primitive);
+                geom->addPrimitiveSet(p.get());
+            }
             else static_cast<GaussianGeometry*>(geom.get())->finalize();
             geode->addDrawable(geom.get());
 
