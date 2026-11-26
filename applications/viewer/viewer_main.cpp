@@ -24,6 +24,7 @@
 #include <animation/TweenAnimation.h>
 #include <ui/Utilities.h>
 #include <wrappers/Export.h>
+#include "viewer_inspector.h"
 #include <iostream>
 #include <sstream>
 
@@ -263,6 +264,10 @@ int main(int argc, char** argv)
         postCamera->addChild(skybox.get());
     }
 
+    // Object inspector: Ctrl + left click picking with a selection box, plus a right-side
+    // ImGui panel. Declared before the viewer so that it outlives the viewer handlers.
+    osg::ref_ptr<osgVerse::ViewerInspector> inspector;
+
     // Realize the viewer
     MyViewer viewer(pipeline.get());
     viewer.addEventHandler(new SetPipelineHandler(pipeline.get(), light0.get()));
@@ -387,6 +392,11 @@ int main(int argc, char** argv)
 
     osgVerse::LightModule* light = static_cast<osgVerse::LightModule*>(pipeline->getModule("Light"));
     if (light) light->setMainLight(light0.get(), "Shadow");
+
+    // Object inspector (Ctrl + left click picking + right-side ImGui panel)
+    inspector = new osgVerse::ViewerInspector(
+        &viewer, pipeline.get(), root.get(), sceneRoot.get());
+    inspector->apply();
 
     if (arguments.read("--display-variant-test"))
     {   // How to add custom code to ScriptableProgram

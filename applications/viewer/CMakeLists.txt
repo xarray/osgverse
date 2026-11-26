@@ -1,7 +1,14 @@
 SET(EXE_NAME osgVerse_Viewer)
 SET(EXECUTABLE_FILES
-    viewer_main.cpp
+    viewer_main.cpp viewer_inspector.cpp viewer_inspector.h
 )
+
+# BIM user-data objects are pretty-printed when the helper submodule is available. Its core
+# library only exists when the osgdb_bim plugin could be configured (it needs C++17), in which
+# case it also provides the PropertyValue value formatting used by the inspector panel.
+IF(EXISTS "${CMAKE_SOURCE_DIR}/helpers/bim_reader/include/bim/BimScene.h")
+    INCLUDE_DIRECTORIES("${CMAKE_SOURCE_DIR}/helpers/bim_reader/include")
+ENDIF()
 
 NEW_EXECUTABLE(${EXE_NAME} SHARED)
 SET_PROPERTY(TARGET ${EXE_NAME} PROPERTY FOLDER "APPLICATIONS")
@@ -10,6 +17,11 @@ TARGET_LINK_LIBRARIES(${EXE_NAME} osgVerseReaderWriter osgVerseAnimation osgVers
                       osgVerseDependency ${EXTERNAL_LIBRARIES})
 LINK_OSG_LIBRARY(${EXE_NAME} OpenThreads osg osgDB osgUtil osgGA osgText osgSim osgTerrain osgViewer)
 TARGET_COMPILE_OPTIONS(${EXE_NAME} PUBLIC -D_SCL_SECURE_NO_WARNINGS)
+
+IF(TARGET bim_reader_core)
+    TARGET_LINK_LIBRARIES(${EXE_NAME} bim_reader_core)
+    TARGET_COMPILE_DEFINITIONS(${EXE_NAME} PRIVATE VIEWER_INSPECTOR_HAS_BIM_VALUES=1)
+ENDIF()
 
 USE_MSVC_DEBUGGER(${EXE_NAME} "${THIRDPARTY_ROOT}/bin;${OSG_BUILD_INCLUDE_DIR}/../bin")
 IF(MSVC AND VERSE_INSTALL_PDB_FILES)

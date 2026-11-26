@@ -18,8 +18,8 @@
 #include <pipeline/ShadowModule.h>
 #include <pipeline/LightModule.h>
 #include <pipeline/Utilities.h>
-#include <modeling/Utilities.h>
 #include <readerwriter/Utilities.h>
+#include <cmath>
 #include <iostream>
 #include <sstream>
 
@@ -38,9 +38,7 @@ USE_GRAPICSWINDOW_IMPLEMENTATION(GLFW)
 
 namespace
 {
-    // Small helpers used to assemble a procedural acne-friendly test scene. Mixing
-    // osgVerse::createPrism/createPyramid with osg::ShapeDrawable also exercises the
-    // modeling utilities on shapes that highlight different shadow-bias pathologies.
+    // Small helpers used to assemble the procedural acne test scene
     osg::ref_ptr<osg::Geode> makeBoxGeode(const osg::Vec3& center, const osg::Vec3& halfSize)
     {
         osg::ref_ptr<osg::Box> box = new osg::Box(
@@ -60,79 +58,98 @@ namespace
         return mt.get();
     }
 
-    // Default scene covering the shadow-acne cases that a single real model tends to hide:
-    //   - tall thin pole  : peter-panning vs precision trade-off at the base
-    //   - 4-sided pyramid : slanted faces where the old slope-bias alone fails
-    //   - 8-sided prism   : cap/edge shading on a near-cylinder, plus the octagonal cap
-    //                        transitions where adjacent face normals change a lot
-    //   - small box       : ordinary flat-face self-shadow acne
-    //   - sphere          : continuously varying surface slope (plane bias matters)
-    //   - tilted plank    : 30 deg surface, prone to "swimming" shadow edges
-    //   - row of poles    : 5 heights stepped across cascade boundaries, so the bias
-    //                        transition between cascades is visible at one glance
-    //   - tilted back wall: a large receiver at 60 deg, a classic peter-panning zone
-    //   - ground plane    : receiver for everything above; large enough to keep most
-    //                        shadows on it rather than on tiny casters
-    osg::ref_ptr<osg::Node> createAcneTestScene()
+    // ---- Scene of https://github.com/vsg-dev/VulkanSceneGraph/issues/1779 --------------------
+    // The scene that reproduces the directional-shadow acne of the VulkanSceneGraph issue: a
+    // 200x200 m height field whose ridges reach ~70 deg slope around a flat disc of radius 15 m
+    // at the origin, plus a 4x4x4 box on that flat area. Grazing sun angles make steep slopes
+    // shadow themselves (fine hatching) and tear the shadow terminator, which is exactly what
+    // the normal-offset bias is supposed to remove. The data below is copied 1:1 from
+    // shadowacne.cpp so that results can be compared with the issue's screenshots.
+    float vsgTerrainHeight(float x, float y)
     {
-        osg::ref_ptr<osg::MatrixTransform> root = new osg::MatrixTransform;
-        root->setMatrix(osg::Matrix::rotate(osg::PI_2, osg::X_AXIS));
+        const float r = std::sqrt(x * x + y * y);
+        const float t = std::min(std::max((r - 15.0f) / 15.0f, 0.0f), 1.0f);
+        const float mask = t * t * (3.0f - 2.0f * t);
+        return mask * (12.0f * std::sin(x * 0.08f) * std::cos(y * 0.06f)
+                     + 6.0f * std::sin(x * 0.21f + y * 0.17f));
+    }
 
-        // Ground (wide flat box: a thin slab avoids the single-sided-plane problem)
-        root->addChild(placeNode(
-            makeBoxGeode(osg::Vec3(), osg::Vec3(15.0f, 0.05f, 15.0f)),
-            osg::Vec3(0.0f, -0.05f, 0.0f)));
-        // Cluster A (left of origin)
-        // Tall thin pole: high aspect ratio, base acne / peter-panning test
-        root->addChild(placeNode(
-            makeBoxGeode(osg::Vec3(), osg::Vec3(0.08f, 2.5f, 0.08f)),
-            osg::Vec3(-4.5f, 2.5f, 0.0f)));
-        // Pyramid: slanted faces where the slope-bias-only scheme fails
-        if (osg::Geometry* p = osgVerse::createPyramid(
-                osg::Vec3(-2.5f, 0.0f, -1.5f), 0.6f, 1.6f, 4, true))
+    osg::ref_ptr<osg::Geode> createVsgTerrain(float size, int cells)
+    {
+        const int n = cells + 1;
+        osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array(n * n);
+        osg::ref_ptr<osg::Vec3Array> normals = new osg::Vec3Array(n * n);
+        osg::ref_ptr<osg::Vec2Array> texcoords = new osg::Vec2Array(n * n);
+        osg::ref_ptr<osg::Vec4Array> colors = new osg::Vec4Array(1);
+        (*colors)[0] = osg::Vec4(0.8f, 0.8f, 0.8f, 1.0f);  // same albedo as the vsg example
+
+        const float step = size / static_cast<float>(cells);
+        for (int j = 0; j < n; ++j)
         {
-            osg::ref_ptr<osg::Geode> g = new osg::Geode; g->addDrawable(p);
-            root->addChild(g.get());
+            for (int i = 0; i < n; ++i)
+            {
+                const float x = -0.5f * size + static_cast<float>(i) * step;
+                const float y = -0.5f * size + static_cast<float>(j) * step;
+                const float dx = (vsgTerrainHeight(x + 0.1f, y)
+                                - vsgTerrainHeight(x - 0.1f, y)) / 0.2f;
+                const float dy = (vsgTerrainHeight(x, y + 0.1f)
+                                - vsgTerrainHeight(x, y - 0.1f)) / 0.2f;
+                osg::Vec3 normal(-dx, -dy, 1.0f); normal.normalize();
+                (*vertices)[j * n + i] = osg::Vec3(x, y, vsgTerrainHeight(x, y));
+                (*normals)[j * n + i] = normal;
+                (*texcoords)[j * n + i] = osg::Vec2(x / 4.0f, y / 4.0f);
+            }
         }
-        // Small box: ordinary flat-face self-shadow acne
-        root->addChild(placeNode(
-            makeBoxGeode(osg::Vec3(), osg::Vec3(0.6f, 0.6f, 0.6f)),
-            osg::Vec3(-2.5f, 0.6f, 0.8f)));
-        // Cluster B (right of origin)
-        // Octagonal prism: cap/edge shading + 8-sided cylinder self-shadow
-        if (osg::Geometry* pr = osgVerse::createPrism(
-                osg::Vec3(2.0f, 0.0f, -1.5f), 0.7f, 0.7f, 1.4f, 8, true))
+
+        osg::ref_ptr<osg::DrawElementsUInt> indices =
+            new osg::DrawElementsUInt(GL_TRIANGLES, cells * cells * 6);
+        unsigned int index = 0;
+        for (int j = 0; j < cells; ++j)
         {
-            osg::ref_ptr<osg::Geode> g = new osg::Geode; g->addDrawable(pr);
-            root->addChild(g.get());
+            for (int i = 0; i < cells; ++i)
+            {
+                const unsigned int a = j * n + i;
+                (*indices)[index++] = a; (*indices)[index++] = a + 1; (*indices)[index++] = a + n;
+                (*indices)[index++] = a + n; (*indices)[index++] = a + 1;
+                (*indices)[index++] = a + n + 1;
+            }
         }
-        // Sphere: continuously varying slope, the case plane bias was designed for
-        {
-            osg::ref_ptr<osg::ShapeDrawable> sd = new osg::ShapeDrawable(
-                new osg::Sphere(osg::Vec3(2.0f, 0.6f, 0.8f), 0.6f));
-            osg::ref_ptr<osg::Geode> g = new osg::Geode; g->addDrawable(sd.get());
-            root->addChild(g.get());
-        }
-        // Tilted thin plank: 30 deg surface, prone to "swimming" shadow edges
+
+        osg::ref_ptr<osg::Geometry> geom = new osg::Geometry;
+        geom->setVertexArray(vertices.get());
+        geom->setNormalArray(normals.get(), osg::Array::BIND_PER_VERTEX);
+        geom->setTexCoordArray(0, texcoords.get());
+        geom->setColorArray(colors.get(), osg::Array::BIND_OVERALL);
+        geom->addPrimitiveSet(indices.get());
+
+        osg::ref_ptr<osg::Geode> geode = new osg::Geode;
+        geode->addDrawable(geom.get());
+        return geode.get();
+    }
+
+    // The vsg example scene itself. The pipeline works in a Z-up world (up = +Z, which is also
+    // the default up vector of configureViewerForAgent()), so no axis conversion is needed.
+    osg::ref_ptr<osg::Node> createVsgAcneTestScene()
+    {
+        osg::ref_ptr<osg::Group> root = new osg::Group;
+        root->addChild(createVsgTerrain(200.0f, 256));  // 257x257 vertices, 131072 triangles
+
+        // GeometryInfo(position 0,0,1; dx/dy/dz half sizes 2,2,2) of the example: a 4x4x4 box
+        // centred at z = 1, so it stands 3 m above the flat disc and 1 m below the surface
         root->addChild(placeNode(
-            makeBoxGeode(osg::Vec3(), osg::Vec3(2.0f, 0.04f, 0.4f)),
-            osg::Vec3(2.0f, 1.2f, -3.5f),
-            osg::Quat(osg::PI / 6.0f, osg::Vec3(1.0f, 0.0f, 0.0f))));
-        // Row of stepped-height poles along +X: their bases land in different cascades,
-        // so the cascade-boundary bias discontinuity is visible side by side
-        for (int i = 0; i < 5; ++i)
-        {
-            float x = 5.0f + i * 1.2f, h = 0.4f + i * 0.8f;
-            root->addChild(placeNode(
-                makeBoxGeode(osg::Vec3(), osg::Vec3(0.12f, h * 0.5f, 0.12f)),
-                osg::Vec3(x, h * 0.5f, 5.0f)));
-        }
-        // Back wall (large receiver tilted 60 deg): classic peter-panning / acne zone
-        root->addChild(placeNode(
-            makeBoxGeode(osg::Vec3(), osg::Vec3(4.0f, 1.5f, 0.1f)),
-            osg::Vec3(-4.0f, 1.5f, -7.0f),
-            osg::Quat(osg::PI / 3.0f, osg::Vec3(0.0f, 1.0f, 0.0f))));
+            makeBoxGeode(osg::Vec3(0.0f, 0.0f, 1.0f), osg::Vec3(2.0f, 2.0f, 2.0f)),
+            osg::Vec3()));
         return root.get();
+    }
+
+    // Sun of the vsg example: direction the light travels, expressed with an elevation above
+    // the horizon and an azimuth, both in degrees (30 / 30 by default in the issue)
+    osg::Vec3 vsgSunDirection(float elevationDegree, float azimuthDegree)
+    {
+        const float el = osg::DegreesToRadians(elevationDegree);
+        const float az = osg::DegreesToRadians(azimuthDegree);
+        return osg::Vec3(-std::cos(el) * std::cos(az), -std::cos(el) * std::sin(az),
+                         -std::sin(el));
     }
 }
 
@@ -141,8 +158,12 @@ int main(int argc, char** argv)
     osg::ArgumentParser arguments = osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
     osg::setNotifyHandler(new osgVerse::ConsoleHandler);
 
+    // Scene: the height field of the VulkanSceneGraph issue #1779 (see
+    // createVsgAcneTestScene()) is the reference case for directional-shadow acne on steep
+    // slopes; a scene file given on the command line still wins over it
+    bool vsgScene = false;
     osg::ref_ptr<osg::Node> scene = osgDB::readNodeFiles(arguments);
-    if (!scene) scene = createAcneTestScene();  // procedural acne-friendly default
+    if (!scene) { scene = createVsgAcneTestScene(); vsgScene = true; }
     if (!scene) scene = osgDB::readNodeFile(BASE_DIR + "/models/Sponza.osgb");  // fallback
     if (!scene) { OSG_WARN << "Failed to load any scene" << std::endl; return 1; }
 
@@ -178,6 +199,37 @@ int main(int argc, char** argv)
         osgVerse::StandardPipelineViewer* plViewer = new osgVerse::StandardPipelineViewer(false, true, true);
         plViewer->getParameters().enableAO = false;
         plViewer->getParameters().enablePostEffects = false;
+        float argF = 0.0f;
+        // Match the setup of the vsg issue when its scene is used: 4 cascades of 2048x2048
+        // texels covering 60 m in front of the camera (the issue's camera is ~45 m away, so all
+        // the interesting slopes are inside the cascades)
+        if (vsgScene)
+        {
+            plViewer->getParameters().shadowNumber = 4;
+            plViewer->getParameters().shadowResolution = 2048;
+            plViewer->getParameters().shadowMaxDistance = 60.0;
+        }
+        // The issue's screenshots are tone-mapped. --post enables the tone mapping stage (with a
+        // fixed exposure, no eye adaptation, and without SSGI so that only the shadows change
+        // the image) to compare against them; the default keeps the raw linear output that the
+        // rest of this test uses, where the shadow acne has the strongest contrast
+        if (arguments.read("--post"))
+        {
+            plViewer->getParameters().enablePostEffects = true;
+            plViewer->getParameters().enableExposure = false;
+            plViewer->getParameters().enableGI = false;
+        }
+        if (arguments.read("--shadow-number", argF)) plViewer->getParameters().shadowNumber = (int)argF;
+        if (arguments.read("--shadow-resolution", argF)) plViewer->getParameters().shadowResolution = (int)argF;
+        if (arguments.read("--shadow-distance", argF)) plViewer->getParameters().shadowMaxDistance = argF;
+        // Receiver-side bias, in multiples of one shadow-map texel (see
+        // ShadowModule::setShadowBias()). --normal-offset is the normal-offset bias of the vsg
+        // issue: the lookup position is moved along the surface normal, so steep slopes stop
+        // shadowing themselves without the peter-panning a constant bias would add. A/B the
+        // same view with "--normal-offset 0" and e.g. "--normal-offset 2"
+        if (arguments.read("--const-bias", argF)) plViewer->getParameters().shadowConstantBias = argF;
+        if (arguments.read("--slope-scale", argF)) plViewer->getParameters().shadowSlopeScale = argF;
+        if (arguments.read("--normal-offset", argF)) plViewer->getParameters().shadowNormalOffsetScale = argF;
         if (arguments.read("--vsm"))
             plViewer->getParameters().shadowTechnique |= osgVerse::ShadowModule::VarianceSM;
         if (arguments.read("--esm"))
@@ -203,7 +255,6 @@ int main(int argc, char** argv)
         //   --esm-alpha X         -> ShadowESMExponents.z
         //   --evsm-positive X     -> ShadowEVSMExponents.x (clamped to 5.54 on half-float)
         //   --evsm-negative X     -> ShadowEVSMExponents.y
-        float argF = 0.0f;
         if (arguments.read("--esm-alpha", argF)) plViewer->getParameters().shadowESMDepthScale = argF;
         if (arguments.read("--evsm-positive", argF)) plViewer->getParameters().shadowEVSMPositiveExponent = argF;
         if (arguments.read("--evsm-negative", argF)) plViewer->getParameters().shadowEVSMNegativeExponent = argF;
@@ -213,7 +264,16 @@ int main(int argc, char** argv)
     viewer->addEventHandler(new osgViewer::StatsHandler);
     viewer->addEventHandler(new osgViewer::WindowSizeHandler);
     viewer->addEventHandler(new osgGA::StateSetManipulator(viewer->getCamera()->getOrCreateStateSet()));
-    viewer->setCameraManipulator(new osgGA::TrackballManipulator);
+    // Camera of the vsg issue: eye = (-0.55,-0.65,0.52)*45 + (10,15,0), target (10,15,0),
+    // up +Z. It becomes the manipulator home, so the first frame and any "home" key start there
+    osg::ref_ptr<osgGA::TrackballManipulator> manipulator = new osgGA::TrackballManipulator;
+    if (vsgScene)
+    {
+        osg::Vec3 center(10.0f, 15.0f, 0.0f);
+        osg::Vec3 eye = osg::Vec3(-0.55f, -0.65f, 0.52f) * 45.0f + center;
+        manipulator->setHomePosition(eye, center, osg::Vec3(0.0f, 0.0f, 1.0f), false);
+    }
+    viewer->setCameraManipulator(manipulator.get());
     viewer->setSceneData(root.get());
     viewer->setUpViewOnSingleScreen(0);
     viewer->realize();
@@ -299,18 +359,34 @@ int main(int argc, char** argv)
     // Optional automation for AI agent / scripted testing: set the view, capture and quit
     osgVerse::configureViewerForAgent(arguments, viewer.get());
 
-    float lightX = 0.02f; bool lightD = true, animated = arguments.read("--animated");
+    // Sun of the vsg issue: 30 deg elevation and 30 deg azimuth by default, while any other
+    // scene keeps the near-vertical light this test has always used unless one of the angles is
+    // given. --elevation 15 reproduces the issue's "torn shadow terminator" screenshot
+    float elevation = 30.0f, azimuth = 30.0f;
+    bool hasElevation = arguments.read("--elevation", elevation);
+    bool hasAzimuth = arguments.read("--azimuth", azimuth);
+    osg::Vec3 sunDirection(0.02f, 0.1f, -1.0f);
+    if (vsgScene || hasElevation || hasAzimuth)
+    {
+        sunDirection = vsgSunDirection(elevation, azimuth);
+        std::cout << "Sun: elevation " << elevation << " deg, azimuth " << azimuth << " deg"
+                  << std::endl;
+    }
     std::cout << "Shadow testing started..." << std::endl;
+
+    float lightX = 0.02f; bool lightD = true, animated = arguments.read("--animated");
     while (!viewer->done())
     {
+        osg::Vec3 lightDirection = sunDirection;
         if (animated)
         {
             if (lightD) { if (lightX > 0.8f) lightD = false; else lightX += 0.001f; }
             else { if (lightX < -0.8f) lightD = true; else lightX -= 0.001f; }
+            lightDirection = osg::Vec3(lightX, 0.1f, -1.0f);
         }
 
-        if (light0.valid()) light0->setDirection(osg::Vec3(lightX, 0.1f, -1.0f));
-        else if (shadow.valid()) shadow->setLightState(osg::Vec3(0.0f, 0.0f, 1.0f), osg::Vec3(lightX, 0.1f, -1.0f));
+        if (light0.valid()) light0->setDirection(lightDirection);
+        else if (shadow.valid()) shadow->setLightState(osg::Vec3(0.0f, 0.0f, 1.0f), lightDirection);
         viewer->frame(); //MicroProfileFlip(NULL);  // see profile at: localhost:1338
     }
     return 0;
