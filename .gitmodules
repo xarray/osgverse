@@ -1,3 +1,6 @@
 [submodule "helpers/bim_reader"]
 	path = helpers/bim_reader
 	url = https://gitee.com/xarray/bim_reader.git
+[submodule "helpers/vksplat"]
+	path = helpers/vksplat
+	url = https://github.com/harry7557558/vksplat
