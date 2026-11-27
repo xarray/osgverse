@@ -167,6 +167,10 @@ int main(int argc, char** argv)
     int initFlags = osgVerse::DefaultParameters;
     if (arguments.read("--no-tangent")) initFlags &= ~osgVerse::TangentCreation;
     if (arguments.read("--optimize")) initFlags |= osgVerse::ClassicOptimizing;
+    bool noSky = arguments.read("--no-sky");  // draw without the skybox / deferred sky
+    float homeX = 0.0f, homeY = 0.0f, homeZ = 0.0f, homeRadius = 0.0f;
+    bool hasHome = arguments.read("--home", homeX, homeY, homeZ, homeRadius) &&
+                   homeRadius > 0.0f;
 
     osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters(initFlags));
     osg::setNotifyHandler(new osgVerse::ConsoleHandler);
@@ -185,6 +189,12 @@ int main(int argc, char** argv)
     osg::ref_ptr<osg::Node> scene = osgDB::readNodeFiles(arguments, options.get());
     if (!scene) { scene = osgDB::readNodeFile(BASE_DIR + "/models/Sponza.osgb", options.get()); defScene = true; }
     if (!scene) { OSG_WARN << "Failed to load scene model" << std::endl; return 1; }
+    {
+        const osg::BoundingSphere& bs = scene->getBound();
+        OSG_NOTICE << "[Viewer] Loaded " << (defScene ? "default scene" : "scene") << " ("
+                   << scene->className() << "): bound center = " << bs.center()
+                   << ", radius = " << bs.radius() << std::endl;
+    }
 
     // Add tangent/bi-normal arrays for normal mapping... now built in defaultInitParameters()
     {
@@ -277,6 +287,27 @@ int main(int argc, char** argv)
     viewer.setCameraManipulator(new osgGA::TrackballManipulator);
     viewer.setSceneData(root.get());
 
+    // --home cx cy cz radius: user-defined home view (useful when a dataset has a few
+    // stray elements far from the main cluster, which would otherwise inflate the
+    // automatic home bound and make the actual model a dot on screen)
+    if (hasHome)
+    {
+        osg::Vec3d center(homeX, homeY, homeZ);
+        osg::Vec3d dir(1.0, -1.0, 1.0); dir.normalize();  // ~35 degrees above the horizon
+        osg::Vec3d eye = center + dir * (double)(homeRadius * 2.5f);
+        osgGA::CameraManipulator* cm = viewer.getCameraManipulator();
+        if (cm)
+        {
+            osg::Vec3d up(0.0, 0.0, 1.0);
+            cm->setHomePosition(eye, center, up, false);
+            // Apply it right away as well: pipeline viewers render through stage
+            // cameras, so leaving it to the first home() call is not reliable
+            cm->setByInverseMatrix(osg::Matrixd::lookAt(eye, center, up));
+        }
+        OSG_NOTICE << "[Viewer] User home: center = " << center
+                   << ", radius = " << homeRadius << std::endl;
+    }
+
     float lodScale = 1.0f;
     if (arguments.read("--lod-scale", lodScale))
         viewer.getCamera()->setLODScale(lodScale);
@@ -347,8 +378,17 @@ int main(int argc, char** argv)
     // pipeline falls back to FXAA
     if (arguments.read("--taa")) { params.enableTAA = true; params.useDeferredSky = true; }
     if (arguments.read("--no-taa")) params.enableTAA = false;
+    if (noSky) params.useDeferredSky = false;  // --no-sky: no deferred sky either
     params.upscaling = upscaling;
     setupStandardPipeline(pipeline.get(), &viewer, params);
+
+    // --no-sky removes the explicitly drawn skybox camera (the deferred sky, used by
+    // TAA, is already disabled above), so only the clear color / scene remains
+    if (noSky)
+    {
+        postCamera->removeChild(skybox.get());
+        OSG_NOTICE << "[Viewer] Skybox disabled by --no-sky" << std::endl;
+    }
 
     // The sky box is drawn by its own camera after the deferred stages, so it is not part of
     // the input of TAA: its pixels would be composited on top of the resolved color without

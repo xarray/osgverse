@@ -13,6 +13,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <set>
 #include <sstream>
 #include "DracoProcessor.h"
 #include "OsgbTileCreator.h"
@@ -29,13 +30,16 @@ struct SourceObject
     osg::ref_ptr<osg::StateSet> stateSet;
     osg::ref_ptr<osg::UserDataContainer> userData;  // shallow copy of the source one
     std::string name;
+    osg::BoundingBox bbox;              // world bbox of this source object
+    size_t numTriangles;                // triangle count after collection
+    std::string metadataJson;           // nearest ancestor "MetadataJSON" user value
     std::vector<osg::Vec3> vertices, normals;
     std::vector<osg::Vec2> texcoords;
     std::vector<osg::Vec4> colors;
     std::vector<unsigned int> triangles;
     std::vector<unsigned char> border;  // 1 = vertex created by an exact tile cutting
     bool hasNormals, hasTexcoords, hasColors;
-    SourceObject() : hasNormals(false), hasTexcoords(false), hasColors(false) {}
+    SourceObject() : numTriangles(0), hasNormals(false), hasTexcoords(false), hasColors(false) {}
 };
 
 struct TileTri { int obj; unsigned int i0, i1, i2; };
@@ -66,12 +70,14 @@ struct TileNode
 class TileGeometryCollector : public osg::NodeVisitor
 {
 public:
-    TileGeometryCollector(std::vector<std::shared_ptr<SourceObject>>& objects, bool weld)
-        : _objects(objects), _weld(weld), _warned(false)
+    TileGeometryCollector(std::vector<std::shared_ptr<SourceObject>>& objects, bool weld,
+                          bool keepMetadata)
+        : _objects(objects), _weld(weld), _keepMetadata(keepMetadata), _warned(false)
     { setTraversalMode(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN); }
 
     void apply(osg::Transform& t)
     {
+        _nodes.push_back(&t);
         osg::Matrix m = currentMatrix();
         osg::MatrixTransform* mt = t.asMatrixTransform();
         if (mt) { _matrices.push_back(mt->getMatrix() * m); traverse(t); }
@@ -87,16 +93,21 @@ public:
             traverse(t);
         }
         _matrices.pop_back();
+        _nodes.pop_back();
     }
 
     void apply(osg::Group& g)
     {
+        _nodes.push_back(&g);
         _stateSets.push_back(g.getStateSet()); traverse(g); _stateSets.pop_back();
+        _nodes.pop_back();
     }
 
     void apply(osg::Geode& geode)
     {
+        _nodes.push_back(&geode);
         _stateSets.push_back(geode.getStateSet()); traverse(geode); _stateSets.pop_back();
+        _nodes.pop_back();
     }
 
     void apply(osg::Geometry& geom)
@@ -110,11 +121,42 @@ public:
 protected:
     osg::Matrix currentMatrix() const { return _matrices.empty() ? osg::Matrix() : _matrices.back(); }
     void collectGeometry(osg::Geometry& geom, osg::StateSet* ss);
+    void collectObjectMetadata(SourceObject& obj, osg::Geometry& geom);
+
+    static bool isInternalUserObject(const osg::Object* obj)
+    {   // Pipeline::setPipelineMask() stores its mask/flags as user values
+        return obj != NULL && (obj->getName() == "PipelineMask"
+                            || obj->getName() == "PipelineFlags");
+    }
+
+    bool mergeUserObjects(osg::Object* owner, std::set<const osg::Object*>& seen,
+                          std::set<std::string>& valueNames,
+                          osg::DefaultUserDataContainer* merged)
+    {
+        osg::UserDataContainer* udc = owner ? owner->getUserDataContainer() : NULL;
+        if (!udc) return false;
+        bool any = false;
+        for (unsigned int i = 0; i < udc->getNumUserObjects(); ++i)
+        {
+            osg::Object* object = udc->getUserObject(i);
+            if (!object || isInternalUserObject(object) || seen.count(object)) continue;
+            osg::ValueObject* value = object->asValueObject();
+            const std::string& key = object->getName();
+            if (value && !key.empty())
+            {   // nearest node wins for duplicated user values
+                if (valueNames.count(key)) continue;
+                valueNames.insert(key);
+            }
+            seen.insert(object); merged->addUserObject(object); any = true;
+        }
+        return any;
+    }
 
     std::vector<std::shared_ptr<SourceObject>>& _objects;
     std::vector<osg::Matrix> _matrices;
     std::vector<osg::StateSet*> _stateSets;
-    bool _weld, _warned;
+    std::vector<osg::Node*> _nodes;   // ancestor chain of the current geometry
+    bool _weld, _keepMetadata, _warned;
 };
 
 static unsigned int bitOf(float v)
@@ -362,7 +404,42 @@ void TileGeometryCollector::collectGeometry(osg::Geometry& geom, osg::StateSet* 
     if (obj->triangles.empty()) return;
 
     if (_weld) weldSourceObject(*obj);
+    obj->numTriangles = obj->triangles.size() / 3;
+    for (size_t i = 0; i + 2 < obj->triangles.size(); i += 3)
+    {
+        obj->bbox.expandBy(obj->vertices[obj->triangles[i]]);
+        obj->bbox.expandBy(obj->vertices[obj->triangles[i + 1]]);
+        obj->bbox.expandBy(obj->vertices[obj->triangles[i + 2]]);
+    }
+    if (_keepMetadata) collectObjectMetadata(*obj, geom);
     _objects.push_back(obj);
+}
+
+void TileGeometryCollector::collectObjectMetadata(SourceObject& obj, osg::Geometry& geom)
+{
+    // Nearest ancestor carrying a pre-serialized metadata JSON (BIM elements)
+    for (int i = (int)_nodes.size() - 1; i >= 0 && obj.metadataJson.empty(); --i)
+        _nodes[i]->getUserValue("MetadataJSON", obj.metadataJson);
+    if (obj.metadataJson.empty()) geom.getUserValue("MetadataJSON", obj.metadataJson);
+
+    // Nearest meaningful node name: BIM geometries are unnamed, the element Group
+    // carries the element name while "part"/"geometry" are helper nodes.
+    for (int i = (int)_nodes.size() - 1; i >= 0; --i)
+    {
+        const std::string& nodeName = _nodes[i]->getName();
+        if (!nodeName.empty() && nodeName != "geometry" && nodeName != "part")
+        { obj.name = nodeName; break; }
+    }
+    if (obj.name.empty()) obj.name = geom.getName();
+
+    // Merge ancestor + own user objects (shared references, no deep copy), the
+    // closest node winning for duplicated user-value keys
+    osg::ref_ptr<osg::DefaultUserDataContainer> merged = new osg::DefaultUserDataContainer;
+    std::set<const osg::Object*> seen; std::set<std::string> valueNames; bool any = false;
+    any |= mergeUserObjects(&geom, seen, valueNames, merged.get());
+    for (int i = (int)_nodes.size() - 1; i >= 0; --i)
+        any |= mergeUserObjects(_nodes[i], seen, valueNames, merged.get());
+    if (any) obj.userData = merged;
 }
 
 /* ------------------------------- splitting -------------------------------- */
@@ -373,13 +450,50 @@ struct EdgeCutCache
     std::map<int, std::map<std::pair<unsigned int, unsigned int>, unsigned int>> maps;
 };
 
-/* Cut triangle set with an axis-aligned plane; exact shared cut vertices. */
+/* Objects that are small enough to be kept whole: they are assigned to one side
+   of a split plane (by their bbox center) instead of being cut. */
+static bool isSnappableObject(const SourceObject& src, const OsgbTileCreator::Parameters& p)
+{
+    if (p.maxObjectTrianglesToCut > 0 && src.numTriangles <= (size_t)p.maxObjectTrianglesToCut)
+        return true;
+    if (p.maxObjectExtentToCut > 0.0f && src.bbox.valid())
+    {
+        const osg::Vec3 ext = src.bbox._max - src.bbox._min;
+        if (std::max(std::max(ext.x(), ext.y()), ext.z()) < p.maxObjectExtentToCut)
+            return true;
+    }
+    return false;
+}
+
+/* Cut triangle set with an axis-aligned plane; exact shared cut vertices.
+   Snappable objects crossing the plane are moved whole to the side of their
+   bbox center instead of being cut (no cracks are introduced, only overlap). */
 static void splitTriangleList(const std::vector<std::shared_ptr<SourceObject>>& objects,
                               const std::vector<TileTri>& tris, int axis, float q,
                               std::vector<TileTri>& left, std::vector<TileTri>& right,
-                              EdgeCutCache& cuts)
+                              EdgeCutCache& cuts, const std::vector<char>& snappable,
+                              std::set<int>* snapped)
 {
     left.clear(); right.clear();
+
+    // Objects crossing this plane that must stay whole
+    std::map<int, bool> snapSide;  // object id -> true = left side
+    for (size_t i = 0; i < tris.size(); ++i)
+    {
+        const TileTri& tri = tris[i];
+        if (snapSide.count(tri.obj) || !snappable[tri.obj]) continue;
+        const std::vector<osg::Vec3>& vs = objects[tri.obj]->vertices;
+        const float c0 = vs[tri.i0][axis], c1 = vs[tri.i1][axis], c2 = vs[tri.i2][axis];
+        const float minC = osg::minimum(osg::minimum(c0, c1), c2);
+        const float maxC = osg::maximum(osg::maximum(c0, c1), c2);
+        if (minC < q && maxC > q)
+        {
+            const osg::BoundingBox& bb = objects[tri.obj]->bbox;
+            snapSide[tri.obj] = bb.valid() ? (bb.center()[axis] <= q) : true;
+            if (snapped) snapped->insert(tri.obj);
+        }
+    }
+
     for (size_t i = 0; i < tris.size(); ++i)
     {
         const TileTri& tri = tris[i];
@@ -389,6 +503,14 @@ static void splitTriangleList(const std::vector<std::shared_ptr<SourceObject>>& 
         const osg::Vec3 vb = obj.vertices[tri.i1];
         const osg::Vec3 vc = obj.vertices[tri.i2];
         float c0 = va[axis], c1 = vb[axis], c2 = vc[axis];
+
+        std::map<int, bool>::const_iterator snap = snapSide.find(tri.obj);
+        if (snap != snapSide.end())
+        {   // Whole object goes to one side: never cut, never duplicated
+            if (snap->second) left.push_back(tri); else right.push_back(tri);
+            continue;
+        }
+
         float minC = osg::minimum(osg::minimum(c0, c1), c2);
         float maxC = osg::maximum(osg::maximum(c0, c1), c2);
         if (maxC <= q) { left.push_back(tri); continue; }
@@ -517,7 +639,8 @@ struct SplitBucket
 
 static void splitTileRecursively(TileNode& node,
                                  const std::vector<std::shared_ptr<SourceObject>>& objects,
-                                 const OsgbTileCreator::Parameters& p)
+                                 const OsgbTileCreator::Parameters& p,
+                                 const std::vector<char>& snappable, std::set<int>& snapped)
 {
     computeTileBBox(node, objects);
     if ((int)node.tris.size() <= p.maxTrianglesPerTile ||
@@ -555,7 +678,8 @@ static void splitTileRecursively(TileNode& node,
             float q = centroids[mid];
 
             std::vector<TileTri> leftTris, rightTris;
-            splitTriangleList(objects, bucket.tris, axis, q, leftTris, rightTris, cuts);
+            splitTriangleList(objects, bucket.tris, axis, q, leftTris, rightTris, cuts,
+                              snappable, &snapped);
             if (leftTris.empty() || rightTris.empty())
             { next.push_back(bucket); continue; }  // plane ineffective on this bucket
 
@@ -586,7 +710,7 @@ static void splitTileRecursively(TileNode& node,
         nameBuf << "_L" << child->depth << "_" << childIndex << "_"
                 << bucket.cx << "_" << bucket.cy << "_" << bucket.cz;
         child->tilePath = node.tilePath + nameBuf.str();
-        splitTileRecursively(*child, objects, p);
+        splitTileRecursively(*child, objects, p, snappable, snapped);
         children.push_back(child);
         childIndex++;
     }
@@ -685,14 +809,17 @@ static void compactSimplified(PartMesh& pm, const std::vector<unsigned int>& new
         pm.triangles[i] = remap[pm.triangles[i]];
 }
 
-static bool simplifyPart(PartMesh& pm, const SourceObject& src,
-                         const OsgbTileCreator::Parameters& p, float ratio)
+/* Simplify one part down to targetIndices (absolute), optionally keeping the cut
+   borders locked. Absolute targets let parent content hit a fixed budget in one pass
+   instead of halving the whole subtree several times. */
+static bool simplifyPartToTarget(PartMesh& pm,
+                                 size_t targetIndices, float maxError, bool lockBorder)
 {
     size_t idxCount = pm.triangles.size();
     if (idxCount < 12) return false;  // too small to simplify further
-    size_t target = (size_t)((double)idxCount * ratio) / 3 * 3;
+    size_t target = targetIndices / 3 * 3;
     if (target < 3) target = 3;
-    if (ratio <= 0.f || ratio >= 1.f || target >= idxCount) return false;
+    if (target >= idxCount) return false;
 
     // Pack attributes: normal(3) + uv(2) + color(4)
     bool useNormals = (!pm.normals.empty() && pm.normals.size() == pm.vertices.size());
@@ -728,19 +855,22 @@ static bool simplifyPart(PartMesh& pm, const SourceObject& src,
 
     // Explicitly lock every cut vertex: meshopt_SimplifyLockBorder alone only
     // protects simple border loops, while cut-plane corners may be 'Complex'.
+    // Parent proxies do not need exact borders and skip the locks to allow a
+    // much stronger reduction.
     std::vector<unsigned char> locks(pm.vertices.size(), 0);
-    for (size_t i = 0; i < pm.vertices.size(); ++i)
-        if (i < pm.border.size() && pm.border[i])
-            locks[i] |= meshopt_SimplifyVertex_Lock;
+    if (lockBorder)
+        for (size_t i = 0; i < pm.vertices.size(); ++i)
+            if (i < pm.border.size() && pm.border[i])
+                locks[i] |= meshopt_SimplifyVertex_Lock;
 
     std::vector<unsigned int> newTris(idxCount);
     float resultError = 0.f;
-    unsigned int options = meshopt_SimplifyLockBorder;
+    unsigned int options = lockBorder ? meshopt_SimplifyLockBorder : 0;
     size_t res = meshopt_simplifyWithAttributes(
         newTris.data(), pm.triangles.data(), idxCount,
         (const float*)pm.vertices.data(), pm.vertices.size(), sizeof(osg::Vec3),
         attrs.data(), attrFloats * sizeof(float), weights.data(), weights.size(),
-        locks.data(), target, p.lodSimplifyMaxError, options, &resultError);
+        locks.data(), target, maxError, options, &resultError);
     if (res < 3) return false;
     newTris.resize(res);
     compactSimplified(pm, newTris);
@@ -759,6 +889,7 @@ static osg::Geometry* buildPartGeometry(const PartMesh& pm, const SourceObject& 
             geom->setUserDataContainer(
                 new osg::DefaultUserDataContainer(*dudc, osg::CopyOp::SHALLOW_COPY));
     }
+    if (!src.metadataJson.empty()) geom->setUserValue("MetadataJSON", src.metadataJson);
 
     osg::Vec3Array* va = new osg::Vec3Array(pm.vertices.begin(), pm.vertices.end());
     geom->setVertexArray(va);
@@ -834,26 +965,219 @@ struct TileGeodes  // index 0 = finest ... back() = coarsest
     std::vector<osg::ref_ptr<osg::Geode>> levels;
 };
 
+static size_t countPartTriangles(const std::vector<PartMesh>& parts)
+{
+    size_t total = 0;
+    for (size_t i = 0; i < parts.size(); ++i) total += parts[i].triangles.size() / 3;
+    return total;
+}
+
+/* Internal-node proxy content: merge the subtree parts by StateSet (materials keep
+   their state; single-object separation is only needed at the finest level) and
+   simplify each merged group to a share of Parameters::parentTriangleBudget.
+   Without this, an internal node keeps (almost) the whole subtree geometry in its
+   inline content, which is what made Tile_+000_+000.osgb hundreds of MB. */
+static void buildParentParts(const TileNode& node,
+                             const std::vector<std::shared_ptr<SourceObject>>& objects,
+                             const OsgbTileCreator::Parameters& p,
+                             std::vector<PartMesh>& outParts,
+                             std::vector<std::shared_ptr<SourceObject>>& outSources)
+{
+    std::vector<PartMesh> parts;
+    buildTileParts(node, objects, parts);
+    outParts.clear(); outSources.clear();
+    if (parts.empty()) return;
+
+    const size_t budget = (p.parentTriangleBudget > 0) ? (size_t)p.parentTriangleBudget
+                                                       : (size_t)-1;
+    const size_t sourceTriangles = countPartTriangles(parts);
+    // 1. Keep the largest objects first. BIM tiles consist of thousands of tiny,
+    //    disconnected shells that meshopt cannot merge (no shared edges), so a pure
+    //    simplification leaves almost the whole subtree in the proxy. Dropping the
+    //    smallest objects is what actually bounds the far-view content.
+    std::vector<size_t> order(parts.size());
+    for (size_t i = 0; i < parts.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b)
+        { return parts[a].triangles.size() > parts[b].triangles.size(); });
+
+    std::vector<char> keep(parts.size(), 0);
+    size_t keptTriangles = 0;
+    for (size_t k = 0; k < order.size(); ++k)
+    {
+        const size_t idx = order[k];
+        const size_t triCount = parts[idx].triangles.size() / 3;
+        if (triCount == 0) continue;
+        if (keptTriangles == 0 || keptTriangles + triCount <= budget)
+        {   // the first (largest) part is always kept, even above the budget
+            keep[idx] = 1; keptTriangles += triCount;
+        }
+        else
+        {   // dropped: release its buffers immediately
+            std::vector<osg::Vec3>().swap(parts[idx].vertices);
+            std::vector<osg::Vec3>().swap(parts[idx].normals);
+            std::vector<osg::Vec2>().swap(parts[idx].texcoords);
+            std::vector<osg::Vec4>().swap(parts[idx].colors);
+            std::vector<unsigned int>().swap(parts[idx].triangles);
+            std::vector<unsigned char>().swap(parts[idx].border);
+        }
+    }
+    OSG_INFO << "[OsgbTileCreator] Parent proxy " << node.tilePath << ": keeping "
+             << keptTriangles << " of " << sourceTriangles << " triangles (budget "
+             << (p.parentTriangleBudget > 0 ? p.parentTriangleBudget : 0) << ")" << std::endl;
+
+    bool anyNormals = false, anyTexcoords = false, anyColors = false;
+    std::map<const osg::StateSet*, std::vector<size_t>> groups;
+    for (size_t i = 0; i < parts.size(); ++i)
+    {
+        if (!keep[i]) continue;
+        const SourceObject& src = *objects[parts[i].objectId];
+        groups[src.stateSet.get()].push_back(i);
+        anyNormals |= (!parts[i].normals.empty() &&
+                       parts[i].normals.size() == parts[i].vertices.size());
+        anyTexcoords |= (!parts[i].texcoords.empty() &&
+                         parts[i].texcoords.size() == parts[i].vertices.size());
+        anyColors |= (!parts[i].colors.empty() &&
+                      parts[i].colors.size() == parts[i].vertices.size());
+    }
+
+    for (std::map<const osg::StateSet*, std::vector<size_t>>::iterator itr = groups.begin();
+         itr != groups.end(); ++itr)
+    {
+        std::shared_ptr<SourceObject> src(new SourceObject);
+        src->stateSet = const_cast<osg::StateSet*>(itr->first);
+        src->name = "TileLOD";
+        PartMesh merged((int)outSources.size());
+        for (size_t k = 0; k < itr->second.size(); ++k)
+        {
+            PartMesh& part = parts[itr->second[k]];
+            const size_t vertexCount = part.vertices.size();
+            const size_t base = merged.vertices.size();
+            merged.vertices.insert(merged.vertices.end(),
+                std::make_move_iterator(part.vertices.begin()),
+                std::make_move_iterator(part.vertices.end()));
+
+            if (anyNormals)
+            {
+                if (part.normals.size() == vertexCount)
+                    merged.normals.insert(merged.normals.end(),
+                        std::make_move_iterator(part.normals.begin()),
+                        std::make_move_iterator(part.normals.end()));
+                else
+                    merged.normals.insert(merged.normals.end(), vertexCount,
+                                          osg::Vec3(0.0f, 0.0f, 1.0f));
+            }
+            if (anyTexcoords)
+            {
+                if (part.texcoords.size() == vertexCount)
+                    merged.texcoords.insert(merged.texcoords.end(),
+                        std::make_move_iterator(part.texcoords.begin()),
+                        std::make_move_iterator(part.texcoords.end()));
+                else
+                    merged.texcoords.insert(merged.texcoords.end(), vertexCount,
+                                            osg::Vec2(0.0f, 0.0f));
+            }
+            if (anyColors)
+            {
+                if (part.colors.size() == vertexCount)
+                    merged.colors.insert(merged.colors.end(),
+                        std::make_move_iterator(part.colors.begin()),
+                        std::make_move_iterator(part.colors.end()));
+                else
+                    merged.colors.insert(merged.colors.end(), vertexCount,
+                                         osg::Vec4(1.0f, 1.0f, 1.0f, 1.0f));
+            }
+            merged.border.insert(merged.border.end(), vertexCount, 0);
+            for (size_t t = 0; t < part.triangles.size(); ++t)
+                merged.triangles.push_back((unsigned int)base + part.triangles[t]);
+
+            // Release the source buffers as we go (peak memory stays flat)
+            std::vector<osg::Vec3>().swap(part.vertices);
+            std::vector<osg::Vec3>().swap(part.normals);
+            std::vector<osg::Vec2>().swap(part.texcoords);
+            std::vector<osg::Vec4>().swap(part.colors);
+            std::vector<unsigned int>().swap(part.triangles);
+            std::vector<unsigned char>().swap(part.border);
+        }
+        outSources.push_back(src);
+        outParts.push_back(std::move(merged));
+    }
+
+    if (p.parentTriangleBudget <= 0) return;  // budget disabled: keep the merged proxy
+    size_t total = countPartTriangles(outParts);
+    if (total <= budget) return;  // the selection above already fits the budget
+    const float maxError = std::max(p.lodSimplifyMaxError, 1.0f) * 100.0f;
+    for (int iter = 0; iter < 4 && total > budget; ++iter)
+    {
+        const size_t before = total;
+        for (size_t i = 0; i < outParts.size(); ++i)
+        {
+            const size_t partTris = outParts[i].triangles.size() / 3;
+            if (partTris < 4) continue;
+            size_t targetTris = (size_t)((double)budget * (double)partTris / (double)total);
+            if (targetTris < 4) targetTris = 4;
+            simplifyPartToTarget(outParts[i], targetTris * 3, maxError, false);
+        }
+        total = countPartTriangles(outParts);
+        if (total >= before) break;
+    }
+    OSG_INFO << "[OsgbTileCreator] Parent proxy " << node.tilePath << " simplified to "
+             << total << " triangles (budget " << budget << ")" << std::endl;
+}
+
 static TileGeodes buildTileLods(const TileNode& node,
                                 const std::vector<std::shared_ptr<SourceObject>>& objects,
                                 const OsgbTileCreator::Parameters& p)
 {
+    TileGeodes result;
+    if (!node.children.empty())
+    {   // Internal node: one far-view proxy instead of the whole subtree
+        std::vector<PartMesh> parts;
+        std::vector<std::shared_ptr<SourceObject>> sources;
+        buildParentParts(node, objects, p, parts, sources);
+        if (!parts.empty())
+            result.levels.push_back(buildTileGeode(parts, sources, p.withDraco));
+        return result;
+    }
+
+    // Leaf tile: full-resolution level + coarser LOD levels for far views. Coarse
+    // levels must also drop the smallest objects: BIM leaves consist of thousands of
+    // disconnected shells that meshopt cannot merge, so simplification alone barely
+    // changes their size.
     std::vector<PartMesh> parts;
     buildTileParts(node, objects, parts);
-
-    TileGeodes result;
     result.levels.push_back(buildTileGeode(parts, objects, p.withDraco));
-    for (int k = 1; k < p.maxLodLevels; ++k)
+    size_t total = countPartTriangles(parts);
+    for (int k = 1; k < p.maxLodLevels && p.lodSimplifyRatio > 0.f &&
+                    p.lodSimplifyRatio < 1.f; ++k)
     {
-        bool any = false;
-        size_t total = 0;
+        const size_t targetTris = (size_t)((double)total * p.lodSimplifyRatio);
+        if (targetTris < 4) break;
+        const size_t selectLimit = targetTris * 3 / 2;  // leave room for simplification
+        std::vector<size_t> order(parts.size());
+        for (size_t i = 0; i < parts.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b)
+            { return parts[a].triangles.size() > parts[b].triangles.size(); });
+
+        std::vector<PartMesh> kept; size_t keptTriangles = 0;
+        for (size_t o = 0; o < order.size(); ++o)
+        {
+            const size_t idx = order[o];
+            const size_t triCount = parts[idx].triangles.size() / 3;
+            if (triCount == 0) continue;
+            if (keptTriangles + triCount <= selectLimit || kept.empty())
+            { kept.push_back(std::move(parts[idx])); keptTriangles += triCount; }
+        }
+        parts.swap(kept);
+        if (parts.empty() || keptTriangles == 0) break;
+
         for (size_t i = 0; i < parts.size(); ++i)
         {
-            if (simplifyPart(parts[i], *objects[parts[i].objectId], p, p.lodSimplifyRatio))
-                any = true;
-            total += parts[i].triangles.size();
+            const size_t partTris = parts[i].triangles.size() / 3;
+            size_t share = (size_t)((double)targetTris * (double)partTris / (double)keptTriangles);
+            if (share < 4) share = 4;
+            simplifyPartToTarget(parts[i], share * 3, p.lodSimplifyMaxError, true);
         }
-        if (!any) break;
+        total = countPartTriangles(parts);
         result.levels.push_back(buildTileGeode(parts, objects, p.withDraco));
         if ((int)total < p.minTrianglesPerLod) break;
     }
@@ -978,7 +1302,7 @@ static bool writeTileRecursively(OsgbTileCreator& creator, TileNode& node,
 namespace osgVerse
 {
 
-OsgbTileCreator::OsgbTileCreator() : _numTiles(0), _numTriangles(0)
+OsgbTileCreator::OsgbTileCreator() : _numTiles(0), _numTriangles(0), _numSnappedObjects(0)
 {}
 
 OsgbTileCreator::~OsgbTileCreator()
@@ -987,7 +1311,7 @@ OsgbTileCreator::~OsgbTileCreator()
 bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
                           const std::string& rootTileName)
 {
-    _numTiles = 0; _numTriangles = 0; _rootFileName.clear();
+    _numTiles = 0; _numTriangles = 0; _rootFileName.clear(); _numSnappedObjects = 0;
     if (scene == NULL)
     {
         OSG_WARN << "[OsgbTileCreator] Invalid input scene" << std::endl;
@@ -996,7 +1320,7 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
 
     // 1. Collect independent objects
     std::vector<std::shared_ptr<SourceObject>> objects;
-    TileGeometryCollector collector(objects, _params.weldVertices);
+    TileGeometryCollector collector(objects, _params.weldVertices, _params.keepObjectMetadata);
     scene->accept(collector);
     if (objects.empty())
     {
@@ -1007,10 +1331,31 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
     {
         std::ostringstream os; os << "[OsgbTileCreator] Collected " << objects.size()
             << " objects, " << std::flush;
-        size_t nv = 0, nt = 0;
+        size_t nv = 0, nt = 0, nMeta = 0;
         for (size_t i = 0; i < objects.size(); ++i)
-        { nv += objects[i]->vertices.size(); nt += objects[i]->triangles.size() / 3; }
-        os << nv << " vertices, " << nt << " triangles" << std::endl;
+        {
+            nv += objects[i]->vertices.size(); nt += objects[i]->triangles.size() / 3;
+            if (!objects[i]->metadataJson.empty()) nMeta++;
+        }
+        os << nv << " vertices, " << nt << " triangles";
+        if (nMeta > 0) os << ", " << nMeta << " with MetadataJSON";
+        os << std::endl; std::cerr << os.str();
+    }
+
+    // Objects small enough to stay whole across split planes
+    std::vector<char> snappable(objects.size(), 0);
+    size_t numSnappable = 0;
+    for (size_t i = 0; i < objects.size(); ++i)
+    {
+        snappable[i] = isSnappableObject(*objects[i], _params) ? 1 : 0;
+        numSnappable += snappable[i];
+    }
+    std::set<int> snappedObjects;
+    if (_params.maxObjectTrianglesToCut > 0 || _params.maxObjectExtentToCut > 0.0f)
+    {
+        std::ostringstream os; os << "[OsgbTileCreator] Object snapping: " << numSnappable
+            << " objects (" << _params.maxObjectTrianglesToCut << " triangles / "
+            << _params.maxObjectExtentToCut << " m limits)" << std::endl;
         std::cerr << os.str();
     }
 
@@ -1050,15 +1395,22 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
     }
 
     // Assign triangles to top cells by centroid: no cutting at the top level, every
-    // triangle belongs to exactly one pyramid, so neighbouring top tiles never crack
+    // triangle belongs to exactly one pyramid, so neighbouring top tiles never crack.
+    // Snappable objects are assigned by their bbox center so they stay in one cell.
     std::vector<std::vector<TileTri>> topTris(grid.cells.size());
     for (size_t i = 0; i < allTris.size(); ++i)
     {
-        const std::vector<osg::Vec3>& vs = objects[allTris[i].obj]->vertices;
+        const SourceObject& src = *objects[allTris[i].obj];
+        const std::vector<osg::Vec3>& vs = src.vertices;
         const osg::Vec3& a = vs[allTris[i].i0];
         const osg::Vec3& b = vs[allTris[i].i1];
         const osg::Vec3& c = vs[allTris[i].i2];
-        int idx = grid.cellIndexAt((a.x() + b.x() + c.x()) / 3.f, (a.y() + b.y() + c.y()) / 3.f);
+        int idx;
+        if (snappable[allTris[i].obj] && src.bbox.valid())
+            idx = grid.cellIndexAt(src.bbox.center().x(), src.bbox.center().y());
+        else
+            idx = grid.cellIndexAt((a.x() + b.x() + c.x()) / 3.f,
+                                   (a.y() + b.y() + c.y()) / 3.f);
         if (idx < 0) idx = 0;
         topTris[idx].push_back(allTris[i]);
     }
@@ -1078,14 +1430,23 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
         root->tris.swap(topTris[c]);
         OSG_NOTICE << "[OsgbTileCreator] Root tile " << root->tilePath << ": "
                    << root->tris.size() << " triangles" << std::endl;
-        splitTileRecursively(*root, objects, _params);
-        if (!writeTileRecursively(*this, *root, objects, outputDir, _params)) return false;
+        splitTileRecursively(*root, objects, _params, snappable, snappedObjects);
+        if (!writeTileRecursively(*this, *root, objects, outputDir, _params))
+            return false;
         _rootFileNames.push_back(osgDB::concatPaths(outputDir, root->tilePath + ".osgb"));
+        if (_params.maxRootTiles > 0 && (int)_rootFileNames.size() >= _params.maxRootTiles)
+        {
+            OSG_NOTICE << "[OsgbTileCreator] Stopped after " << _rootFileNames.size()
+                       << " root tiles (maxRootTiles)" << std::endl;
+            break;
+        }
     }
     _rootFileName = _rootFileNames.empty() ? std::string() : _rootFileNames.front();
+    _numSnappedObjects = (int)snappedObjects.size();
     OSG_NOTICE << "[OsgbTileCreator] Finished: " << _numTiles << " tile files, "
                << _numTriangles << " source triangles, " << _rootFileNames.size()
-               << " root tiles => " << _rootFileName << std::endl;
+               << " root tiles, " << _numSnappedObjects << " objects kept whole => "
+               << _rootFileName << std::endl;
     return true;
 }
 

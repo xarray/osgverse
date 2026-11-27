@@ -136,6 +136,10 @@ public:
         // Traverse first to generate materials
         osgVerse::NodeVisitorEx::apply(geometry);
 
+        // Optional 3D Tiles per-feature id (one batch per geometry node)
+        int batchId = -1;
+        const bool hasBatchId = geometry.getUserValue("BatchId", batchId);
+
         // Get vertex attribute buffers/accessors
         int posID = -1, normID = -1, colID = -1, uv0ID = -1, uv1ID = -1; size_t vSize = 0;
         osg::Vec3Array* va = dynamic_cast<osg::Vec3Array*>(geometry.getVertexArray());
@@ -175,7 +179,9 @@ public:
 
         std::vector<tinygltf::Value> extraStrings; std::map<std::string, tinygltf::Value> extraObj;
         for (size_t i = 0; i < _extraStringList.size(); ++i) extraStrings.push_back(tinygltf::Value(_extraStringList[i]));
-        if (!extraStrings.empty()) { extraObj["descriptions"] = tinygltf::Value(extraStrings); gltfNode.extras = tinygltf::Value(extraObj); }
+        if (!extraStrings.empty()) extraObj["descriptions"] = tinygltf::Value(extraStrings);
+        if (hasBatchId) extraObj["batchId"] = tinygltf::Value(batchId);
+        if (!extraObj.empty()) gltfNode.extras = tinygltf::Value(extraObj);
 
         osg::Matrix matrix; if (_matrixStack.size() > 0) matrix = _matrixStack.back();
         gltfNode.matrix.assign(matrix.ptr(), matrix.ptr() + 16);
@@ -234,10 +240,18 @@ public:
 
         tinygltf::Primitive& primitive = gltfMesh.primitives.back();
         primitive.mode = TINYGLTF_MODE_TRIANGLES;
+        int batchID = -1;
+        if (hasBatchId && vSize > 0)
+        {   // Constant _BATCHID for this node, as expected by b3dm batch tables
+            std::vector<float> batchIds(vSize, (float)batchId);
+            NEW_V_BUFFER(batchID, batchIds, float, TINYGLTF_TYPE_SCALAR,
+                         TINYGLTF_COMPONENT_TYPE_FLOAT);
+        }
         {
 #endif
             primitive.attributes.clear(); primitive.targets.clear();
             if (posID >= 0) primitive.attributes["POSITION"] = posID;
+            if (batchID >= 0) primitive.attributes["_BATCHID"] = batchID;
             if (normID >= 0) primitive.attributes["NORMAL"] = normID;
             if (colID >= 0) primitive.attributes["COLOR"] = colID;
             if (uv0ID >= 0) primitive.attributes["TEXCOORD_0"] = uv0ID;

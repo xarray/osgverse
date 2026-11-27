@@ -42,10 +42,12 @@
 #include <queue>
 #include <set>
 #include <map>
+#include <fstream>
 #include <cstring>
 #include <cctype>
 #include <ghc/filesystem.hpp>
 #include <nanoid/nanoid.h>
+#include <3rdparty/picojson.h>
 
 #include <VerseCommon.h>
 #include <pipeline/Global.h>
@@ -180,6 +182,10 @@ static void initRuntime(int argc, char** argv)
     const char* meshLoaders[] = { "verse_gltf", "verse_gltf", "verse_gltf", "verse_fbx", "verse_mesh" };
     for (size_t i = 0; i < sizeof(meshExtensions) / sizeof(meshExtensions[0]); ++i)
         registry->addFileExtensionAlias(meshExtensions[i], meshLoaders[i]);
+    const char* bimExtensions[] = { "rvt", "rfa", "ifc", "ifczip", "nwc", "nwd", "nwf",
+                                    "dwg", "dxf", "svf" };
+    for (size_t i = 0; i < sizeof(bimExtensions) / sizeof(bimExtensions[0]); ++i)
+        registry->addFileExtensionAlias(bimExtensions[i], "verse_bim");
     registry->setReadFileCallback(new osgVerse::GlobalReadFileCallback(
         osgVerse::defaultInitParameters()));
 
@@ -298,13 +304,39 @@ protected:
     std::vector<std::string>& _refs;
 };
 
-static int verifyTiles(const std::string& dir, const std::string& rootName)
+class TileMetadataCollector : public osg::NodeVisitor
+{
+public:
+    TileMetadataCollector() : osg::NodeVisitor(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN),
+                              numGeometries(0), numWithMetadata(0), numNamed(0),
+                              numProperties(0) {}
+
+    void apply(osg::Geometry& geom)
+    {
+        numGeometries++;
+        std::string text;
+        if (geom.getUserValue("MetadataJSON", text) && !text.empty()) numWithMetadata++;
+        if (!geom.getName().empty()) numNamed++;
+        osg::UserDataContainer* udc = geom.getUserDataContainer();
+        if (udc) for (unsigned int i = 0; i < udc->getNumUserObjects(); ++i)
+        {
+            osg::Object* object = udc->getUserObject(i);
+            if (object && object->getName().find('.') != std::string::npos)
+                numProperties++;  // flattened "Pset.Property" user value
+        }
+    }
+
+    int numGeometries, numWithMetadata, numNamed, numProperties;
+};
+
+static int verifyTiles(const std::string& dir, const std::string& rootName, bool checkBorders)
 {
     std::vector<std::string> queue;
     std::set<std::string> visited;
     std::map<std::string, std::set<VertexKey>> vertices;
     queue.push_back(rootName);
     int numRefs = 0, numMissing = 0;
+    int numGeometries = 0, numWithMetadata = 0, numNamed = 0, printedMeta = 0;
     while (!queue.empty())
     {
         std::string name = queue.back(); queue.pop_back();
@@ -316,6 +348,13 @@ static int verifyTiles(const std::string& dir, const std::string& rootName)
         std::set<VertexKey> keys;
         VertexKeyCollector vkc(keys); node->accept(vkc);
         vertices[name] = keys;
+        TileMetadataCollector tmc; node->accept(tmc);
+        numGeometries += tmc.numGeometries;
+        numWithMetadata += tmc.numWithMetadata;
+        numNamed += tmc.numNamed;
+        if (tmc.numWithMetadata > 0 && printedMeta++ < 5)
+            std::cout << "  [meta] " << name << ": " << tmc.numWithMetadata << "/"
+                      << tmc.numGeometries << " geometries carry MetadataJSON\n";
         std::vector<std::string> refs;
         PlodRefCollector prc(refs); node->accept(prc);
         numRefs += (int)refs.size();
@@ -372,6 +411,10 @@ static int verifyTiles(const std::string& dir, const std::string& rootName)
     // Every LOD file of a tile must keep all of its shared border vertices
     size_t checked = 0, missingBorder = 0;
     int printed = 0;
+    if (!checkBorders)
+        std::cout << "[Verify] Border-vertex check disabled (object snapping can make "
+                     "vertex positions coincide across tiles)\n";
+    else
     for (std::map<VertexKey, std::set<std::string>>::const_iterator itr = shared.begin();
         itr != shared.end(); ++itr)
     {
@@ -403,11 +446,13 @@ static int verifyTiles(const std::string& dir, const std::string& rootName)
               << ", shared border vertices=" << numShared
               << ", LOD border checks=" << checked
               << ", lost=" << missingBorder << "\n";
+    std::cout << "[Verify] geometries=" << numGeometries << ", with MetadataJSON="
+              << numWithMetadata << ", named=" << numNamed << "\n";
     bool noSplit = (leafBases.size() <= 1);  // no spatial split: no borders to check
     if (noSplit) std::cout << "[Verify] No spatial split, checking file references only\n";
     if (numRefs == 0) std::cout << "[Verify] Single tile, no PagedLOD references to follow\n";
-    bool ok = (numMissing == 0 && missingBorder == 0 &&
-               (numRefs == 0 || noSplit || numShared > 0));
+    bool ok = (numMissing == 0 &&
+               (!checkBorders || (missingBorder == 0 && (numRefs == 0 || noSplit || numShared > 0))));
     std::cout << "[Verify] " << (ok ? "PASSED" : "FAILED") << "\n";
     return ok ? 0 : 1;
 }
@@ -546,6 +591,226 @@ static int verifyGaussianTiles(const std::string& dir, const std::string& rootNa
     return ok ? 0 : 1;
 }
 
+/* ------------------------------- b3dm checks ------------------------------ */
+
+struct B3dmHeaderInfo
+{
+    bool ok;
+    unsigned int length, featureJsonSize, batchJsonSize;
+    int batchLength, userDataEntries, entriesWithGuid;
+    std::string magic, featureTable, batchTable;
+    std::vector<std::string> entrySummaries;
+    B3dmHeaderInfo() : ok(false), length(0), featureJsonSize(0), batchJsonSize(0),
+                       batchLength(0), userDataEntries(0), entriesWithGuid(0) {}
+};
+
+static B3dmHeaderInfo readB3dmHeader(const std::string& file)
+{
+    B3dmHeaderInfo info;
+    std::ifstream in(file.c_str(), std::ios::in | std::ios::binary);
+    if (!in) return info;
+
+    char header[28] = { 0 };
+    if (!in.read(header, 28)) return info;
+    info.magic.assign(header, 4);
+    if (info.magic != "b3dm") return info;
+    unsigned int featureBin = 0, batchBin = 0;
+    memcpy(&info.length, header + 8, 4);
+    memcpy(&info.featureJsonSize, header + 12, 4);
+    memcpy(&featureBin, header + 16, 4);
+    memcpy(&info.batchJsonSize, header + 20, 4);
+    memcpy(&batchBin, header + 24, 4);
+
+    if (info.featureJsonSize > 0)
+    {
+        info.featureTable.resize(info.featureJsonSize);
+        if (!in.read(&info.featureTable[0], info.featureJsonSize)) return info;
+    }
+    if (featureBin > 0) in.seekg(featureBin, std::ios::cur);
+    if (info.batchJsonSize > 0)
+    {
+        info.batchTable.resize(info.batchJsonSize);
+        if (!in.read(&info.batchTable[0], info.batchJsonSize)) return info;
+    }
+    info.ok = true;
+
+    picojson::value table;
+    if (!info.featureTable.empty() && picojson::parse(table, info.featureTable).empty() &&
+        table.is<picojson::object>() && table.contains("BATCH_LENGTH"))
+    {
+        picojson::value& value = table.get("BATCH_LENGTH");
+        if (value.is<double>()) info.batchLength = (int)value.get<double>();
+    }
+    if (info.batchTable.empty() || !picojson::parse(table, info.batchTable).empty() ||
+        !table.is<picojson::object>()) return info;
+
+    picojson::object& batch = table.get<picojson::object>();
+    picojson::array* entries = NULL;
+    picojson::object::iterator userData = batch.find("user_data");
+    if (userData != batch.end() && userData->second.is<picojson::array>())
+        entries = &userData->second.get<picojson::array>();
+    else
+    {
+        for (picojson::object::iterator itr = batch.begin(); itr != batch.end(); ++itr)
+            if (itr->second.is<picojson::array>())
+            { entries = &itr->second.get<picojson::array>(); break; }
+    }
+    if (!entries) return info;
+
+    info.userDataEntries = (int)entries->size();
+    for (size_t i = 0; i < entries->size(); ++i)
+    {
+        picojson::value& entry = (*entries)[i];
+        if (!entry.is<picojson::object>()) continue;
+        picojson::object& object = entry.get<picojson::object>();
+        std::string summary;
+        if (object.count("guid") && object["guid"].is<std::string>()) info.entriesWithGuid++;
+        if (info.entrySummaries.size() < 3)
+        {
+            const char* keys[] = { "guid", "name", "category", "level", "typeName" };
+            for (size_t k = 0; k < sizeof(keys) / sizeof(keys[0]); ++k)
+            {
+                picojson::object::iterator itr = object.find(keys[k]);
+                if (itr == object.end() || !itr->second.is<std::string>()) continue;
+                if (!summary.empty()) summary += ", ";
+                summary += std::string(keys[k]) + "=" + itr->second.get<std::string>();
+            }
+            info.entrySummaries.push_back(summary.empty() ? std::string("(no identity fields)")
+                                                          : summary);
+        }
+    }
+    return info;
+}
+
+static int runB3dmInfo(osg::ArgumentParser& arguments)
+{
+    bool readBack = arguments.read("--read");
+    std::vector<std::string> pos = gatherPositional(arguments);
+    if (pos.empty())
+    {
+        std::cout << "Usage: " << arguments.getApplicationName()
+                  << " b3dm-info <file.b3dm...> [--read]\n";
+        return 1;
+    }
+
+    int failed = 0;
+    for (size_t i = 0; i < pos.size(); ++i)
+    {
+        B3dmHeaderInfo info = readB3dmHeader(pos[i]);
+        if (!info.ok)
+        { std::cout << "[b3dm] Cannot read b3dm header: " << pos[i] << "\n"; failed++; continue; }
+
+        std::cout << "[b3dm] " << osgDB::getSimpleFileName(pos[i])
+                  << ": length=" << info.length << ", ftJson=" << info.featureJsonSize
+                  << ", btJson=" << info.batchJsonSize << ", BATCH_LENGTH=" << info.batchLength
+                  << ", user_data=" << info.userDataEntries
+                  << ", with guid=" << info.entriesWithGuid << "\n";
+        for (size_t e = 0; e < info.entrySummaries.size(); ++e)
+            std::cout << "    [" << e << "] " << info.entrySummaries[e] << "\n";
+
+        if (readBack)
+        {   // prove the runtime path: b3dm -> GLB -> OSG with batch metadata attached
+            osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(pos[i] + ".verse_tiles");
+            if (!node.valid())
+            { std::cout << "    read-back: FAILED to load\n"; failed++; continue; }
+            TileMetadataCollector tmc; node->accept(tmc);
+            std::cout << "    read-back: " << tmc.numWithMetadata << "/" << tmc.numGeometries
+                      << " geometries with MetadataJSON, " << tmc.numProperties
+                      << " flattened property values\n";
+        }
+    }
+    return failed == 0 ? 0 : 1;
+}
+
+static void collectTilesetUris(const picojson::value& tile, std::vector<std::string>& uris)
+{
+    if (!tile.is<picojson::object>()) return;
+    picojson::object& object = const_cast<picojson::value&>(tile).get<picojson::object>();
+    picojson::object::iterator content = object.find("content");
+    if (content != object.end() && content->second.is<picojson::object>())
+    {
+        picojson::object& c = content->second.get<picojson::object>();
+        const char* keys[] = { "uri", "url" };
+        for (size_t i = 0; i < 2; ++i)
+        {
+            picojson::object::iterator itr = c.find(keys[i]);
+            if (itr != c.end() && itr->second.is<std::string>())
+            { uris.push_back(itr->second.get<std::string>()); break; }
+        }
+    }
+    picojson::object::iterator children = object.find("children");
+    if (children != object.end() && children->second.is<picojson::array>())
+    {
+        picojson::array& array = children->second.get<picojson::array>();
+        for (size_t i = 0; i < array.size(); ++i) collectTilesetUris(array[i], uris);
+    }
+}
+
+/* Walk a tileset.json and check every b3dm content: BATCH_LENGTH > 0 and one
+   user_data entry per batch. This is the headless "did the properties survive"
+   gate for the 3D Tiles output. */
+static int runVerify3dtiles(osg::ArgumentParser& arguments)
+{
+    std::vector<std::string> pos = gatherPositional(arguments);
+    if (pos.empty())
+    {
+        std::cout << "Usage: " << arguments.getApplicationName()
+                  << " verify-3dtiles <tileset.json | tile_dir>\n";
+        return 1;
+    }
+
+    std::string tilesetFile = pos[0];
+    if (osgDB::getLowerCaseFileExtension(tilesetFile) != "json")
+        tilesetFile = osgDB::concatPaths(tilesetFile, "tileset.json");
+    std::ifstream in(tilesetFile.c_str());
+    if (!in) { std::cout << "[Verify3dtiles] Cannot open " << tilesetFile << "\n"; return 1; }
+
+    picojson::value document; std::string error = picojson::parse(document, in);
+    if (!error.empty() || !document.is<picojson::object>() || !document.contains("root"))
+    {
+        std::cout << "[Verify3dtiles] Invalid tileset: " << error << "\n"; return 1;
+    }
+
+    std::vector<std::string> uris;
+    collectTilesetUris(document.get("root"), uris);
+    std::string baseDir = osgDB::getFilePath(tilesetFile);
+    int b3dmCount = 0, okTiles = 0, badTiles = 0, entries = 0, withGuid = 0, printed = 0;
+    for (size_t i = 0; i < uris.size(); ++i)
+    {
+        const std::string& uri = uris[i];
+        if (osgDB::getLowerCaseFileExtension(uri) == "json") continue;  // nested tileset
+        std::string path = osgDB::isAbsolutePath(uri) ? uri : osgDB::concatPaths(baseDir, uri);
+        B3dmHeaderInfo info = readB3dmHeader(path);
+        b3dmCount++;
+        if (!info.ok)
+        { badTiles++; std::cout << "  [bad] " << uri << ": unreadable b3dm\n"; continue; }
+
+        bool good = (info.batchLength > 0 && info.userDataEntries == info.batchLength);
+        if (good) okTiles++; else
+        {
+            badTiles++;
+            std::cout << "  [bad] " << uri << ": BATCH_LENGTH=" << info.batchLength
+                      << ", user_data=" << info.userDataEntries << "\n";
+        }
+        entries += info.userDataEntries; withGuid += info.entriesWithGuid;
+        if (printed++ < 5)
+        {
+            std::cout << "  [tile] " << uri << ": BATCH_LENGTH=" << info.batchLength
+                      << ", user_data=" << info.userDataEntries
+                      << ", with guid=" << info.entriesWithGuid;
+            if (!info.entrySummaries.empty()) std::cout << " (" << info.entrySummaries[0] << ")";
+            std::cout << "\n";
+        }
+    }
+
+    std::cout << "[Verify3dtiles] b3dm contents=" << b3dmCount << ", ok=" << okTiles
+              << ", bad=" << badTiles << ", user_data entries=" << entries
+              << ", with guid=" << withGuid << "\n";
+    bool ok = (b3dmCount > 0 && badTiles == 0);
+    std::cout << "[Verify3dtiles] " << (ok ? "PASSED" : "FAILED") << "\n";
+    return ok ? 0 : 1;
+}
+
 /* ----------------------------- command helpers ---------------------------- */
 
 static void printShortUsage(osg::ArgumentParser& arguments, const std::string& command)
@@ -596,6 +861,10 @@ static bool exportTo3dtiles(osg::ArgumentParser& arguments,
     osgVerse::SaveScene3dtiles::Parameters p3;
     if (defaultOsgbContent || arguments.read("--3dtiles-osgb"))
         p3.format = osgVerse::SaveScene3dtiles::OSGB_CONTENT;  // payload not expressible as b3dm
+    if (arguments.read("--batch-table")) p3.writeBatchTable = true;
+    std::string tableName;
+    if (arguments.read("--batch-table-name", tableName) && !tableName.empty())
+        p3.batchTableName = tableName;
     double lon = 0.0, lat = 0.0, h = 0.0;
     if (arguments.read("--origin", lon, lat, h))
     { p3.hasOrigin = true; p3.lonDeg = lon; p3.latDeg = lat; p3.heightM = h; }
@@ -628,13 +897,21 @@ static int runCreate(osg::ArgumentParser& arguments)
     if (arguments.read("--no-weld")) params.weldVertices = false;
     if (arguments.read("--draco")) params.withDraco = true;
     if (arguments.read("--octree")) params.useOctree = true;
+    if (arguments.read("--object-properties")) params.keepObjectMetadata = true;
+    if (arguments.read("--object-snap-tris", tmp) && tmp > 0) params.maxObjectTrianglesToCut = tmp;
+    if (arguments.read("--object-snap-size", tmpf) && tmpf > 0.0f) params.maxObjectExtentToCut = tmpf;
+    if (arguments.read("--max-roots", tmp) && tmp > 0) params.maxRootTiles = tmp;
+    if (arguments.read("--parent-tris", tmp)) params.parentTriangleBudget = tmp;
+    bool bimMetadata = arguments.read("--bim-metadata");
     if (!readTopGridOptions(arguments, params.topGrid)) return 1;
     bool noView = arguments.read("--no-view");
 
     std::vector<std::string> pos = gatherPositional(arguments);
     if (pos.size() < 2) { printShortUsage(arguments, "create"); return 1; }
 
-    osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(pos[0]);
+    osg::ref_ptr<osgDB::Options> readOptions = new osgDB::Options;
+    if (bimMetadata) readOptions->setPluginStringData("MetadataJson", "1");
+    osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(pos[0], readOptions.get());
     if (!node.valid()) { std::cout << "[Error] Cannot read " << pos[0] << "\n"; return 1; }
 
     osg::ref_ptr<osgVerse::OsgbTileCreator> creator = new osgVerse::OsgbTileCreator;
@@ -646,7 +923,8 @@ static int runCreate(osg::ArgumentParser& arguments)
     }
     std::cout << creator->getNumTiles() << " tile files created ("
               << creator->getNumTriangles() << " source triangles, "
-              << creator->getRootTileFileNames().size() << " root tiles)\n";
+              << creator->getRootTileFileNames().size() << " root tiles, "
+              << creator->getNumSnappedObjects() << " objects kept whole)\n";
     if (!exportTo3dtiles(arguments, creator->getRootTileFileNames(), false)) return 1;
     if (noView) return 0;
 
@@ -773,6 +1051,10 @@ static int runSave3dtiles(osg::ArgumentParser& arguments)
     bool noView = arguments.read("--no-view");
     osgVerse::SaveScene3dtiles::Parameters p3;
     if (arguments.read("--3dtiles-osgb")) p3.format = osgVerse::SaveScene3dtiles::OSGB_CONTENT;
+    if (arguments.read("--batch-table")) p3.writeBatchTable = true;
+    std::string tableName;
+    if (arguments.read("--batch-table-name", tableName) && !tableName.empty())
+        p3.batchTableName = tableName;
     double lon = 0.0, lat = 0.0, h = 0.0;
     if (arguments.read("--origin", lon, lat, h))
     { p3.hasOrigin = true; p3.lonDeg = lon; p3.latDeg = lat; p3.heightM = h; }
@@ -962,7 +1244,9 @@ static int runVerify(osg::ArgumentParser& arguments, bool gaussian)
         rootName = findGaussianRootFile(pos[0], "GaussianTile_+000_+000");
     else
         rootName = "Tile_+000_+000.osgb";
-    return gaussian ? verifyGaussianTiles(pos[0], rootName) : verifyTiles(pos[0], rootName);
+    bool checkBorders = !arguments.read("--no-border-check");
+    return gaussian ? verifyGaussianTiles(pos[0], rootName)
+                    : verifyTiles(pos[0], rootName, checkBorders);
 }
 
 /* --------------------------------- usage ---------------------------------- */
@@ -982,6 +1266,8 @@ static void setupUsage(osg::ArgumentParser& arguments)
         "  gaussian        Create a tiled osgb pyramid from a 3DGS model (GaussianTileCreator)\n"
         "  verify          Check PagedLOD references and LOD border vertices of mesh tiles\n"
         "  verify-gaussian Check PagedLOD references and LOD splat chains of gaussian tiles\n"
+        "  verify-3dtiles  Check b3dm contents of a tileset: BATCH_LENGTH vs user_data entries\n"
+        "  b3dm-info       Dump b3dm header/tables and the first feature entries\n"
         "  adj             Build adjacency LODs of an existing tile pyramid (TileOptimizer)\n"
         "  top             Build ground level tiles of an existing tile pyramid (TileOptimizer)\n"
         "  opt             Batch re-save tiles with Draco geometry and optimized textures\n"
@@ -994,6 +1280,14 @@ static void setupUsage(osg::ArgumentParser& arguments)
         "--tri-per-tile N (default 10000) --min-tris N (500) --max-level N (8) "
         "--lod-levels N (4) --min-lod-tris N (64) --lod-ratio R (0.5) "
         "--lod-max-error E (1.0) --pixel P (512) --no-weld --draco --octree --no-view. "
+        "Object-preserving mode (BIM/RVT): --object-properties copies ancestor UserData, "
+        "element name and the MetadataJSON user value onto every tile Drawable; "
+        "--object-snap-tris N keeps objects with <= N triangles whole (not cut by a plane); "
+        "--object-snap-size S keeps objects smaller than S metres whole; --bim-metadata asks "
+        "the BIM reader for MetadataJSON (on by default in the plugin); --max-roots N stops "
+        "after N top-level pyramids (incremental generation / huge-model testing); "
+        "--parent-tris N (10000) is the triangle budget of internal-node proxy content, "
+        "0 keeps the old whole-subtree inline content (very large root tiles). "
         "Top-level NxM grid (oblique-photography style, shared with vector/gaussian): "
         "--top-grid auto|geo|manual|single (default single) --top-per-root N (auto mode "
         "item count per root) --top-grid-manual X Y (manual mode) --geo-cell LON LAT "
@@ -1001,7 +1295,9 @@ static void setupUsage(osg::ArgumentParser& arguments)
         "3D Tiles export: --3dtiles <dir> converts every tile to b3dm (GLB, Z-up, declared "
         "by asset.gltfUpAxis) with tileset.json; --origin <lon> <lat> <h> adds an "
         "ENU->ECEF transform for georeferencing; --3dtiles-osgb keeps osgb tile URIs "
-        "instead of b3dm conversion.");
+        "instead of b3dm conversion; --batch-table writes a b3dm batch table with one "
+        "\"user_data\" entry per Drawable (BIM properties, _BATCHID per node); "
+        "--batch-table-name KEY overrides the array name.");
     usage->addCommandLineOption("gaussian <input_splats> <output_dir> [options]",
         "Create tiles from a 3D Gaussian model (ply/splat/spz/ksplat/sog/lcc/lcc2), then open "
         "the result. Splats are cut by center (quadtree in X/Y, or --octree for X/Y/Z) and "
@@ -1040,11 +1336,22 @@ static void setupUsage(osg::ArgumentParser& arguments)
     usage->addCommandLineOption("verify <tile_dir> [root_name]",
         "Load the root tile (default Tile_+000_+000.osgb), follow every PagedLOD reference and "
         "report unreadable files, shared cut-plane vertices across leaf tiles and whether all "
-        "LOD levels keep those border vertices.");
+        "LOD levels keep those border vertices. --no-border-check skips the border test, which "
+        "can report false positives when object snapping makes vertex positions coincide "
+        "across tiles.");
     usage->addCommandLineOption("verify-gaussian <tile_dir> [root_name]",
         "Load the root gaussian tile (default GaussianTile_+000_+000.osgb, or the payload "
         "root when --format was used), follow every PagedLOD reference and check that each "
         "LOD chain has a monotonic splat count and that no payload file is empty.");
+    usage->addCommandLineOption("verify-3dtiles <tileset.json | tile_dir>",
+        "Walk every content URI of the tileset and check its b3dm header: BATCH_LENGTH must "
+        "be > 0 and equal to the number of user_data batch-table entries. Prints the first "
+        "feature identities; exit code 1 on any bad tile.");
+    usage->addCommandLineOption("b3dm-info <file.b3dm...> [--read]",
+        "Dump b3dm header sizes, BATCH_LENGTH, the number of user_data entries and the "
+        "identity fields (guid/name/category/level/typeName) of the first entries. "
+        "--read also loads the tile through the verse_tiles reader and reports how many "
+        "geometries ended up with a MetadataJSON user value.");
     usage->addCommandLineOption("adj <src_dir> <dst_dir> [options]",
         "Build adjacency LODs from neighbouring tiles of an existing pyramid. Options: "
         "--enable-draco --disable-ktx --cpu-merge");
@@ -1091,6 +1398,8 @@ int main(int argc, char** argv)
     if (command == "save3dtiles") return runSave3dtiles(arguments);
     if (command == "verify") return runVerify(arguments, false);
     if (command == "verify-gaussian") return runVerify(arguments, true);
+    if (command == "verify-3dtiles") return runVerify3dtiles(arguments);
+    if (command == "b3dm-info") return runB3dmInfo(arguments);
     if (command == "adj" || command == "top") return runOptimize(arguments, command);
     if (command == "opt") return runBatchOptimize(arguments);
     if (command == "opt-single") return runOptimizeSingle(arguments);

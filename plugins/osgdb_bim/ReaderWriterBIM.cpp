@@ -17,11 +17,18 @@
 
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 // ---------------------------------------------------------------------------
 // osgDB plugin around the bim_reader library (git submodule helpers/bim_reader)
 //
@@ -74,6 +81,28 @@
 
 namespace
 {
+
+// The bim::* ObjectWrappers registered below are stored in osgDB::Registry and
+// destroyed when the registry is torn down, but their serializer vtables live in
+// this shared object. OSG releases its plugin handles during that same teardown,
+// so the plugin must be kept mapped until process exit; otherwise destroying the
+// wrappers jumps into unloaded code (SIGSEGV in ~ObjectWrapper at __cxa_finalize).
+void pinCurrentSharedLibrary(const void* symbol)
+{
+#if defined(_WIN32)
+    HMODULE module = NULL;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                       GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCSTR)symbol, &module);
+#else
+    Dl_info info;
+    if (dladdr(symbol, &info) && info.dli_fname)
+    {   // Extra reference, never released: dlclose() from OSG cannot unmap us
+        void* handle = dlopen(info.dli_fname, RTLD_NOW | RTLD_NODELETE);
+        (void)handle;
+    }
+    (void)symbol;
+#endif
+}
 
 bool getBoolOption(const osgDB::Options* options, const char* name, bool& value)
 {
@@ -158,6 +187,113 @@ void reportDiagnostics(const bim::ReadResult& result)
             break;
         default: break;
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Element metadata JSON ("MetadataJSON" user value)
+//
+// Tiling tools cannot see the typed BIM user data once the scene is baked, so
+// every element node also carries a plain JSON copy of its identity and
+// property sets. OsgbTileCreator copies it to each tile Drawable and
+// SaveScene3dtiles writes it to the b3dm batch table ("user_data").
+// ---------------------------------------------------------------------------
+void appendJsonString(std::string& out, const std::string& value)
+{
+    out += '"';
+    for (size_t i = 0; i < value.size(); ++i)
+    {
+        const unsigned char c = (unsigned char)value[i];
+        switch (c)
+        {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20)
+            {
+                static const char* hex = "0123456789abcdef";
+                out += "\\u00"; out += hex[c >> 4]; out += hex[c & 0x0f];
+            }
+            else out += (char)c;  // UTF-8 bytes pass through unchanged
+            break;
+        }
+    }
+    out += '"';
+}
+
+std::string jsonString(const std::string& value)
+{
+    std::string out; appendJsonString(out, value); return out;
+}
+
+std::string propertyValueJson(const bim::PropertyValue& value)
+{
+    std::ostringstream os;
+    switch (value.type())
+    {
+    case bim::PropertyValue::Type::Bool: return value.asBool() ? "true" : "false";
+    case bim::PropertyValue::Type::Int: return std::to_string((long long)value.asInt());
+    case bim::PropertyValue::Type::Double:
+        os << std::setprecision(15) << value.asDouble(); return os.str();
+    case bim::PropertyValue::Type::Vector:
+        os << "[" << value.asVector().x << "," << value.asVector().y << ","
+           << value.asVector().z << "]"; return os.str();
+    case bim::PropertyValue::Type::String: return jsonString(value.asString());
+    default: return "null";
+    }
+}
+
+std::string elementMetadataJson(const bim::Element& element)
+{
+    std::string out = "{\"guid\":";
+    appendJsonString(out, element.guid);
+    out += ",\"name\":"; appendJsonString(out, element.name);
+    out += ",\"kind\":"; appendJsonString(out, bim::toString(element.kind));
+    out += ",\"category\":"; appendJsonString(out, element.category);
+    out += ",\"typeName\":"; appendJsonString(out, element.typeName);
+    out += ",\"level\":"; appendJsonString(out, element.levelName);
+    out += ",\"sourceClass\":"; appendJsonString(out, element.sourceClass);
+    out += ",\"nativeTypeId\":"; appendJsonString(out, element.nativeTypeId);
+    out += ",\"material\":"; appendJsonString(out, element.materialName);
+    out += ",\"sourceId\":" + std::to_string((long long)element.sourceId);
+
+    out += ",\"properties\":{";
+    bool firstSet = true;
+    const bim::PropertyTable& table = element.properties();
+    for (const bim::PropertySet& set : table.sets())
+    {
+        if (!firstSet) out += ','; firstSet = false;
+        appendJsonString(out, set.name); out += ":{";
+        bool firstProperty = true;
+        for (const bim::Property& property : set.properties)
+        {
+            if (!firstProperty) out += ','; firstProperty = false;
+            appendJsonString(out, property.name); out += ':';
+            if (property.unit.empty()) out += propertyValueJson(property.value);
+            else
+            {
+                out += "{\"value\":" + propertyValueJson(property.value);
+                out += ",\"unit\":"; appendJsonString(out, property.unit); out += "}";
+            }
+        }
+        out += "}";
+    }
+    out += "}}";
+    return out;
+}
+
+void attachElementMetadata(bim::Scene& scene)
+{
+    for (const std::unique_ptr<bim::Element>& item : scene.elements())
+    {
+        const bim::Element* element = item.get();
+        if (!element || !element->node.valid()) continue;
+        element->node->setUserValue("MetadataJSON", elementMetadataJson(*element));
     }
 }
 
@@ -644,6 +780,8 @@ class ReaderWriterBIM : public osgDB::ReaderWriter
 public:
     ReaderWriterBIM()
     {
+        pinCurrentSharedLibrary((const void*)&pinCurrentSharedLibrary);
+
         // ObjectWrappers for the BIM UserData classes must exist before a node
         // is saved to .osgt/.osgb (bim_reader_core is a static library, so it
         // cannot rely on its own static initializers being linked in).
@@ -670,6 +808,8 @@ public:
         supportsOption("MaxElements", "Maximum number of elements to read (0 = no limit)");
         supportsOption("Units", "Override the drawing unit (mm|cm|m|in|ft or metres per unit)");
         supportsOption("UnitToMetre", "Metres per drawing unit, e.g. 0.001 for millimetres");
+        supportsOption("MetadataJson", "Attach element identity/properties as a MetadataJSON user "
+                                       "value for tiling tools. Default: 1");
         supportsOption("STREAM_FILENAME", "File name hint for stream input (format detection)");
     }
 
@@ -734,7 +874,7 @@ public:
 
         bim::ReadResult result;
         if (!readScene(fileName, options, result)) return ReadResult::ERROR_IN_READING_FILE;
-        return result.scene.root();
+        return finishNode(result, options);
     }
 
     virtual ReadResult readObject(std::istream& stream, const Options* options) const
@@ -760,7 +900,7 @@ public:
     {
         bim::ReadResult result;
         if (!readScene(stream, options, result)) return ReadResult::ERROR_IN_READING_FILE;
-        return result.scene.root();
+        return finishNode(result, options);
     }
 
     virtual WriteResult writeObject(const osg::Object& object, const std::string& path,
@@ -820,6 +960,16 @@ public:
     { return writeObject(node, path, options); }
 
 protected:
+    osg::Node* finishNode(bim::ReadResult& result, const Options* options) const
+    {
+        // Tiling tools only see plain OSG data, so expose the element identity
+        // and property sets as a JSON user value (MetadataJson=0 disables it)
+        bool withJson = true, value = false;
+        if (getBoolOption(options, "MetadataJson", value)) withJson = value;
+        if (withJson) attachElementMetadata(result.scene);
+        return result.scene.root();
+    }
+
     bool readScene(const std::string& fileName, const Options* options, bim::ReadResult& result) const
     {
         bim::ReadOptions ro; applyReadOptions(options, ro);

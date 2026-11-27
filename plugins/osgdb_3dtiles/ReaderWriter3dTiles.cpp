@@ -1,6 +1,7 @@
 #include <osg/io_utils>
 #include <osg/ValueObject>
 #include <osg/Geometry>
+#include <osg/Geode>
 #include <osg/CoordinateSystemNode>
 #include <osg/MatrixTransform>
 #include <osg/ProxyNode>
@@ -14,6 +15,7 @@
 #include "3rdparty/picojson.h"
 #include "pipeline/Global.h"
 #include "readerwriter/Utilities.h"
+#include <modeling/GaussianGeometry.h>
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -54,6 +56,140 @@ namespace
         const double result = 2.0 * radius * sse / geometricError;
         if (!std::isfinite(result)) return 1.0; else if (result < 1.0) return 1.0;
         return result > static_cast<double>(FLT_MAX) ? static_cast<double>(FLT_MAX) : result;
+    }
+
+    /* Collect geometries of a decoded GLB together with their batch id. The batch id
+       is written by osgVerse::SaveScene3dtiles into the glTF node extras and reaches
+       OSG as a node description; the traversal order is the fallback. */
+    struct BatchGeometryCollector : public osg::NodeVisitor
+    {
+        BatchGeometryCollector() : osg::NodeVisitor(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN),
+                                   currentBatch(-1) {}
+
+        void apply(osg::Geode& geode) override
+        {
+            const int previous = currentBatch; _geodes.push_back(&geode);
+            for (unsigned int i = 0; i < geode.getNumDescriptions(); ++i)
+            {
+                picojson::value extra;
+                if (!picojson::parse(extra, geode.getDescription(i)).empty()) continue;
+                if (!extra.is<picojson::object>() || !extra.contains("batchId")) continue;
+                picojson::value& id = extra.get("batchId");
+                if (id.is<double>()) { currentBatch = (int)id.get<double>(); break; }
+            }
+            traverse(geode);
+            _geodes.pop_back(); currentBatch = previous;
+        }
+
+        void apply(osg::Geometry& geom) override
+        {
+            if (dynamic_cast<osgVerse::GaussianGeometry*>(&geom)) return;
+            geometries.push_back(&geom);
+            owners.push_back(_geodes.empty() ? NULL : _geodes.back());
+            batchIds.push_back(currentBatch);
+        }
+
+        std::vector<osg::Geometry*> geometries;
+        std::vector<osg::Geode*> owners;
+        std::vector<int> batchIds;
+        std::vector<osg::Geode*> _geodes;
+        int currentBatch;
+    };
+
+    /* Attach the b3dm batch table ("user_data": [{}, {}, ...]) to the decoded nodes:
+       MetadataJSON + BatchId user values on the geometry and its Geode, plus a
+       description on the Geode so the viewer Inspector lists it right away. */
+    static void assignBatchMetadata(osg::Node* root, const std::string& batchTable)
+    {
+        if (!root || batchTable.empty()) return;
+        picojson::value table;
+        if (!picojson::parse(table, batchTable).empty() || !table.is<picojson::object>()) return;
+        if (!table.contains("user_data")) return;
+        picojson::value& entries = table.get("user_data");
+        if (!entries.is<picojson::array>()) return;
+        picojson::array& array = entries.get<picojson::array>();
+
+        BatchGeometryCollector collector; root->accept(collector);
+        for (size_t i = 0; i < collector.geometries.size(); ++i)
+        {
+            int batchId = collector.batchIds[i];
+            if (batchId < 0 || batchId >= (int)array.size()) batchId = (int)i;
+            if (batchId < 0 || batchId >= (int)array.size()) continue;
+
+            const picojson::value& entry = array[batchId];
+            const std::string text = entry.serialize();
+            osg::Geometry* geom = collector.geometries[i];
+            osg::Geode* owner = collector.owners[i];
+            geom->setUserValue("BatchId", batchId);
+            geom->setUserValue("MetadataJSON", text);
+            if (owner)
+            {
+                owner->setUserValue("BatchId", batchId);
+                owner->setUserValue("MetadataJSON", text);
+                owner->addDescription(text);
+            }
+
+            if (!entry.is<picojson::object>()) continue;
+            const picojson::object& object = entry.get<picojson::object>();
+            for (picojson::object::const_iterator itr = object.begin(); itr != object.end(); ++itr)
+            {   // flatten scalar fields (guid/name/category/...) for quick inspection
+                if (itr->second.is<std::string>())
+                {
+                    geom->setUserValue(itr->first, itr->second.get<std::string>());
+                    if (owner) owner->setUserValue(itr->first, itr->second.get<std::string>());
+                }
+                else if (itr->second.is<bool>())
+                {
+                    geom->setUserValue(itr->first, itr->second.get<bool>());
+                    if (owner) owner->setUserValue(itr->first, itr->second.get<bool>());
+                }
+                else if (itr->second.is<double>())
+                {
+                    geom->setUserValue(itr->first, itr->second.get<double>());
+                    if (owner) owner->setUserValue(itr->first, itr->second.get<double>());
+                }
+            }
+
+            // Flatten nested property sets too ("Pset.Property" user values), so the
+            // viewer Inspector lists the BIM properties without the BIM library.
+            picojson::object::const_iterator properties = object.find("properties");
+            if (properties == object.end() || !properties->second.is<picojson::object>())
+                continue;
+            const picojson::object& sets = properties->second.get<picojson::object>();
+            int propertyCount = 0;
+            for (picojson::object::const_iterator s = sets.begin();
+                 s != sets.end() && propertyCount < 64; ++s)
+            {
+                if (!s->second.is<picojson::object>()) continue;
+                const picojson::object& items = s->second.get<picojson::object>();
+                for (picojson::object::const_iterator p = items.begin();
+                     p != items.end() && propertyCount < 64; ++p)
+                {
+                    std::string value; std::ostringstream os;
+                    if (p->second.is<std::string>()) value = p->second.get<std::string>();
+                    else if (p->second.is<bool>()) value = p->second.get<bool>() ? "true" : "false";
+                    else if (p->second.is<double>())
+                    { os << p->second.get<double>(); value = os.str(); }
+                    else if (p->second.is<picojson::object>())
+                    {   // {"value": ..., "unit": "..."}
+                        const picojson::object& v = p->second.get<picojson::object>();
+                        picojson::object::const_iterator it = v.find("value");
+                        if (it != v.end() && it->second.is<std::string>())
+                            value = it->second.get<std::string>();
+                        else if (it != v.end() && it->second.is<double>())
+                        { os << it->second.get<double>(); value = os.str(); }
+                        it = v.find("unit");
+                        if (it != v.end() && it->second.is<std::string>() && !value.empty())
+                            value += " " + it->second.get<std::string>();
+                    }
+                    if (value.empty()) continue;
+                    const std::string key = s->first + "." + p->first;
+                    geom->setUserValue(key, value);
+                    if (owner) owner->setUserValue(key, value);
+                    propertyCount++;
+                }
+            }
+        }
     }
 }
 
@@ -123,9 +259,14 @@ public:
             fin.read((char*)&ftJson, 4); fin.read((char*)&ftBin, 4);
             fin.read((char*)&btJson, 4); fin.read((char*)&btBin, 4);
             if (magic != "b3dm") return ReadResult::ERROR_IN_READING_FILE;
-            size_t bodyOffset = 28u + ftJson + ftBin + btJson + btBin;
+            std::string featureTable, batchTable;
+            if (ftJson > 0) { featureTable.resize(ftJson); fin.read(&featureTable[0], ftJson); }
+            if (ftBin > 0) fin.seekg(ftBin, std::ios::cur);
+            if (btJson > 0) { batchTable.resize(btJson); fin.read(&batchTable[0], btJson); }
+            if (btBin > 0) fin.seekg(btBin, std::ios::cur);
+
             std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
-            fin.seekg(bodyOffset, std::ios::beg); ss << fin.rdbuf(); ss.seekg(0, std::ios::beg);
+            ss << fin.rdbuf(); ss.seekg(0, std::ios::beg);
 
             osgDB::ReaderWriter* rw = osgDB::Registry::instance()->getReaderWriterForExtension("glb");
             if (!rw) rw = osgDB::Registry::instance()->getReaderWriterForExtension("verse_gltf");
@@ -136,6 +277,18 @@ public:
                 opt->setPluginStringData("filename", "tile.glb");  // force binary GLB parsing
             osgDB::ReaderWriter::ReadResult rr = rw->readNode(ss, opt.get());
             osg::Node* node = rr.takeNode();
+            if (node && !batchTable.empty())
+            {
+                assignBatchMetadata(node, batchTable);
+                OSG_INFO << "[ReaderWriter3dtiles] b3dm batch table applied ("
+                         << batchTable.size() << " bytes)" << std::endl;
+            }
+            if (node)
+            {
+                const osg::BoundingSphere& bs = node->getBound();
+                OSG_INFO << "[ReaderWriter3dtiles] b3dm content bound: center = " << bs.center()
+                         << ", radius = " << bs.radius() << std::endl;
+            }
             return node ? node : ReadResult(osgDB::ReaderWriter::ReadResult::ERROR_IN_READING_FILE);
         }
 

@@ -1085,6 +1085,50 @@ OSG 报 `DynamicLibrary::failed loading "osgPlugins-3.7.0/osgdb_xxx.dll"` 或
 geometricError = max(子GE)*2）；单根保持原有 tileset 结构不变。测试里的
 `save3dtiles` 命令同样支持多根：除最后一个位置参数是输出目录外都是根文件。
 
+### BIM / RVT 单体与属性保留（对象保全模式）
+
+- `OsgbTileCreator` 本来就是**每个源 Geometry 一个 Drawable**，不会跨对象合并；BIM 场景真正丢的是
+  属性与元素名：`ElementInfoObject` / `PropertySetObject` 挂在元素 Group 上，几何体本身无名。
+- 新参数（`--object-properties` / `--object-snap-tris N` / `--object-snap-size S`）：
+  `keepObjectMetadata` 沿父链收集 UserData、最近的语义节点名和 `MetadataJSON` user value，
+  写到每个 tile Drawable（名称 + 浅拷贝 UserData + `MetadataJSON`）；
+  `maxObjectTrianglesToCut` / `maxObjectExtentToCut` 让小对象整体归入一侧、不被切面切成两块
+  （顶层网格也按对象 bbox 中心归属）；粗 LOD 中它们可能因体积太小被整体丢弃（远视不可见）。
+- 根/中间瓦片体积：内部节点以前会把整棵子树的几何内联进自己的文件，BIM 有数千个互不相连的
+  小壳体，meshopt 无法合并，于是根瓦片会有几百 MB（RF 抽样根 osgb 376MB / b3dm 567MB）。
+  现在 `parentTriangleBudget`（CLI `--parent-tris N`，默认 10000，0 关闭预算）让内部节点只写
+  一个远视 proxy：按对象三角形数降序保留到预算，再按 StateSet 合并、按份额简化；叶子瓦片的
+  粗 LOD 也用同样的“先丢最小对象再简化”策略。实测 F3 单根 osgb 7.0MB→549KB、b3dm
+  9.5MB→755KB；RF 抽样根 376MB→607KB、b3dm 567MB→837KB。注意叶子瓦片仍按原始分辨率输出，
+  单瓦片过大时应调小 `--tri-per-tile`（并给足 `--max-level`）让它继续细分。
+- `ReaderWriterBIM` 读入时默认给每个元素节点挂 `MetadataJSON`（guid/name/category/level/
+  typeName/sourceClass/material/sourceId + 全部 property sets；`MetadataJson=0` 可关），
+  这样切分工具不需要链接 bim_reader 也能拿到属性。
+- 3D Tiles：`--batch-table` 打开 b3dm batch table（`BATCH_LENGTH` + `"user_data": [{}, ...]`，
+  每个 Drawable 一条）；`SaverGLTF` 只在 Geometry 有 `BatchId` user value 时写常量 `_BATCHID`
+  和 node `extras.batchId`；`ReaderWriter3dtiles` 解析 batch table 后把 `MetadataJSON`/`BatchId`
+  以及 `Pset.Property` 标量写回 Geode 与 Geometry，Inspector 可直接看到。
+- 验证命令：`verify <dir> --no-border-check`（snapping 会让不同 tile 的顶点坐标偶然重合，
+  共享顶点启发式会误报 lost>0；实际几何没有裂缝）、`verify-3dtiles <tileset.json>`、
+  `b3dm-info <tile.b3dm> --read`。
+- 资源量级参考：F1/F2/F3/F4 每个 0.07~1.0M 三角形，切分 ~500MB RSS；金属屋面 RF 有
+  48.7M 三角形 / 8.3 万对象，峰值 **~11GB RSS**，全量输出可达数十 GB（注意 `/tmp` 常为
+  tmpfs，容易写满导致 "write error"，请输出到磁盘目录）。超大模型可用 `--max-roots N`
+  或 `--top-grid manual --top-grid-manual X Y --max-roots 1` 只生成部分区域做抽样/增量。
+- 退出崩溃修复：BIM 插件注册的 ObjectWrapper 由 osgDB::Registry 在静态析构时销毁，而插件
+  可能已被 OSG 卸载，`~ObjectWrapper` 会跳进已卸载代码（SIGSEGV in `__cxa_finalize`）。
+  `ReaderWriterBIM` 与 `osgdb_serializers_bim` 现在会用 `dlopen(RTLD_NODELETE)` /
+  `GetModuleHandleEx(PIN)` 把自己钉在进程里，命令行工具不应再以 139 退出。
+- 查看切分结果时“看不到模型”的常见原因**不是**坐标轴：RVT 里常有少量元素的放置矩阵缺失，
+  几何落在世界原点（F3 有 36 个 `25mm`/`SysPanelFamSym` 之类的小构件在 (0,0,0)），把
+  tileset 根包围盒从 ~120m 撑到 ~8km，osgVerse_Viewer 的自动 home 框住整个 8km 盒子，
+  建筑只剩几个像素。用 `osgVerse_Viewer --home cx cy cz r` 把视点放到主体上
+  （如 F3: `--home 4900 4100 2110 200`）；`--home` 内部同时调用 `setByInverseMatrix`，
+  因为流水线 viewer 的 stage camera 不保证响应 home()。`--no-sky` 可去掉天空盒。
+- 直接读单个 `.b3dm`（`xxx.b3dm.verse_tiles`）时没有 tileset 的 `gltfUpAxis` 上下文，
+  gltf 读取器按默认 Y-up 旋转模型（世界坐标变成 (x, -z, y)）；看 3D Tiles 请始终打开
+  `tileset.json.verse_tiles`，此时 `UpAxis=1` 传入、保持 Z-up。
+
 ### 已知限制
 
 - Gaussian creator 的 `--lcc2` 索引只支持单根模式（多根时告警跳过）；

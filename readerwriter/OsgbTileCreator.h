@@ -28,6 +28,17 @@ namespace osgVerse
            (PIXEL_SIZE_ON_SCREEN), each tile keeping its own LOD chain files
            (_LOD0.._LODk) and split children (_L{depth}_{i}), writable and schedulable
            directly as osgb files.
+
+        Object-preserving mode (BIM / RVT, enabled from Parameters):
+        - Every source geometry stays an independent Drawable in every tile
+          (objects are never merged across source geometries).
+        - Parameters::keepObjectMetadata copies the nearest ancestor UserData /
+          name / "MetadataJSON" user value onto each tile Drawable, so element
+          identity and BIM properties survive splitting (the BIM reader stores
+          its property sets on the element Group, not on the geometry).
+        - Parameters::maxObjectTrianglesToCut / maxObjectExtentToCut make small
+          objects "snap" to one side of a split plane instead of being cut into
+          two pieces.
     */
     class OSGVERSE_RW_EXPORT OsgbTileCreator : public osg::Referenced
     {
@@ -38,7 +49,9 @@ namespace osgVerse
                 : maxTrianglesPerTile(10000), minTrianglesToSplit(500), maxSplitLevels(8),
                   maxLodLevels(4), minTrianglesPerLod(64), lodSimplifyRatio(0.5f),
                   lodSimplifyMaxError(1.0f), pixelSizeThreshold(512.f), useOctree(false),
-                  weldVertices(true), withDraco(false), writeImagesEmbedded(true)
+                  weldVertices(true), withDraco(false), writeImagesEmbedded(true),
+                  keepObjectMetadata(false), maxObjectTrianglesToCut(0),
+                  maxObjectExtentToCut(0.0f), maxRootTiles(0), parentTriangleBudget(10000)
             {}
             int maxTrianglesPerTile;    // tile triangle threshold for further splitting
             int minTrianglesToSplit;    // buckets smaller than this won't be split
@@ -52,6 +65,26 @@ namespace osgVerse
             bool weldVertices;          // weld identical vertices before splitting
             bool withDraco;             // encode tile geometry with DracoGeometry
             bool writeImagesEmbedded;   // WriteImageHint=IncludeFile, else WriteOut
+            /** Object-preserving mode: copy the nearest ancestor node name, UserData
+                container and "MetadataJSON" user value onto every tile Drawable.
+                Required for BIM data whose properties live on the element Group. */
+            bool keepObjectMetadata;
+            /** Objects with at most this triangle count are assigned wholly to one
+                side of a split plane instead of being cut (0 = always cut). */
+            int maxObjectTrianglesToCut;
+            /** Objects whose world bounding box largest edge is below this value
+                (metres) are assigned wholly to one side of a split plane instead of
+                being cut (0 = disabled). Combined with maxObjectTrianglesToCut by OR. */
+            float maxObjectExtentToCut;
+            /** Stop after writing this many top-level root pyramids (0 = all). Useful
+                for incremental generation or for testing a huge model on one region. */
+            int maxRootTiles;
+            /** Triangle budget of the inline content of an INTERNAL (split) node.
+                Internal nodes only need a far-view proxy: their geometry is merged by
+                StateSet and simplified down to this count instead of keeping the whole
+                subtree (which would make Tile_+000_+000.osgb hundreds of MB). Leaf
+                tiles keep the normal LOD chain. 0 disables the budget. */
+            int parentTriangleBudget;
             /** Top-level NxM grid: how many root pyramids to create before the
                 recursive quadtree/octree starts (oblique-photography style). */
             TileTopGridOptions topGrid;
@@ -77,6 +110,10 @@ namespace osgVerse
         int getNumTiles() const { return _numTiles; }
         size_t getNumTriangles() const { return _numTriangles; }
 
+        /** Source objects that were kept whole (assigned to one tile) instead of
+            being cut by a split plane (valid after a successful run()) */
+        int getNumSnappedObjects() const { return _numSnappedObjects; }
+
         /** Called internally once per written tile file */
         void notifyTileWritten() { _numTiles++; }
 
@@ -87,6 +124,7 @@ namespace osgVerse
         std::vector<std::string> _rootFileNames;
         int _numTiles;
         size_t _numTriangles;
+        int _numSnappedObjects;
     };
 
 }

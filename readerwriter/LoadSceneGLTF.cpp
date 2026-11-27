@@ -1332,9 +1332,11 @@ namespace osgVerse
                     gsData.alpha = new osg::FloatArray(size);
                     copyBufferData(&(*gsData.alpha)[0], &bufferData[offset], copySize, stride, size);
                 }
-                else if (attrib->first.compare("_BATCHID") == 0 && compSize == 2 && compNum == 1)
+                else if (attrib->first.compare("_BATCHID") == 0 && compNum == 1 &&
+                         (compSize == 2 || compSize == 4))
                 {
-                    // TODO: read from b3dm batch table?
+                    // 3D Tiles batch id: SaveScene3dtiles also stores it in the node
+                    // extras, so the batch table is resolved by the verse_tiles reader
                 }
                 else
                 {

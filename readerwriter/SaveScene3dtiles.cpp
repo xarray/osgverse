@@ -2,6 +2,7 @@
 #include "SaveSceneGLTF.h"
 #include <modeling/GaussianGeometry.h>
 #include <osg/Geometry>
+#include <osg/ValueObject>
 #include <osg/MatrixTransform>
 #include <osg/PagedLOD>
 #include <osgDB/ReadFile>
@@ -9,6 +10,7 @@
 #include <osgDB/FileUtils>
 #include <osgDB/FileNameUtils>
 #include <osgUtil/Simplifier>
+#include <set>
 #include <sstream>
 #include <fstream>
 #include <functional>
@@ -21,17 +23,127 @@ namespace osgVerse
 {
     namespace TileUtils
     {
-        /* Collect all geometries under a subtree, baking transforms. */
+        static std::string jsonEscape(const std::string& value)
+        {
+            std::string out;
+            for (size_t i = 0; i < value.size(); ++i)
+            {
+                const unsigned char c = (unsigned char)value[i];
+                switch (c)
+                {
+                case '"': out += "\\\""; break;
+                case '\\': out += "\\\\"; break;
+                case '\n': out += "\\n"; break;
+                case '\r': out += "\\r"; break;
+                case '\t': out += "\\t"; break;
+                default:
+                    if (c < 0x20)
+                    {
+                        static const char* hex = "0123456789abcdef";
+                        out += "\\u00"; out += hex[c >> 4]; out += hex[c & 0x0f];
+                    }
+                    else out += (char)c;
+                    break;
+                }
+            }
+            return out;
+        }
+
+        struct ValueToJsonVisitor : public osg::ValueObject::GetValueVisitor
+        {
+            std::string value;
+            virtual void apply(bool v) { value = v ? "true" : "false"; }
+            virtual void apply(char v) { value = std::to_string((int)v); }
+            virtual void apply(unsigned char v) { value = std::to_string((unsigned int)v); }
+            virtual void apply(short v) { value = std::to_string((int)v); }
+            virtual void apply(unsigned short v) { value = std::to_string((unsigned int)v); }
+            virtual void apply(int v) { value = std::to_string(v); }
+            virtual void apply(unsigned int v) { value = std::to_string(v); }
+            virtual void apply(float v) { std::ostringstream oss; oss << v; value = oss.str(); }
+            virtual void apply(double v) { std::ostringstream oss; oss << v; value = oss.str(); }
+            virtual void apply(const std::string& v) { value = "\"" + jsonEscape(v) + "\""; }
+            virtual void apply(const osg::Vec2f& v)
+            { std::ostringstream oss; oss << "[" << v.x() << "," << v.y() << "]"; value = oss.str(); }
+            virtual void apply(const osg::Vec3f& v)
+            { std::ostringstream oss; oss << "[" << v.x() << "," << v.y() << "," << v.z() << "]"; value = oss.str(); }
+            virtual void apply(const osg::Vec4f& v)
+            { std::ostringstream oss; oss << "[" << v.x() << "," << v.y() << "," << v.z() << ","
+                                         << v.w() << "]"; value = oss.str(); }
+            virtual void apply(const osg::Vec2d& v)
+            { std::ostringstream oss; oss << "[" << v.x() << "," << v.y() << "]"; value = oss.str(); }
+            virtual void apply(const osg::Vec3d& v)
+            { std::ostringstream oss; oss << "[" << v.x() << "," << v.y() << "," << v.z() << "]"; value = oss.str(); }
+            virtual void apply(const osg::Vec4d& v)
+            { std::ostringstream oss; oss << "[" << v.x() << "," << v.y() << "," << v.z() << ","
+                                         << v.w() << "]"; value = oss.str(); }
+        };
+
+        static bool isJsonObjectText(const std::string& text)
+        {
+            if (text.empty() || text[0] != '{') return false;
+            picojson::value parsed; std::string error = picojson::parse(parsed, text);
+            return error.empty() && parsed.is<picojson::object>();
+        }
+
+        /* {"key": value, ...} from ValueObject user values of the geometry and its
+           nearest ancestors; used when no pre-serialized metadata is available. */
+        static std::string userValuesJson(osg::Object* owner, const std::vector<osg::Node*>& nodes)
+        {
+            std::string out; std::set<std::string> keys;
+            for (int pass = 0; pass < (int)nodes.size() + 1; ++pass)
+            {
+                osg::Object* object = (pass == 0) ? owner : nodes[nodes.size() - pass];
+                osg::UserDataContainer* udc = object ? object->getUserDataContainer() : NULL;
+                if (!udc) continue;
+                for (unsigned int i = 0; i < udc->getNumUserObjects(); ++i)
+                {
+                    osg::Object* item = udc->getUserObject(i);
+                    osg::ValueObject* valueObject = item ? item->asValueObject() : NULL;
+                    const std::string& key = item ? item->getName() : std::string();
+                    if (!valueObject || key.empty()) continue;
+                    if (key == "PipelineMask" || key == "PipelineFlags" || keys.count(key)) continue;
+
+                    ValueToJsonVisitor visitor; valueObject->get(visitor);
+                    if (visitor.value.empty()) continue;
+                    if (!out.empty()) out += ",";
+                    out += "\"" + jsonEscape(key) + "\":" + visitor.value;
+                    keys.insert(key);
+                }
+            }
+            return out.empty() ? std::string("{}") : ("{" + out + "}");
+        }
+
+        /* Collect all geometries under a subtree, baking transforms. Each tile
+           Drawable stays independent (one geometry per source object) and keeps
+           its user data / metadata JSON so b3dm batch tables can be written. */
         struct TileGeometryCollector : public osg::NodeVisitor
         {
-            TileGeometryCollector() : osg::NodeVisitor(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN) {}
+            TileGeometryCollector(const std::string& metadataKey)
+                : osg::NodeVisitor(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN),
+                  _metadataKey(metadataKey)
+            {}
+
+            void apply(osg::Group& node) override
+            { _nodes.push_back(&node); traverse(node); _nodes.pop_back(); }
+
+            void apply(osg::Geode& node) override
+            { _nodes.push_back(&node); traverse(node); _nodes.pop_back(); }
 
             void apply(osg::MatrixTransform& mt) override
-            { _matrixStack.push_back(mt.getMatrix() * getCurrentMatrix()); traverse(mt); _matrixStack.pop_back(); }
+            {
+                _nodes.push_back(&mt);
+                _matrixStack.push_back(mt.getMatrix() * getCurrentMatrix());
+                traverse(mt);
+                _matrixStack.pop_back();
+                _nodes.pop_back();
+            }
 
             void apply(osg::Geometry& geom) override
             {
                 if (dynamic_cast<osgVerse::GaussianGeometry*>(&geom)) return;  // not a glTF mesh
+                osg::Vec3Array* srcV = dynamic_cast<osg::Vec3Array*>(geom.getVertexArray());
+                if (!srcV || srcV->empty()) return;  // keep batch ids aligned with the GLB nodes
+
                 osg::ref_ptr<osg::Geometry> cloned =
                     osg::clone(&geom, osg::CopyOp::DEEP_COPY_ARRAYS | osg::CopyOp::DEEP_COPY_PRIMITIVES);
                 if (_matrixStack.size() > 0)
@@ -53,14 +165,47 @@ namespace osgVerse
                         cloned->setNormalArray(nn, osg::Array::BIND_PER_VERTEX);
                     }
                 }
+
+                // Keep the source user data (shallow copy) so BatchId and the
+                // MetadataJSON user value reach the GLB writer
+                osg::DefaultUserDataContainer* dudc =
+                    dynamic_cast<osg::DefaultUserDataContainer*>(geom.getUserDataContainer());
+                if (dudc)
+                    cloned->setUserDataContainer(
+                        new osg::DefaultUserDataContainer(*dudc, osg::CopyOp::SHALLOW_COPY));
+
+                if (!_metadataKey.empty()) metadata.push_back(metadataOf(geom));
                 geometries.push_back(cloned);  // keep ownership (ref_ptr)
+            }
+
+            std::string metadataOf(osg::Geometry& geom)
+            {
+                std::string text;
+                if (geom.getUserValue(_metadataKey, text) && isJsonObjectText(text)) return text;
+                for (int i = (int)_nodes.size() - 1; i >= 0; --i)
+                {
+                    if (_nodes[i]->getUserValue(_metadataKey, text) && isJsonObjectText(text))
+                        return text;
+                }
+                for (int i = (int)_nodes.size() - 1; i >= 0; --i)
+                {   // glTF extras arrive as descriptions on the node
+                    osg::Node* node = _nodes[i];
+                    for (unsigned int d = 0; d < node->getNumDescriptions(); ++d)
+                        if (isJsonObjectText(node->getDescription(d))) return node->getDescription(d);
+                }
+                return userValuesJson(&geom, _nodes);
             }
 
             osg::Matrix getCurrentMatrix() const
             { return _matrixStack.empty() ? osg::Matrix::identity() : _matrixStack.back(); }
 
             std::vector<osg::ref_ptr<osg::Geometry>> geometries;
+            std::vector<std::string> metadata;  // one JSON object per geometry, same order
             std::vector<osg::Matrix> _matrixStack;
+
+        protected:
+            std::vector<osg::Node*> _nodes;
+            std::string _metadataKey;
         };
 
         /* Build an ENU -> ECEF 4x4 transform (column-major array as required by 3D Tiles). */
@@ -83,28 +228,50 @@ namespace osgVerse
             return m;
         }
 
-        /* Wrap a GLB stream into a b3dm binary with empty feature/batch tables. */
-        static void wrapGlbAsB3dm(const std::string& glb, std::string& b3dm)
+        /* Wrap a GLB stream into a b3dm binary. An empty feature table falls back to
+           BATCH_LENGTH 0 (no per-feature data), an empty batch table is omitted. */
+        static void wrapGlbAsB3dm(const std::string& glb, const std::string& featureJson,
+                                  const std::string& batchJson, std::string& b3dm)
         {
-            std::string featJson = "{\"BATCH_LENGTH\":0}";
-            std::string batchJson = "{}";
+            std::string featJson = featureJson.empty() ? std::string("{\"BATCH_LENGTH\":0}")
+                                                       : featureJson;
+            std::string batchTable = batchJson;
             while (featJson.size() % 8 != 0) featJson += " ";
-            while (batchJson.size() % 8 != 0) batchJson += " ";
-            size_t total = 28 + featJson.size() + batchJson.size() + glb.size();
+            if (!batchTable.empty()) while (batchTable.size() % 8 != 0) batchTable += " ";
+            size_t total = 28 + featJson.size() + batchTable.size() + glb.size();
 
             b3dm.resize(total, 0);
             unsigned char* h = (unsigned char*)&b3dm[0];
             memcpy(h, "b3dm", 4);
             unsigned int version = 1, len = (unsigned int)total;
             unsigned int fJsonLen = (unsigned int)featJson.size(), fBinLen = 0;
-            unsigned int bJsonLen = (unsigned int)batchJson.size(), bBinLen = 0;
+            unsigned int bJsonLen = (unsigned int)batchTable.size(), bBinLen = 0;
             memcpy(h + 4, &version, 4); memcpy(h + 8, &len, 4);
             memcpy(h + 12, &fJsonLen, 4); memcpy(h + 16, &fBinLen, 4);
             memcpy(h + 20, &bJsonLen, 4); memcpy(h + 24, &bBinLen, 4);
             memcpy(h + 28, featJson.data(), featJson.size());
-            memcpy(h + 28 + featJson.size(), batchJson.data(), batchJson.size());
-            memcpy(h + 28 + featJson.size() + batchJson.size(), glb.data(), glb.size());
+            if (!batchTable.empty())
+                memcpy(h + 28 + featJson.size(), batchTable.data(), batchTable.size());
+            memcpy(h + 28 + featJson.size() + batchTable.size(), glb.data(), glb.size());
         }
+
+        /* {"<name>": [{}, {}, ...]} - one entry per tile Drawable (batch id order). */
+        static std::string buildBatchTable(const std::vector<std::string>& entries,
+                                           const std::string& name)
+        {
+            if (entries.empty()) return std::string();
+            std::string out = "{\"" + jsonEscape(name) + "\":[";
+            for (size_t i = 0; i < entries.size(); ++i)
+            {
+                if (i > 0) out += ",";
+                out += entries[i].empty() ? std::string("{}") : entries[i];
+            }
+            out += "]}";
+            return out;
+        }
+
+        static std::string makeFeatureTable(int batchLength)
+        { return "{\"BATCH_LENGTH\":" + std::to_string(batchLength) + "}"; }
 
         static float getExtentOfBox(const osg::BoundingBox& b)
         {
@@ -158,7 +325,8 @@ namespace osgVerse
         /* Write one tile's inline content as a b3dm file; returns the content URI or "". */
         static std::string writeB3dmContent(osg::Node* content, const std::string& tilePath,
                                             const std::string& outputDir,
-                                            const SaveScene3dtiles::Parameters& params)
+                                            const SaveScene3dtiles::Parameters& params,
+                                            const std::string& batchJson, int batchLength)
         {
             std::string tileName = osgDB::getNameLessExtension(osgDB::getSimpleFileName(tilePath));
             std::string uriName = tileName + ".b3dm";
@@ -189,7 +357,8 @@ namespace osgVerse
 
             std::string glb = glbStream.str();
             std::string b3dm;
-            wrapGlbAsB3dm(glb, b3dm);
+            wrapGlbAsB3dm(glb, (batchLength >= 0) ? makeFeatureTable(batchLength) : std::string(),
+                          batchJson, b3dm);
             std::ofstream out(b3dmPath.c_str(), std::ios::out | std::ios::binary);
             if (!out) { OSG_WARN << "[Save3dtiles] Cannot write " << b3dmPath << std::endl; return ""; }
             out.write(&b3dm[0], b3dm.size()); out.close();
@@ -224,12 +393,25 @@ namespace osgVerse
 
         TileInfo* info = new TileInfo;
         osg::ref_ptr<osg::Geode> content = new osg::Geode;
+        std::string batchJson; int batchLength = -1;
         if (params.format == SaveScene3dtiles::B3DM_CONTENT)
         {
-            TileUtils::TileGeometryCollector collector;
+            TileUtils::TileGeometryCollector collector(
+                params.writeBatchTable ? params.metadataUserValue : std::string());
             node->accept(collector);
             for (size_t i = 0; i < collector.geometries.size(); ++i)
+            {
+                if (params.writeBatchTable)
+                    collector.geometries[i]->setUserValue("BatchId", (int)i);
                 content->addDrawable(collector.geometries[i]);
+            }
+            if (params.writeBatchTable)
+            {
+                batchLength = (int)collector.geometries.size();
+                batchJson = TileUtils::buildBatchTable(collector.metadata, params.batchTableName);
+                OSG_INFO << "[Save3dtiles] " << relPath << ": " << batchLength
+                         << " batch entries written" << std::endl;
+            }
         }
         else
         {   // OSGB content: reference the original file, no geometry conversion
@@ -244,7 +426,8 @@ namespace osgVerse
         if (params.format == SaveScene3dtiles::B3DM_CONTENT &&
             content->getNumDrawables() > 0)
         {
-            info->contentUri = TileUtils::writeB3dmContent(content.get(), relPath, outputDir, params);
+            info->contentUri = TileUtils::writeB3dmContent(content.get(), relPath, outputDir, params,
+                                                           batchJson, batchLength);
             // Compute the bound defensively, drawable by drawable
             osg::BoundingSphere bs;
             for (unsigned int d = 0; d < content->getNumDrawables(); ++d)
