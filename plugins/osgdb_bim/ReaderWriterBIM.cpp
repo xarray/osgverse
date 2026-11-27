@@ -783,8 +783,8 @@ public:
         pinCurrentSharedLibrary((const void*)&pinCurrentSharedLibrary);
 
         // ObjectWrappers for the BIM UserData classes must exist before a node
-        // is saved to .osgt/.osgb (bim_reader_core is a static library, so it
-        // cannot rely on its own static initializers being linked in).
+        // is saved to .osgt/.osgb; register explicitly instead of relying on
+        // static initializers of the compiled-in bim_reader sources.
         bim::registerObjectSerializers();
 
         supportsExtension("verse_bim", "osgVerse pseudo-loader");

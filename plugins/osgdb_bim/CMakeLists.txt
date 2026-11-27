@@ -1,7 +1,8 @@
-# BIM reader/writer plugin based on the bim_reader library
+# BIM reader/writer plugin based on the bim_reader sources
 # (IFC / NWC / NWD / NWF / RVT / RFA / DWG / DXF / SVF).
-# The library lives in the git submodule helpers/bim_reader; if it was not
-# cloned, this plugin (and its core static library) are skipped with a notice.
+# The sources live in the git submodule helpers/bim_reader. They are compiled
+# directly into the plugin DLLs; no separate core library is created.
+# If the submodule was not cloned, the plugins are skipped with a notice.
 
 SET(BIM_READER_DIR "${CMAKE_SOURCE_DIR}/helpers/bim_reader")
 SET(VERSE_WITH_BIM_READER ON)
@@ -31,7 +32,6 @@ IF(NOT VERSE_WITH_BIM_READER)
     RETURN()
 ENDIF()
 
-######################################### bim_reader core (static library)
 FILE(GLOB_RECURSE BIM_READER_SOURCES CONFIGURE_DEPENDS
     "${BIM_READER_DIR}/src/core/*.cpp"
     "${BIM_READER_DIR}/src/ifc/*.cpp"
@@ -42,44 +42,47 @@ FILE(GLOB_RECURSE BIM_READER_SOURCES CONFIGURE_DEPENDS
     "${BIM_READER_DIR}/src/svf/*.cpp"
     "${BIM_READER_DIR}/src/write/*.cpp")
 
-ADD_LIBRARY(bim_reader_core STATIC ${BIM_READER_SOURCES})
-SET_PROPERTY(TARGET bim_reader_core PROPERTY FOLDER "PLUGINS")
-SET_PROPERTY(TARGET bim_reader_core PROPERTY CXX_STANDARD 17)
-SET_PROPERTY(TARGET bim_reader_core PROPERTY POSITION_INDEPENDENT_CODE ON)
-TARGET_INCLUDE_DIRECTORIES(bim_reader_core
-    PUBLIC "${BIM_READER_DIR}/include" "${CMAKE_SOURCE_DIR}/3rdparty"
-    PRIVATE "${BIM_READER_DIR}/src")
-TARGET_COMPILE_DEFINITIONS(bim_reader_core PRIVATE BIM_DATA_DIR="${BIM_READER_DIR}/data")
-IF(MSVC)
-    # bim_reader sources are UTF-8 (no BOM); MSVC would otherwise decode them with
-    # the system ANSI codepage and break CJK string literals.
-    TARGET_COMPILE_OPTIONS(bim_reader_core PRIVATE /utf-8 /W3)
-ELSE()
-    TARGET_COMPILE_OPTIONS(bim_reader_core PRIVATE -Wall -Wextra
-        -Wno-unused-parameter -Wno-deprecated-copy)
-ENDIF()
-
-IF(VERSE_WITH_COMMON_LIBRARIES)
-    # THIRDPARTY_LIBRARIES holds bare names ("zlib") in the in-tree build, which
-    # a plugin subdirectory cannot resolve to a file; link the resolved location.
-    IF(ZLIB_LIBRARY_RELEASE)
-        TARGET_LINK_LIBRARIES(bim_reader_core PUBLIC ${ZLIB_LIBRARY_RELEASE})
+# Applied to each plugin that compiles the bim_reader sources directly.
+# Keep the plain (non-keyword) TARGET_LINK_LIBRARIES signature because
+# NEW_PLUGIN and LINK_OSG_LIBRARY use it too.
+MACRO(APPLY_BIM_READER_SETTINGS TARGET_NAME)
+    TARGET_INCLUDE_DIRECTORIES(${TARGET_NAME}
+        PUBLIC "${BIM_READER_DIR}/include" "${CMAKE_SOURCE_DIR}/3rdparty"
+        PRIVATE "${BIM_READER_DIR}/src")
+    TARGET_COMPILE_DEFINITIONS(${TARGET_NAME} PRIVATE BIM_DATA_DIR="${BIM_READER_DIR}/data")
+    IF(MSVC)
+        # bim_reader sources are UTF-8 (no BOM); MSVC would otherwise decode them
+        # with the system ANSI codepage and break CJK string literals.
+        TARGET_COMPILE_OPTIONS(${TARGET_NAME} PRIVATE /utf-8 /W3)
     ELSE()
-        TARGET_LINK_LIBRARIES(bim_reader_core PUBLIC zlib)
+        TARGET_COMPILE_OPTIONS(${TARGET_NAME} PRIVATE -Wall -Wextra
+            -Wno-unused-parameter -Wno-deprecated-copy)
     ENDIF()
-    TARGET_INCLUDE_DIRECTORIES(bim_reader_core PRIVATE ${THIRDPARTY_INCLUDE_DIRS})
-ELSE()
-    TARGET_LINK_LIBRARIES(bim_reader_core PUBLIC ZLIB::ZLIB)
-ENDIF()
-IF(NOT WIN32)
-    FIND_PACKAGE(Threads REQUIRED)
-    TARGET_LINK_LIBRARIES(bim_reader_core PUBLIC Threads::Threads)
-ENDIF()
+
+    IF(VERSE_WITH_COMMON_LIBRARIES)
+        # THIRDPARTY_LIBRARIES holds bare names ("zlib") in the in-tree build,
+        # which a plugin subdirectory cannot resolve to a file.
+        IF(ZLIB_LIBRARY_RELEASE)
+            TARGET_LINK_LIBRARIES(${TARGET_NAME} ${ZLIB_LIBRARY_RELEASE})
+        ELSE()
+            TARGET_LINK_LIBRARIES(${TARGET_NAME} zlib)
+        ENDIF()
+        TARGET_INCLUDE_DIRECTORIES(${TARGET_NAME} PRIVATE ${THIRDPARTY_INCLUDE_DIRS})
+    ELSE()
+        TARGET_LINK_LIBRARIES(${TARGET_NAME} ZLIB::ZLIB)
+    ENDIF()
+    IF(NOT WIN32)
+        FIND_PACKAGE(Threads REQUIRED)
+        TARGET_LINK_LIBRARIES(${TARGET_NAME} Threads::Threads)
+    ENDIF()
+    LINK_OSG_LIBRARY(${TARGET_NAME} OpenThreads osg osgDB osgUtil)
+ENDMACRO(APPLY_BIM_READER_SETTINGS)
 
 ######################################### osgDB plugin
 SET(LIB_NAME osgdb_verse_bim)
 SET(LIBRARY_FILES
     ReaderWriterBIM.cpp
+    ${BIM_READER_SOURCES}
 )
 
 SET_PROPERTY(GLOBAL APPEND PROPERTY VERSE_PLUGIN_LIBRARIES "${LIB_NAME}")
@@ -92,8 +95,8 @@ ENDIF()
 SET_PROPERTY(TARGET ${LIB_NAME} PROPERTY FOLDER "PLUGINS")
 SET_PROPERTY(TARGET ${LIB_NAME} PROPERTY CXX_STANDARD 17)
 TARGET_COMPILE_OPTIONS(${LIB_NAME} PUBLIC -D_SCL_SECURE_NO_WARNINGS)
-TARGET_LINK_LIBRARIES(${LIB_NAME} osgVerseDependency osgVerseReaderWriter bim_reader_core ${CMAKE_DL_LIBS})
-LINK_OSG_LIBRARY(${LIB_NAME} OpenThreads osg osgDB osgUtil)
+TARGET_LINK_LIBRARIES(${LIB_NAME} osgVerseDependency osgVerseReaderWriter ${CMAKE_DL_LIBS})
+APPLY_BIM_READER_SETTINGS(${LIB_NAME})
 
 INSTALL(TARGETS ${LIB_NAME} EXPORT ${LIB_NAME}
         RUNTIME DESTINATION ${INSTALL_PLUGINDIR} COMPONENT libosgverse
@@ -114,14 +117,18 @@ ENDIF()
 # the registration, so only the shared-library case needs this target.
 IF(NOT VERSE_STATIC_BUILD)
     SET(SERIALIZER_LIB_NAME osgdb_serializers_bim)
-    SET(LIBRARY_FILES BimSerializerPlugin.cpp)
+    SET(LIBRARY_FILES
+        BimSerializerPlugin.cpp
+        ${BIM_READER_SOURCES}
+    )
 
     NEW_PLUGIN(${SERIALIZER_LIB_NAME} SHARED)
 
     SET_PROPERTY(TARGET ${SERIALIZER_LIB_NAME} PROPERTY FOLDER "PLUGINS")
     SET_PROPERTY(TARGET ${SERIALIZER_LIB_NAME} PROPERTY CXX_STANDARD 17)
-    TARGET_LINK_LIBRARIES(${SERIALIZER_LIB_NAME} bim_reader_core ${CMAKE_DL_LIBS})
-    LINK_OSG_LIBRARY(${SERIALIZER_LIB_NAME} osg osgDB osgText)
+    TARGET_LINK_LIBRARIES(${SERIALIZER_LIB_NAME} ${CMAKE_DL_LIBS})
+    LINK_OSG_LIBRARY(${SERIALIZER_LIB_NAME} osgText)
+    APPLY_BIM_READER_SETTINGS(${SERIALIZER_LIB_NAME})
 
     INSTALL(TARGETS ${SERIALIZER_LIB_NAME} EXPORT ${SERIALIZER_LIB_NAME}
             RUNTIME DESTINATION ${INSTALL_PLUGINDIR} COMPONENT libosgverse
