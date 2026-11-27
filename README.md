@@ -33,7 +33,7 @@ osgVerse, a complete 3D engine solution based on OpenSceneGraph.
 - [x] Provides scripting functionalities to support Python/JsonRPC scripting using OSGB serialization.
 - [x] Supports GL3 Core profile, GLES2 and GLES3. Google Angle is also supported for bridging low-level APIs like Vulkan and DirectX.
 - [x] Supports 3D Gaussian Splatting rendering and related formats: PLY, SPZ, SPLAT, PlayCanvas SOG and XGrids LCC.
-- [x] Supports 3D Gaussian Splatting training from COLMAP datasets using a vendored Vulkan-compute backend (VkSplat), exporting to PLY or GaussianGeometry.
+- [x] Supports 3D Gaussian Splatting training from COLMAP datasets using an optional VkSplat submodule (`helpers/vksplat`) with a Vulkan-compute backend, exporting to PLY or GaussianGeometry.
 - [x] Supports dependency-free earth scene construction and high quality terrain/atmosphere/ocean rendering. (without osgEarth)
 - [ ] (PARTLY) Supports major desktop and mobile operating systems, including Windows, Linux, Mac OSX, Android, Harmony and IOS.
 - [x] Supports major embedded devices with GPU supports, including ARM and RISC-V.
@@ -123,25 +123,27 @@ Our project is already tested on graphics cards listed as below:
 2. osgVersePipeline: modern rendering pipeline supporting PBR materials, realtime shadows, deferred lighting and effects.
 3. osgVerseReaderWriter: full featured reader-writer support for FBX, GLTF and KTX formats, and for more later.
 4. osgVerseAnimation: tween-based path animation, physics simulation, particle animation and character animation supports.
-5. osgVerseModeling: model simplification pipeline, modeling operators, and computational geometry utilities
+5. osgVerseModeling: model simplification pipeline, modeling operators, computational geometry utilities, and the optional VkSplat-based 3DGS trainer (compiled in only when the submodule and VERSE_WITH_VKSPLAT are available)
 6. osgVerseUI: IMGUI based quick UI support, HTML based UI solution, and related utilities.
-7. osgVerseScript: Scripting support based on OSG serialization functionalities. Currently Python and JsonRPC.
+7. osgVerseScript: Scripting support based on OSG serialization functionalities. Currently Python and JsonRPC, plus a C++17-only EnTT entity bridge (`EnttBridge.h`).
 8. osgVerseAI: Artificial-Intelligence related classes, including navigation-mesh, AI models (onnx) loading and so on.
 9. osgVerseWrappers: All serialzier wrappers of osgVerse and extended OSG classes.
-10. osgVerseGaussianTrainer: 3D Gaussian Splatting trainer built on the vendored VkSplat Vulkan compute core (desktop Linux/Windows, requires Vulkan).
-11. TBD...
+10. TBD...
+
+3D Gaussian Splatting training from COLMAP datasets is part of `osgVerseModeling` (not a
+separate library) and is only compiled when `VERSE_WITH_VKSPLAT` is enabled; the
+`osgVerse_Test_Gaussian_Training` example is built under the same condition.
 
 ##### Module dependency chain
 |     Name     |               Depended Module             | Optional External Dependency |
 |--------------|-------------------------------------------|------------------------------|
-| Modeling     | Dependency                                | cinolib                      |
+| Modeling     | Dependency                                | cinolib, Vulkan (VkSplat)    |
 | Pipeline     | Dependency, Modeling                      | CUDA                         |
 | Script       | Dependency, Pipeline                      |                              |
 | AI           | Dependency, Modeling                      |                              |
 | Animation    | Dependency, Pipeline, Modeling            | Effekseer            |
 | UI           | Dependency, Modeling, Script              | libCEF                       |
 | ReaderWriter | Dependency, Animation, Modeling, Pipeline | libDraco, SDL                |
-| GaussianTrainer | Dependency, Modeling                   | Vulkan                       |
 | Wrappers     | ALL                                       |                              |
 
 #### Applications
@@ -153,7 +155,8 @@ Our project is already tested on graphics cards listed as below:
 6. osgVerse_QtViewer: an example demostrating how to integrate osgVerse with Qt.
 7. osgVerse_ViewerWASM (wasm/pbr_demo): an example of WASM, with modern rendering pipeline support.
 8. osgVerse_JsCallerWASM (wasm/script_demo): an example of WASM, demostrating how to use OSGB scripts with JS.
-9. TBD...
+9. osgVerse_Game_Tetris3D: an EnTT-based 3D Tetris game (C++17 only), see script/README_EnttBridge.md for the porting workflow.
+10. TBD...
 
 #### Examples and Tests
 1. osgVerse_Test_Plugins: a quick utility to show dependencies of a plugin library. (TBD: show depended and missing dlls)
@@ -200,7 +203,7 @@ Our project is already tested on graphics cards listed as below:
   - osgVerse_Test_MultiView_Shader: a test for using geometry shader to implement multi-view rendering.
 
 #### 3D Gaussian Splatting training
-- Build option: `VERSE_BUILD_WITH_VKSPLAT` (default ON). It is enabled only when Vulkan is found and the target is desktop Linux/Windows; macOS, Android and WebAssembly builds skip the trainer.
+- Build option: `VERSE_BUILD_WITH_VKSPLAT` (default ON). It is enabled only when Vulkan is found, the optional `helpers/vksplat` submodule is checked out (`git submodule update --init helpers/vksplat`), and the target is desktop Linux/Windows; macOS, Android and WebAssembly builds skip the trainer. The osgVerse-specific adapter is `helpers/vksplat_utils`.
 - Input: a COLMAP SfM dataset (`sparse/0/{cameras,images,points3D}.bin|txt` plus an image folder). Read it with the `osgdb_colmap` plugin using `colmap://path` or `path.colmap`; options include `imageDir`, `maskDir`, `evalInterval` and `globalScale`.
 - Shaders: `assets/shaders/3dgs_trainer` contains the Slang sources and prebuilt SPIR-V. Run `compile_shaders.py` in that folder (requires `slangc`/`glslc`) to regenerate them after editing the Slang code.
 - The trainer runs on its own Vulkan device and never touches the OpenGL context during training. `createGeometry()` performs a one-time readback and returns a `GaussianGeometry` for the existing 3DGS renderer.
@@ -462,7 +465,7 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
 | VERSE_BUILD_WITH_MUSA       | Boolean | ON            | Enable build of MooreThreads MUSA based libraries and tests |
 | VERSE_BUILD_WITH_ANGLE      | Boolean | OFF           | Enable to support Vulkan interface if use Google Angle as GLES interface  |
 | VERSE_BUILD_DEPRECATED_TESTS| Boolean | OFF           | Enable build of deprecated tests |
-| VERSE_SUPPORT_CPP17         | Boolean | ON            | Enable build of libraries using C++ 17 standard |
+| VERSE_SUPPORT_CPP17         | Boolean | ON            | Enable build of libraries using C++ 17 standard; when OFF, EnTT, the Script entity bridge and osgVerse_Game_Tetris3D are skipped |
 | VERSE_STATIC_BUILD          | Boolean | OFF           | Enable static build of osgVerse |
 | VERSE_USE_OSG_STATIC        | Boolean | OFF           | Use static build of OpenSceneGraph (will force osgVerse to be static) |
 | VERSE_USE_DWARF             | Boolean | OFF           | Enable detailed debug-info and symbols. 'libdw-dev' must be installed |

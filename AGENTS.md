@@ -8,6 +8,18 @@
 - **Build System**: CMake 3.10+
 - **License**: See LICENSE file
 
+## 强制约束 / Hard build constraint
+
+- **禁止绕过用户新建任何 library / CMake target / 独立模块。** Adding a new
+  `osgVerse*` library or any standalone `ADD_LIBRARY`/`ADD_EXECUTABLE` target requires
+  explicit user approval first. Do not create one “just because it is cleaner”.
+- New functionality must be folded into an existing library: EnTT belongs to
+  `osgVerseDependency`'s 3rdparty tree, EnTT/OSG glue to `osgVerseScript`, and the
+  VkSplat backend plus `GaussianTrainer` to `osgVerseModeling`. Conditional features
+  add source files, include dirs and link libs to an existing target inside `IF(...)`;
+  when the feature is unavailable, skip it entirely instead of creating a stub target.
+- Violating this rule is a build-system regression, even if the code compiles.
+
 ## Technology Stack
 
 ### Core Technologies
@@ -39,6 +51,7 @@ The project includes many embedded third-party libraries:
 - **marl**: Task scheduler
 - **meshoptimizer**: Mesh optimization
 - **Eigen**: Linear algebra
+- **entt**: Header-only ECS (v3.16.0, MIT), C++17 only; part of osgVerseDependency
 - And many more (see THIRDPARTY_LICENSES.md for complete list)
 
 Notes for the vendored ThorVG (`3rdparty/thorvg`): only the CPU rasterizer and the
@@ -47,6 +60,11 @@ Notes for the vendored ThorVG (`3rdparty/thorvg`): only the CPU rasterizer and t
 other 3rdparty `config.h`), `THORVG_AVX_SUPPORT` / `THORVG_NEON_SUPPORT` is enabled when
 the host CPU supports it, and the global `operator new/delete` overrides were removed so
 ThorVG does not hijack the host allocator.
+
+Notes for the vendored EnTT (`3rdparty/entt`): v3.16.0 is header-only and needs C++17.
+When `VERSE_SUPPORT_CPP17=OFF` the EnTT include path, `script/EnttBridge.*` and
+`applications/game_tetris` are excluded from the build, so never add an unguarded
+`#include <entt/...>` to a core engine header. See `script/README_EnttBridge.md`.
 
 ## Project Structure
 
@@ -685,12 +703,12 @@ plan item can be validated against the same view with one keypress:
 
 ### 3DGS Training (VkSplat, Vulkan)
 
-- Vendored core: `3rdparty/vksplat/` (Apache-2.0, glm replaced by Eigen). It is built as `osgVerseVkSplat` only when `VERSE_BUILD_WITH_VKSPLAT=ON`, Vulkan is found, and the target is desktop Linux/Windows.
-- Public API: `modeling/GaussianTrainer.h` (`TrainerInput`, `GaussianTrainerParameters`, `GaussianTrainer`). The implementation is compiled into the separate `osgVerseGaussianTrainer` static library (`modeling/GaussianTrainer.cpp`), so the core modeling library does not depend on Vulkan.
+- Optional submodule: `helpers/vksplat` (Apache-2.0 upstream). The osgVerse-specific adapter lives in `helpers/vksplat_utils/` (Eigen instead of glm, neutral `VkSplatDataset` instead of upstream COLMAP loader, STB wrapper). It creates no library: it exports source/include/link info to `modeling/CMakeLists.txt`. Run `git submodule update --init helpers/vksplat` before enabling. The backend is compiled into `osgVerseModeling` only when `VERSE_BUILD_WITH_VKSPLAT=ON`, `VERSE_SUPPORT_CPP17=ON`, Vulkan is found, the submodule is checked out, and the target is desktop Linux/Windows; otherwise all related sources and the test are skipped.
+- Public API: `modeling/GaussianTrainer.h` (`TrainerInput`, `GaussianTrainerParameters`, `GaussianTrainer`). Its implementation (`modeling/GaussianTrainer.cpp`) and the VkSplat sources are part of `osgVerseModeling` when the backend is enabled — no separate `osgVerseGaussianTrainer` / `osgVerseVkSplat` target exists.
 - Dataset IO: `plugins/osgdb_colmap` registers the `colmap` protocol/extension and returns a `TrainerInput`; use `osgDB::readObjectFile("colmap://path")` or `"path.colmap"`. `globalInitialize()` preloads the plugin so the protocol is registered before reading.
 - Shaders: `assets/shaders/3dgs_trainer/` (`slang/` sources, `generated/` and `radix_sort/` SPIR-V). They are stored explicitly and loaded from disk at runtime; `compile_shaders.py` in the same folder regenerates the SPIR-V (requires `slangc`/`glslc`).
 - The trainer owns its own `VkDevice` and compute queue and never touches the GL context during training. `createGeometry()` performs a one-time readback and builds a `GaussianGeometry` (INSTANCING) for the existing `GaussianGeometry`/`GaussianSorter` path; there is no per-step GL readback and no GL-Vulkan interop.
-- Test: `osgVerse_Test_Gaussian_Training` (`tests/gaussian_training_test.cpp`), e.g. `--dataset colmap:///data/garden --steps 200 --no-render`, or with `--agent ...` to capture a rendered image.
+- Test: `osgVerse_Test_Gaussian_Training` (`tests/gaussian_training_test.cpp`) is built only under the same `VERSE_WITH_VKSPLAT` condition, e.g. `--dataset colmap:///data/garden --steps 200 --no-render`, or with `--agent ...` to capture a rendered image.
 
 ### GL Core Profile & Fixed-Function State
 

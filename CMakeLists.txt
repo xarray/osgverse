@@ -316,7 +316,7 @@ SET(VERSE_BUILD_EXPORTERS OFF CACHE BOOL "Enable build of exporters of other sof
 SET(VERSE_BUILD_3RDPARTIES ON CACHE BOOL "Enable build of common libraries like FreeType, Jpeg and PNG")
 SET(VERSE_BUILD_WITH_QT ON CACHE BOOL "Enable build of Qt based applications and tests")
 SET(VERSE_BUILD_WITH_CUDA ON CACHE BOOL "Enable build of NVIDIA CUDA based libraries and tests")
-SET(VERSE_BUILD_WITH_VKSPLAT ON CACHE BOOL "Enable build of the vendored VkSplat Vulkan 3DGS trainer")
+SET(VERSE_BUILD_WITH_VKSPLAT ON CACHE BOOL "Enable build of the optional VkSplat submodule Vulkan 3DGS trainer")
 SET(VERSE_BUILD_WITH_ANGLE OFF CACHE BOOL "Enable to support Vulkan interface if use Google Angle as GLES interface")
 SET(VERSE_BUILD_DEPRECATED_TESTS OFF CACHE BOOL "Enable build of deprecated tests")
 SET(VERSE_STATIC_BUILD OFF CACHE BOOL "Enable static build of osgVerse libraries")
@@ -632,10 +632,12 @@ IF(NOT USE_WASM_OPTIONS)
     ENDIF()
 ENDIF(NOT USE_WASM_OPTIONS)
 
-# Vendored VkSplat 3DGS trainer: desktop Linux/Windows only (Vulkan compute)
+# Optional VkSplat 3DGS trainer: helpers/vksplat submodule + helpers/vksplat_utils
+# adapter, desktop Linux/Windows only (Vulkan compute).
 SET(VERSE_WITH_VKSPLAT OFF)
-IF(VERSE_BUILD_WITH_VKSPLAT AND VULKAN_FOUND AND NOT USE_WASM_OPTIONS AND NOT APPLE
-   AND NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
+IF(VERSE_BUILD_WITH_VKSPLAT AND VERSE_SUPPORT_CPP17 AND VULKAN_FOUND AND NOT USE_WASM_OPTIONS AND NOT APPLE
+   AND NOT CMAKE_SYSTEM_NAME STREQUAL "Android"
+   AND EXISTS "${CMAKE_SOURCE_DIR}/helpers/vksplat/vksplat/src/gs_renderer.h")
     SET(VERSE_WITH_VKSPLAT ON)
     ADD_DEFINITIONS(-DVERSE_WITH_VKSPLAT=1)
 ENDIF()
@@ -782,6 +784,11 @@ IF(OSG_INCLUDE_DIR AND OSG_LIB_DIR)
         ENDIF(OSG_EGL_INCLUDE_DIR)
     ENDIF()
     INCLUDE_DIRECTORIES(${OPENGL_INCLUDE_DIR} ${OSG_INCLUDE_DIR} . 3rdparty "${CMAKE_BINARY_DIR}/3rdparty")
+    # EnTT is header-only and lives inside osgVerseDependency's 3rdparty tree.
+    # Exclude it from include paths entirely in C++14 builds.
+    IF(VERSE_SUPPORT_CPP17)
+        INCLUDE_DIRECTORIES("${CMAKE_SOURCE_DIR}/3rdparty/entt/include")
+    ENDIF(VERSE_SUPPORT_CPP17)
     LINK_DIRECTORIES(${OSG_LIB_DIR} .)
     ADD_DEFINITIONS(-DINSTALL_PATH_PREFIX="${CMAKE_INSTALL_PREFIX}")
 
@@ -817,6 +824,9 @@ IF(OSG_INCLUDE_DIR AND OSG_LIB_DIR)
 
     # Actually add sub-directories
     ADD_SUBDIRECTORY(3rdparty)
+    IF(VERSE_WITH_VKSPLAT)
+        ADD_SUBDIRECTORY(helpers/vksplat_utils)
+    ENDIF()
     ADD_SUBDIRECTORY(readerwriter)
     ADD_SUBDIRECTORY(pipeline)
     ADD_SUBDIRECTORY(animation)

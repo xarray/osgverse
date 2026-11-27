@@ -1,4 +1,4 @@
-// Tests the vendored VkSplat 3DGS trainer end-to-end:
+// Tests the optional VkSplat submodule's 3DGS trainer end-to-end:
 //   COLMAP dataset -> Vulkan training -> PLY / GaussianGeometry -> OpenGL rendering.
 //
 // Test data (official COLMAP sample "south-building"):

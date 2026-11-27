@@ -794,7 +794,11 @@ SET(IMGUI_INCLUDE_FILES imgui/imgui.h imgui/imconfig.h imgui/ImGuizmo.h)
 INSTALL(FILES ${THIRDPARTY_INCLUDE_FILES} DESTINATION ${INSTALL_INCDIR}/osgVerse COMPONENT libosgverse-dev)
 INSTALL(FILES ${IMGUI_INCLUDE_FILES} DESTINATION ${INSTALL_INCDIR}/osgVerse/imgui COMPONENT libosgverse-dev)
 
-# Vendored VkSplat (Vulkan 3DGS trainer), desktop Linux/Windows only
-IF(VERSE_WITH_VKSPLAT)
-    ADD_SUBDIRECTORY(vksplat)
-ENDIF()
+# Vendored EnTT 3.16.0: header-only ECS, requires C++17. Its headers are part of
+# osgVerseDependency's include tree (see the guarded include in the root CMakeLists).
+# In C++14 builds the Script bridge and the sample game are left out as well.
+IF(VERSE_SUPPORT_CPP17)
+    INSTALL(DIRECTORY entt/include/entt/ DESTINATION ${INSTALL_INCDIR}/osgVerse/entt COMPONENT libosgverse-dev)
+    INSTALL(FILES entt/LICENSE DESTINATION ${INSTALL_INCDIR}/osgVerse/entt COMPONENT libosgverse-dev)
+ENDIF(VERSE_SUPPORT_CPP17)
+

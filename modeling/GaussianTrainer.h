@@ -108,7 +108,7 @@ struct GaussianTrainerParameters
     int capMax;
 };
 
-/** 3DGS trainer using the vendored VkSplat Vulkan compute backend.
+/** 3DGS trainer using the optional VkSplat submodule's Vulkan compute backend.
     It runs independently of the OpenGL rendering context; when training finishes,
     createGeometry() reads the parameters back once and returns a GaussianGeometry
     that can be added to any osgVerse scene (no per-step GL readback).

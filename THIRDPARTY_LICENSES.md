@@ -32,6 +32,7 @@
 | DepthAnything3++ | Embedded | 20260811  | AI (GGML)          | MIT          | https://github.com/localai-org/depth-anything.cpp |
 | Discregrid       | Embedded |           | Modeling           | MIT          | https://github.com/InteractiveComputerGraphics/Discregrid |
 | Eigen            | Embedded |           | -                  | MPL2         | https://gitlab.com/libeigen/eigen |
+| EnTT             | Embedded | 3.16.0    | Dependency, Script | MIT          | https://github.com/skypjack/entt |
 | expected         | Embedded | 1.3.1     | -                  | CC0          | https://github.com/TartanLlama/expected |
 | exprtk           | Embedded |           | Modeling           | MIT          | https://github.com/ArashPartow/exprtk |
 | Fir & Iir        | Embedded |           | Animation          | MIT          | https://github.com/berndporr/iir1 |
@@ -113,7 +114,6 @@
 | tweeny           | Embedded |           | Animation          | MIT          | https://github.com/mobius3/tweeny |
 | ufbx             | Embedded | 0.22.0    | verse_fbx          | MIT /Public  | https://github.com/ufbx/ufbx |
 | VHACD            | Embedded | 4.1       | Modeling           | BSD3         | https://github.com/kmammou/v-hacd |
-| VkSplat          | Embedded | 2026      | Modeling (trainer) | Apache2      | https://github.com/harry7557558/vksplat |
 | VRM              | Embedded | 20260824  | Animation          | MIT          | https://github.com/infosia/VRM.h |
 | vtzero           | Embedded | 1.1.0     | verse_mvt          | BSD2         |_https://github.com/mapbox/vtzero |
 | xatlas           | Embedded |           | -                  | MIT          | https://github.com/jpcy/xatlas |
