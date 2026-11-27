@@ -70,6 +70,43 @@ namespace osgVerse
         ImageType _type;
     };
 
+    /** Shared 3D Tiles batch table: one JSON object per feature, indexed by batch id.
+        Attach it once to a tile root node and keep only "BatchId" on each Drawable /
+        Geode; per-feature properties are then materialized into the object's own user
+        values on demand (see resolveBatchMetadata()). */
+    class OSGVERSE_RW_EXPORT BatchTable : public osg::Object
+    {
+    public:
+        BatchTable();
+        BatchTable(const BatchTable& obj, const osg::CopyOp& op = osg::CopyOp::SHALLOW_COPY);
+        META_Object(osgVerse, BatchTable)
+
+        void setEntries(const std::vector<std::string>& jsonEntries) { _entries = jsonEntries; }
+        const std::vector<std::string>& getEntries() const { return _entries; }
+        size_t size() const { return _entries.size(); }
+        bool empty() const { return _entries.empty(); }
+
+        /** Materialize one feature's properties into the target object's user values:
+            "MetadataJSON", flattened scalar fields and "Pset.Property" strings.
+            Existing values are kept unless overwrite=true. */
+        bool applyTo(osg::Object& target, int batchId, bool overwrite = false) const;
+
+        /** Short human-readable summary (name + guid) for node descriptions */
+        std::string summary(int batchId) const;
+
+    protected:
+        virtual ~BatchTable() {}
+        std::vector<std::string> _entries;
+    };
+
+    /** Find the nearest ancestor node carrying a BatchTable (walks the parent chain) */
+    OSGVERSE_RW_EXPORT BatchTable* findBatchTable(osg::Node* node);
+
+    /** Resolve "BatchId" -> nearest ancestor BatchTable into the object's user values.
+        'owner' is used to locate the table (may be the target itself when it is a Node).
+        Returns true when metadata is already present or was applied successfully. */
+    OSGVERSE_RW_EXPORT bool resolveBatchMetadata(osg::Node* owner, osg::Object& target);
+
     class OSGVERSE_RW_EXPORT FixedFunctionOptimizer : public osg::NodeVisitor
     {
     public:

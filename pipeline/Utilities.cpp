@@ -305,6 +305,14 @@ namespace osgVerse
         if (!osgDB::fileExists(workingPath))
             workingPath = refreshGlobalDirectories("..");
 
+        if (!osgDB::fileExists(BASE_DIR + "/misc/") &&
+            osgDB::fileExists(BASE_DIR + "/sdk/misc/"))
+        {   // Development build trees keep binaries in build/bin while shaders, fonts
+            // and other data are installed in build/sdk: fall back to that layout
+            workingPath = refreshGlobalDirectories(BASE_DIR + "/sdk");
+            OSG_NOTICE << "[osgVerse] Using installed data directory: " << BASE_DIR << std::endl;
+        }
+
         if (!osgDB::fileExists(workingPath))
         {
             OSG_FATAL << "[osgVerse] Working directory " << workingPath

@@ -31,6 +31,7 @@
 #include <nanoid/nanoid.h>
 #include <libhv/all/client/requests.h>
 #include <libhv/all/base64.h>
+#include "3rdparty/picojson.h"
 #include "modeling/Utilities.h"
 #include "LoadTextureKTX.h"
 #include "Utilities.h"
@@ -444,6 +445,138 @@ EncodedFrameObject::EncodedFrameObject(ImageType t, int w, int h, unsigned long 
 EncodedFrameObject::EncodedFrameObject(const EncodedFrameObject& obj, const osg::CopyOp& op)
 :   osg::Object(obj, op), _data(obj._data), _framestamp(obj._framestamp), _duration(obj._duration),
     _width(obj._width), _height(obj._height), _type(obj._type) {}
+
+/// BatchTable ///
+namespace
+{
+    bool jsonScalarToText(const picojson::value& v, std::string& out)
+    {
+        if (v.is<std::string>()) { out = v.get<std::string>(); return true; }
+        if (v.is<bool>()) { out = v.get<bool>() ? "true" : "false"; return true; }
+        if (v.is<double>())
+        {
+            std::ostringstream os; os << v.get<double>(); out = os.str(); return true;
+        }
+        return false;
+    }
+}
+
+namespace osgVerse
+{
+BatchTable::BatchTable() {}
+
+BatchTable::BatchTable(const BatchTable& obj, const osg::CopyOp& op)
+:   osg::Object(obj, op), _entries(obj._entries) {}
+
+bool BatchTable::applyTo(osg::Object& target, int batchId, bool overwrite) const
+{
+    if (batchId < 0 || batchId >= (int)_entries.size()) return false;
+    if (!overwrite)
+    {
+        std::string existing;
+        if (target.getUserValue("MetadataJSON", existing) && !existing.empty()) return true;
+    }
+
+    const std::string& text = _entries[batchId];
+    picojson::value entry;
+    if (!picojson::parse(entry, text).empty() || !entry.is<picojson::object>()) return false;
+    target.setUserValue("MetadataJSON", text);
+
+    const picojson::object& object = entry.get<picojson::object>();
+    for (picojson::object::const_iterator itr = object.begin(); itr != object.end(); ++itr)
+    {   // Flatten scalar fields (guid/name/category...) for quick inspection
+        if (itr->first == "properties") continue;
+        std::string value;
+        if (jsonScalarToText(itr->second, value))
+            target.setUserValue(itr->first, value);
+    }
+
+    picojson::object::const_iterator properties = object.find("properties");
+    if (properties == object.end() || !properties->second.is<picojson::object>())
+        return true;
+    const picojson::object& sets = properties->second.get<picojson::object>();
+    int propertyCount = 0;
+    for (picojson::object::const_iterator s = sets.begin();
+         s != sets.end() && propertyCount < 64; ++s)
+    {
+        if (!s->second.is<picojson::object>()) continue;
+        const picojson::object& items = s->second.get<picojson::object>();
+        for (picojson::object::const_iterator p = items.begin();
+             p != items.end() && propertyCount < 64; ++p)
+        {
+            std::string value;
+            if (!jsonScalarToText(p->second, value))
+            {   // {"value": ..., "unit": "..."}
+                if (!p->second.is<picojson::object>()) continue;
+                const picojson::object& v = p->second.get<picojson::object>();
+                picojson::object::const_iterator it = v.find("value");
+                if (it == v.end() || !jsonScalarToText(it->second, value)) continue;
+                it = v.find("unit");
+                std::string unit;
+                if (it != v.end() && jsonScalarToText(it->second, unit) && !unit.empty())
+                    value += " " + unit;
+            }
+            if (value.empty()) continue;
+            target.setUserValue(s->first + "." + p->first, value);
+            propertyCount++;
+        }
+    }
+    return true;
+}
+
+std::string BatchTable::summary(int batchId) const
+{
+    if (batchId < 0 || batchId >= (int)_entries.size()) return "";
+    picojson::value entry;
+    if (!picojson::parse(entry, _entries[batchId]).empty() || !entry.is<picojson::object>())
+        return "";
+    const picojson::object& object = entry.get<picojson::object>();
+    std::string name, guid;
+    picojson::object::const_iterator itr = object.find("name");
+    if (itr != object.end()) jsonScalarToText(itr->second, name);
+    itr = object.find("guid");
+    if (itr != object.end()) jsonScalarToText(itr->second, guid);
+    std::string result = name;
+    if (!guid.empty()) result += (result.empty() ? "" : " ") + std::string("(") + guid + ")";
+    if (result.size() > 256) result = result.substr(0, 253) + "...";
+    return result;
+}
+
+BatchTable* findBatchTable(osg::Node* node)
+{
+    for (osg::Node* n = node; n != NULL; )
+    {
+        osg::UserDataContainer* udc = n->getUserDataContainer();
+        if (udc)
+        {
+            for (unsigned int i = 0; i < udc->getNumUserObjects(); ++i)
+            {
+                BatchTable* table = dynamic_cast<BatchTable*>(udc->getUserObject(i));
+                if (table) return table;
+            }
+        }
+        n = (n->getNumParents() > 0) ? n->getParent(0) : NULL;
+    }
+    return NULL;
+}
+
+bool resolveBatchMetadata(osg::Node* owner, osg::Object& target)
+{
+    int batchId = -1;
+    if (!target.getUserValue("BatchId", batchId) || batchId < 0) return false;
+    std::string existing;
+    if (target.getUserValue("MetadataJSON", existing) && !existing.empty()) return true;
+
+    BatchTable* table = owner ? findBatchTable(owner) : NULL;
+    if (!table)
+    {
+        osg::Node* n = dynamic_cast<osg::Node*>(&target);
+        if (n) table = findBatchTable(n);
+    }
+    if (!table) return false;
+    return table->applyTo(target, batchId);
+}
+}  // namespace osgVerse
 
 /// WebAuxiliary ///
 namespace

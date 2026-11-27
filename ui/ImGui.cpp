@@ -163,8 +163,15 @@ void startImGuiContext(ImGuiManager* manager, std::map<std::string, ImFont*>& fo
     std::string fontData = manager->getChineseSimplifiedFont();
     if (!fontData.empty())
     {
-        fonts[osgDB::getStrippedName(fontData)] = io.Fonts->AddFontFromFileTTF(
-            fontData.c_str(), 20.0f, NULL, io.Fonts->GetGlyphRangesChineseFull());
+        ImFont* font = NULL;
+        if (osgDB::fileExists(fontData))
+            font = io.Fonts->AddFontFromFileTTF(fontData.c_str(), 20.0f, NULL,
+                                                io.Fonts->GetGlyphRangesChineseFull());
+        if (font != NULL)
+            fonts[osgDB::getStrippedName(fontData)] = font;
+        else  // Missing font must not leave an ImGui error tooltip on the viewer
+            OSG_WARN << "[ImGui] Cannot load font '" << fontData
+                     << "', using the default font instead" << std::endl;
     }
     //io.Fonts->Build();
 

@@ -3,6 +3,7 @@
 
 #include <osg/Group>
 #include <osg/Node>
+#include <osg/Drawable>
 #include <osg/ref_ptr>
 #include <osgGA/GUIEventHandler>
 #include <osgViewer/View>
@@ -41,6 +42,7 @@ namespace osgVerse
         void selectNode(osg::Node* node);
 
         osg::Node* getSelectedNode() const;
+        osg::Drawable* getSelectedDrawable() const { return _selectedDrawable.get(); }
         bool hasSelection() const { return getSelectedNode() != NULL; }
 
         const std::vector<osg::ref_ptr<osg::Node>>& getSelectionLevels() const { return _levels; }
@@ -75,6 +77,7 @@ namespace osgVerse
 
         std::vector<osg::ref_ptr<osg::Node>> _levels;  // scene root -> selected level
         int _level;
+        osg::observer_ptr<osg::Drawable> _selectedDrawable;  // geometry under the cursor
         osg::ref_ptr<TweenAnimation> _tween;
         osg::ref_ptr<PlayerAnimation> _player;
         std::string _playerKey;

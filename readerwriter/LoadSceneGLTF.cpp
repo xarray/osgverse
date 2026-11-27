@@ -698,8 +698,11 @@ namespace osgVerse
             osg::ref_ptr<osg::Node> child = createNode(
                 defScene.nodes[i], _modelDef.nodes[defScene.nodes[i]]);
             if (child.valid()) _root->addChild(child.get());
-            _root->addDescription(defScene.extras_json_string);
         }
+        // Scene extras belong to the root: adding them per child would flood the root
+        // node with one (usually empty) description for every object in the tile
+        if (!defScene.extras_json_string.empty())
+            _root->addDescription(defScene.extras_json_string);
 
         // Load geometries to geodes (after all nodes have registered with an ID)
         for (size_t i = 0; i < _deferredMeshList.size(); ++i)
@@ -1332,11 +1335,27 @@ namespace osgVerse
                     gsData.alpha = new osg::FloatArray(size);
                     copyBufferData(&(*gsData.alpha)[0], &bufferData[offset], copySize, stride, size);
                 }
-                else if (attrib->first.compare("_BATCHID") == 0 && compNum == 1 &&
-                         (compSize == 2 || compSize == 4))
+                else if (attrib->first.compare("_BATCHID") == 0 && compNum == 1)
                 {
-                    // 3D Tiles batch id: SaveScene3dtiles also stores it in the node
-                    // extras, so the batch table is resolved by the verse_tiles reader
+                    // 3D Tiles per-feature id. SaveScene3dtiles also stores it in node
+                    // extras, but tiles written by other tools only carry the attribute,
+                    // so keep the (constant) first value for the verse_tiles reader.
+                    if (bufferData && (compSize == 1 || compSize == 2 || compSize == 4))
+                    {
+                        const unsigned char* src = bufferData + offset;
+                        int batchId = 0;
+                        if (attrAccessor.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT)
+                        {   // SaveScene3dtiles writes _BATCHID as float
+                            float v = 0.0f; memcpy(&v, src, 4); batchId = (int)(v + 0.5f);
+                        }
+                        else if (compSize == 1) batchId = (int)(*src);
+                        else if (compSize == 2) { unsigned short v = 0; memcpy(&v, src, 2); batchId = (int)v; }
+                        else { unsigned int v = 0; memcpy(&v, src, 4); batchId = (int)v; }
+                        geom->setUserValue("BatchId", batchId);
+                    }
+                    else
+                        OSG_WARN << "[LoaderGLTF] Invalid _BATCHID component size "
+                                 << compSize << std::endl;
                 }
                 else
                 {

@@ -1106,8 +1106,25 @@ geometricError = max(子GE)*2）；单根保持原有 tileset 结构不变。测
   这样切分工具不需要链接 bim_reader 也能拿到属性。
 - 3D Tiles：`--batch-table` 打开 b3dm batch table（`BATCH_LENGTH` + `"user_data": [{}, ...]`，
   每个 Drawable 一条）；`SaverGLTF` 只在 Geometry 有 `BatchId` user value 时写常量 `_BATCHID`
-  和 node `extras.batchId`；`ReaderWriter3dtiles` 解析 batch table 后把 `MetadataJSON`/`BatchId`
-  以及 `Pset.Property` 标量写回 Geode 与 Geometry，Inspector 可直接看到。
+  和 node `extras.batchId`。读取时整块 tile 只保留一份 `osgVerse::BatchTable`（挂在内容根节点的
+  UserData 里，Inspector 会隐藏），每个 Geometry/Geode 只存 `BatchId`，随后按 id 把
+  `MetadataJSON` / 扁平字段 / `Pset.Property` 物化到各自 UserData；需要惰性补齐时调用
+  `osgVerse::resolveBatchMetadata(ownerNode, target)`。`_BATCHID` 支持 1/2/4 字节常量，
+  可直接读取第三方工具生成的 b3dm。Description 只写 `name (guid)` 摘要，绝不写整段 BIM JSON；
+  `LoadSceneGLTF` 的 scene extras 现在只加到根节点一次（旧代码在循环里按对象重复添加，
+  会在 tile 根节点刷出几百条空 Description）。Viewer 的 Object Inspector 会先列 Drawable 级
+  UserData 再列节点链，Description 放进带滚动条的只读子窗口并跳过空条目。远视 proxy 的
+  batch 条目是 `{}`，现在会打上 `LODProxy` 标记并显示 “far-view LOD proxy” 提示，不再只看到
+  一个 BatchId。`_BATCHID` 按 accessor componentType 解码（我们导出的是 **float**，早先按整数
+  读取会得到浮点比特位的怪异 BatchId），并兼容 1/2/4 字节整数。
+  注意 OSG 的 `IntersectionVisitor` 在 PagedLOD 精化内容未加载时会**回退到内联 proxy**，
+  所以 Ctrl+点击很容易选到 `TileLOD` 代理（只有 BatchId）。Inspector 现在用
+  `findAllIntersections` 优先选择非 proxy 结果；`OSG_NOTIFY_LEVEL=INFO` 时会打印
+  `[Inspector] picked ...` 以及每级节点的 userObjects 数量，便于确认点到的是代理还是真对象。
+  另有一个坑：`createTile()` 里**没有 children 的叶子瓦片**曾走 `uri + ".verse_gltf"`，
+  被 glTF 插件直接解析，绕过了本插件的 batch table 处理，于是 viewer 里叶子对象只有
+  `_BATCHID` 映射出的 `BatchId`；现在 `b3dm` 统一走 `.verse_tiles`，日志会打印
+  `b3dm batch table applied to <tile> (...)`，可直接确认每块叶子是否应用了属性表。
 - 验证命令：`verify <dir> --no-border-check`（snapping 会让不同 tile 的顶点坐标偶然重合，
   共享顶点启发式会误报 lost>0；实际几何没有裂缝）、`verify-3dtiles <tileset.json>`、
   `b3dm-info <tile.b3dm> --read`。
@@ -1125,6 +1142,9 @@ geometricError = max(子GE)*2）；单根保持原有 tileset 结构不变。测
   建筑只剩几个像素。用 `osgVerse_Viewer --home cx cy cz r` 把视点放到主体上
   （如 F3: `--home 4900 4100 2110 200`）；`--home` 内部同时调用 `setByInverseMatrix`，
   因为流水线 viewer 的 stage camera 不保证响应 home()。`--no-sky` 可去掉天空盒。
+  ImGui 报 `[imgui-error] Could not load font file!` 是运行目录的 `../misc/` 缺少
+  `LXGWFasmartGothic.otf`（例如从 `build/bin` 启动，而数据装在 `build/sdk`）；现在缺字体时
+  会警告并回退默认字体，`globalInitialize` 也会在 `<base>/misc` 不存在时自动改用 `<base>/sdk`。
 - 直接读单个 `.b3dm`（`xxx.b3dm.verse_tiles`）时没有 tileset 的 `gltfUpAxis` 上下文，
   gltf 读取器按默认 Y-up 旋转模型（世界坐标变成 (x, -z, y)）；看 3D Tiles 请始终打开
   `tileset.json.verse_tiles`，此时 `UpAxis=1` 传入、保持 Z-up。

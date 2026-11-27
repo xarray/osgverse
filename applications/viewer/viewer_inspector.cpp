@@ -14,12 +14,14 @@
 #include <pipeline/IntersectionManager.h>
 #include <pipeline/NodeSelector.h>
 #include <pipeline/Pipeline.h>
+#include <readerwriter/Utilities.h>
 #include <ui/ImGui.h>
 
 #include <animation/PlayerAnimation.h>
 #include <animation/TweenAnimation.h>
 
 #include <cstdio>
+#include <set>
 #include <sstream>
 
 #if defined(__has_include)
@@ -99,6 +101,18 @@ namespace
         return visitor.value;
     }
 
+    static std::string getValueObjectTypeName(osg::Object* obj)
+    {   // "osg::StringValueObject" -> "String", "osg::Vec3fValueObject" -> "Vec3f"
+        osg::ValueObject* valueObject = obj ? obj->asValueObject() : NULL;
+        if (!valueObject) return std::string();
+        std::string name = valueObject->className();
+        const std::string suffix = "ValueObject";
+        if (name.size() > suffix.size() &&
+            name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)
+            name.erase(name.size() - suffix.size());
+        return name;
+    }
+
 #ifdef VIEWER_INSPECTOR_HAS_BIM
     static std::string getBimPropertyText(const bim::PropertyValue& v)
     {
@@ -168,39 +182,60 @@ namespace
 #endif
 
     static bool isInternalUserObject(osg::Object* obj)
-    {   // Pipeline::setPipelineMask() stores its mask/flags as user values of the scene nodes
-        return obj != NULL && (obj->getName() == "PipelineMask"
-                            || obj->getName() == "PipelineFlags");
-    }
-
-    static bool hasVisibleUserObject(osg::UserDataContainer* container)
-    {
-        if (!container) return false;
-        for (unsigned int i = 0; i < container->getNumUserObjects(); ++i)
-        {
-            if (!isInternalUserObject(container->getUserObject(i))) return true;
-        }
-        return false;
+    {   // Pipeline::setPipelineMask() stores its mask/flags as user values of the scene
+        // nodes; the shared 3D Tiles batch table is an index, not per-object metadata
+        if (obj == NULL) return true;
+        if (obj->getName() == "PipelineMask" || obj->getName() == "PipelineFlags") return true;
+        if (obj->getName() == "LODProxy") return true;  // shown as a hint, not as data
+        return dynamic_cast<osgVerse::BatchTable*>(obj) != NULL;
     }
 
     static void showUserObject(osg::Object* obj, int index)
     {
         if (!obj) return;
         if (isInternalUserObject(obj)) return;  // internal pipeline bookkeeping, not user data
-        std::string label = std::string(obj->libraryName()) + "::" + obj->className();
-        if (!obj->getName().empty()) label += " '" + obj->getName() + "'";
+        std::string typeName = getValueObjectTypeName(obj);
+        std::string label = obj->getName();
+        if (label.empty()) label = typeName.empty() ? obj->className() : typeName;
 
         ImGui::PushID(index);
         if (ImGui::TreeNodeEx("##userObject", ImGuiTreeNodeFlags_DefaultOpen, "%s", label.c_str()))
         {
             std::string value = getValueObjectText(obj);
-            if (!value.empty()) ImGui::TextWrapped("Value: %s", value.c_str());
+            if (!typeName.empty() && !value.empty())
+            {
+                ImGui::TextUnformatted((typeName + ":").c_str());
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.85f, 0.25f, 1.0f));  // yellow value
+                ImGui::TextWrapped("%s", value.c_str());
+                ImGui::PopStyleColor();
+            }
         #ifdef VIEWER_INSPECTOR_HAS_BIM
             showBimObject(obj);
         #endif
             ImGui::TreePop();
         }
         ImGui::PopID();
+    }
+
+    /* Collect the user objects not shown yet: a Geode usually carries a copy of its
+       Drawable's BIM metadata, and repeating it at every ancestor is just noise. */
+    static std::vector<int> collectUserObjects(osg::UserDataContainer* container,
+                                              std::set<std::string>& shown)
+    {
+        std::vector<int> result;
+        if (!container) return result;
+        for (unsigned int j = 0; j < container->getNumUserObjects(); ++j)
+        {
+            osg::Object* obj = container->getUserObject(j);
+            if (!obj || isInternalUserObject(obj)) continue;
+            std::string key = std::string(obj->libraryName()) + "::" + obj->className() +
+                              "|" + obj->getName() + "=" + getValueObjectText(obj);
+            if (shown.find(key) != shown.end()) continue;  // inherited duplicate
+            shown.insert(key);
+            result.push_back((int)j);
+        }
+        return result;
     }
 
     /* ---------- animation controls ---------- */
@@ -297,11 +332,21 @@ namespace
 
         ImGui::TextWrapped("Name: %s",
                            node->getName().empty() ? "(unnamed)" : node->getName().c_str());
-        if (node->getNumDescriptions() > 0)
+        std::string description;
+        for (unsigned int i = 0; i < node->getNumDescriptions(); ++i)
+        {
+            const std::string& text = node->getDescription(i);
+            if (text.empty()) continue;  // empty descriptions are generated noise
+            if (!description.empty()) description += "\n";
+            description += text;
+        }
+        if (!description.empty())
         {
             ImGui::TextUnformatted("Description:");
-            for (unsigned int i = 0; i < node->getNumDescriptions(); ++i)
-                ImGui::BulletText("%s", node->getDescription(i).c_str());
+            ImGui::BeginChild("##descriptionBox", ImVec2(0.0f, 110.0f), true,
+                              ImGuiWindowFlags_HorizontalScrollbar);
+            ImGui::TextUnformatted(description.c_str());
+            ImGui::EndChild();
         }
         else
             ImGui::TextDisabled("Description: (none)");
@@ -309,12 +354,58 @@ namespace
         ImGui::Separator();
         if (ImGui::CollapsingHeader("User Data", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            bool any = false;
+            bool any = false, proxyShown = false;
+            std::set<std::string> shown;  // shared: an ancestor repeats its child's entries
+
+            // Drawable-level metadata first: one tile holds many objects and a Geode may
+            // own several drawables, so this is the most specific level
+            osg::Drawable* drawable = owner->getSelectedDrawable();
+            if (drawable)
+            {
+                osgVerse::resolveBatchMetadata(node, *drawable);  // BatchId -> BatchTable
+                bool proxy = false; drawable->getUserValue("LODProxy", proxy);
+                if (proxy)
+                {
+                    any = true; proxyShown = true;
+                    ImGui::TextDisabled("(far-view LOD proxy: no per-object BIM properties, zoom in)");
+                }
+                else
+                {
+                    std::vector<int> list = collectUserObjects(drawable->getUserDataContainer(), shown);
+                    if (!list.empty())
+                    {
+                        any = true;
+                        std::string title = std::string("Drawable ") + drawable->className();
+                        if (!drawable->getName().empty()) title += " '" + drawable->getName() + "'";
+                        if (ImGui::TreeNodeEx((const void*)drawable, ImGuiTreeNodeFlags_DefaultOpen,
+                                              "%s", title.c_str()))
+                        {
+                            osg::UserDataContainer* container = drawable->getUserDataContainer();
+                            for (size_t k = 0; k < list.size(); ++k)
+                                showUserObject(container->getUserObject(list[k]), list[k]);
+                            ImGui::TreePop();
+                        }
+                    }
+                }
+            }
+
             for (int i = level; i >= 0; --i)
             {
                 osg::Node* n = levels[i].get();
-                osg::UserDataContainer* container = n ? n->getUserDataContainer() : NULL;
-                if (!hasVisibleUserObject(container)) continue;
+                if (!n) continue;
+                osgVerse::resolveBatchMetadata(n, *n);  // materialize BatchId -> BatchTable
+                bool proxy = false; n->getUserValue("LODProxy", proxy);
+                if (proxy)
+                {
+                    if (!proxyShown)
+                    {
+                        any = true; proxyShown = true;
+                        ImGui::TextDisabled("(far-view LOD proxy: no per-object BIM properties, zoom in)");
+                    }
+                    continue;
+                }
+                std::vector<int> list = collectUserObjects(n->getUserDataContainer(), shown);
+                if (list.empty()) continue;  // only inherited copies of child entries
 
                 any = true;
                 std::string title = n->getName();
@@ -323,8 +414,9 @@ namespace
                 if (ImGui::TreeNodeEx((const void*)n, ImGuiTreeNodeFlags_DefaultOpen,
                                       "%s", title.c_str()))
                 {
-                    for (unsigned int j = 0; j < container->getNumUserObjects(); ++j)
-                        showUserObject(container->getUserObject(j), (int)j);
+                    osg::UserDataContainer* container = n->getUserDataContainer();
+                    for (size_t k = 0; k < list.size(); ++k)
+                        showUserObject(container->getUserObject(list[k]), list[k]);
                     ImGui::TreePop();
                 }
             }
@@ -477,6 +569,7 @@ void ViewerInspector::apply()
 void ViewerInspector::selectNode(osg::Node* node)
 {
     _levels.clear();
+    _selectedDrawable = NULL;
     if (node)
     {
         std::vector<osg::Node*> chain;
@@ -484,6 +577,8 @@ void ViewerInspector::selectNode(osg::Node* node)
             chain.push_back(n);
         _levels.assign(chain.rbegin(), chain.rend());
         _level = (int)_levels.size() - 1;
+        if (osg::Geode* geode = node->asGeode())
+        { if (geode->getNumDrawables() > 0) _selectedDrawable = geode->getDrawable(0); }
     }
     else
         _level = -1;
@@ -509,6 +604,7 @@ void ViewerInspector::setSelectionLevel(int level)
 void ViewerInspector::selectFromIntersection(const IntersectionResult& result)
 {
     _levels.clear();
+    _selectedDrawable = result.drawable.get();
     for (size_t i = 0; i < result.nodePath.size(); ++i)
     { if (result.nodePath[i]) _levels.push_back(result.nodePath[i]); }
 
@@ -530,12 +626,27 @@ void ViewerInspector::selectFromIntersection(const IntersectionResult& result)
 
     if (_levels.empty()) { clearSelection(); return; }
     _level = (int)_levels.size() - 1;
+    if (result.drawable.valid())
+    {
+        OSG_INFO << "[Inspector] picked " << result.drawable->className() << " '"
+                 << result.drawable->getName() << "', " << _levels.size() << " node level(s)";
+        for (size_t i = 0; i < _levels.size(); ++i)
+        {
+            osg::UserDataContainer* udc = _levels[i]->getUserDataContainer();
+            bool proxy = false; _levels[i]->getUserValue("LODProxy", proxy);
+            OSG_INFO << "\n    [" << i << "] " << _levels[i]->className() << " '"
+                     << _levels[i]->getName() << "' userObjects="
+                     << (udc ? udc->getNumUserObjects() : 0) << (proxy ? " (proxy)" : "");
+        }
+        OSG_INFO << std::endl;
+    }
     updateSelection();
 }
 
 void ViewerInspector::clearSelection()
 {
     _levels.clear(); _level = -1;
+    _selectedDrawable = NULL;
     _tween = NULL; _player = NULL; _playerKey.clear();
     if (_selector.valid()) _selector->clearAllSelectedNodes();
 }
@@ -600,10 +711,21 @@ bool ViewerInspector::handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionA
         osg::Vec3d(ea.getXnormalized(), ea.getYnormalized(), 1.0) * invVP;
 
     IntersectionCondition condition;
-    IntersectionResult result = findNearestIntersection(root, start, end, &condition);
-    if (!result.drawable) { clearSelection(); return false; }
+    std::vector<IntersectionResult> results = findAllIntersections(root, start, end, &condition);
+    if (results.empty()) { clearSelection(); return false; }
 
-    selectFromIntersection(result);
+    // A PagedLOD falls back to its inline merged proxy when the fine tile is not loaded
+    // yet; prefer a real object hit so the Inspector can show its BIM properties
+    const IntersectionResult* chosen = &results.front();
+    for (size_t i = 0; i < results.size(); ++i)
+    {
+        bool proxy = false;
+        if (results[i].drawable.valid())
+            results[i].drawable->getUserValue("LODProxy", proxy);
+        if (!proxy) { chosen = &results[i]; break; }
+    }
+
+    selectFromIntersection(*chosen);
     return false;
 }
 }
