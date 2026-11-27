@@ -104,3 +104,27 @@ IF(NOT VERSE_STATIC_BUILD)
         INSTALL(FILES $<TARGET_PDB_FILE:${LIB_NAME}> DESTINATION ${INSTALL_PLUGINDIR} OPTIONAL)
     ENDIF()
 ENDIF()
+
+######################################### BIM UserData wrapper library
+# osgDB::ObjectWrapperManager::findWrapper() loads "osgdb_serializers_<namespace>"
+# on demand for unknown wrapper classes. Naming this library after the bim::
+# namespace lets any OSG process (osgconv, osgVerse viewers, a fresh run that
+# only opens the saved .osgt/.osgb) register the BIM wrappers while the library
+# is being loaded. In static builds the reader plugin constructor already does
+# the registration, so only the shared-library case needs this target.
+IF(NOT VERSE_STATIC_BUILD)
+    SET(SERIALIZER_LIB_NAME osgdb_serializers_bim)
+    SET(LIBRARY_FILES BimSerializerPlugin.cpp)
+
+    NEW_PLUGIN(${SERIALIZER_LIB_NAME} SHARED)
+
+    SET_PROPERTY(TARGET ${SERIALIZER_LIB_NAME} PROPERTY FOLDER "PLUGINS")
+    SET_PROPERTY(TARGET ${SERIALIZER_LIB_NAME} PROPERTY CXX_STANDARD 17)
+    TARGET_LINK_LIBRARIES(${SERIALIZER_LIB_NAME} bim_reader_core)
+    LINK_OSG_LIBRARY(${SERIALIZER_LIB_NAME} osg osgDB osgText)
+
+    INSTALL(TARGETS ${SERIALIZER_LIB_NAME} EXPORT ${SERIALIZER_LIB_NAME}
+            RUNTIME DESTINATION ${INSTALL_PLUGINDIR} COMPONENT libosgverse
+            LIBRARY DESTINATION ${INSTALL_LIBDIR} COMPONENT libosgverse
+            ARCHIVE DESTINATION ${INSTALL_ARCHIVEDIR} COMPONENT libosgverse-dev)
+ENDIF()

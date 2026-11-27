@@ -246,9 +246,18 @@ const bim::ElementInfoObject* findPickedElement(const osg::Node* node)
   `TCH_*`）与原生 id（`sourceId` / `nativeTypeId`）。
 - 模型级统计与解析告警计数在 `ModelInfo::extra`（例如 DWG 的 `codePage`、
   `objectsMalformed`、`xrefPaths`），可在运行时直接查询。
-- 序列化提醒：这些 `bim::*Object` 是自定义 `osg::Object`，osgVerse 尚未注册对应的
-  `ObjectWrapper`，因此存成 `.osgt/.osgb` 时不会被保留（读回会提示 unhandled wrapper）。
-  需要持久化时请保留原始 BIM 文件，或重新用插件读取，或导出为 DXF/IFC。
+- 序列化：这些 `bim::*Object` 的 `ObjectWrapper` 已在插件构造时注册
+  （`bim::registerObjectSerializers()`，实现位于
+  `helpers/bim_reader/src/core/Serializers.cpp`），因此 `.osgt/.osgb` 可完整保留
+  UserData（含 `PropertyTable` 全部属性、`ModelInfo::extra`、中文/符号文字）。
+  另外还有一个 `osgdb_serializers_bim` 小库：osgDB 读到未知的 `bim::*` 类时会按
+  `osgdb_serializers_<命名空间>` 规则自动加载它，所以**新进程直接打开**保存好的
+  `.osgt/.osgb`（即使不经过本插件）也能恢复这些对象，无需额外调用。
+  静态构建（无动态插件）下没有自动加载机制，若先读 `.osgt` 需要在读之前手动调用一次
+  `bim::registerObjectSerializers()`。
+- 该注册还会修补 OSG 自带 `osgText::TextBase` wrapper 的读取缺陷（非 ASCII 文本被写成
+  `UIntArray` 对象而旧读取路径只支持遗留数组编码，会导致整个流错位），因此含中文标注的
+  场景图也能正确回读。
 
 ## 6. 写出与数据转换
 

@@ -12,6 +12,7 @@
 #include <readerwriter/FeatureDefinition.h>
 #include <bim/BimReader.h>
 #include <bim/BimScene.h>
+#include <bim/BimSerializers.h>
 #include <bim/BimWriter.h>
 
 #include <cstdlib>
@@ -41,6 +42,12 @@
 //   ("geometry" with the mesh, or "text" with osgText::Text drawables).
 // Helpers: bim::findModelInfo / findSpatialInfo / findElementInfo /
 //          findPropertySet / findTexts (see bim/BimScene.h).
+//
+// Serialization: the constructor calls bim::registerObjectSerializers(), so the
+// bim::*Object wrappers exist and .osgt/.osgb keeps the BIM UserData. The small
+// osgdb_serializers_bim library re-registers them from a static initializer,
+// which is how osgDB auto-loads the wrappers in a process that only opens the
+// saved file (see BimSerializerPlugin.cpp).
 //
 // Vector (FeatureDefinition) support, exposed through readObject/writeObject:
 //   readObject : 2D plan data (DWG / DXF drawings, see bim::Scene::is2D()) ->
@@ -637,6 +644,11 @@ class ReaderWriterBIM : public osgDB::ReaderWriter
 public:
     ReaderWriterBIM()
     {
+        // ObjectWrappers for the BIM UserData classes must exist before a node
+        // is saved to .osgt/.osgb (bim_reader_core is a static library, so it
+        // cannot rely on its own static initializers being linked in).
+        bim::registerObjectSerializers();
+
         supportsExtension("verse_bim", "osgVerse pseudo-loader");
         supportsExtension("ifc", "IFC STEP format");
         supportsExtension("ifczip", "Zipped IFC STEP format");
