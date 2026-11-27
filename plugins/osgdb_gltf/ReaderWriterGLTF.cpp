@@ -112,19 +112,29 @@ public:
     {
         std::string ext, imageHint; std::string fileName = getRealFileName(path, ext);
         if (fileName.empty()) return WriteResult::FILE_NOT_HANDLED;
-        if (options) imageHint = options->getPluginStringData("WriteImageHint");
+        bool useMeshOpt = false;
+        if (options)
+        {
+            imageHint = options->getPluginStringData("WriteImageHint");
+            std::string opt = options->getPluginStringData("MeshOptCompression");
+            std::transform(opt.begin(), opt.end(), opt.begin(), ::tolower);
+            useMeshOpt = (opt == "1" || opt == "true" || opt == "yes");
+        }
 
         bool success = false;
-        if (ext == "glb") success = osgVerse::saveGltf(node, fileName, imageHint, true);
-        else success = osgVerse::saveGltf(node, fileName, imageHint, false);
+        if (ext == "glb") success = osgVerse::saveGltf(node, fileName, imageHint, true, true, useMeshOpt);
+        else success = osgVerse::saveGltf(node, fileName, imageHint, false, true, useMeshOpt);
         return success ? WriteResult::FILE_SAVED : WriteResult::ERROR_IN_WRITING_FILE;
     }
 
     virtual WriteResult writeNode(const osg::Node& node, std::ostream& fout, const osgDB::Options* options) const
     {
-        std::string dir = "", mode, imageHint; bool isBinary = false;
+        std::string dir = "", mode, imageHint; bool isBinary = false, useMeshOpt = false;
         if (options)
         {
+            std::string opt = options->getPluginStringData("MeshOptCompression");
+            std::transform(opt.begin(), opt.end(), opt.begin(), ::tolower);
+            useMeshOpt = (opt == "1" || opt == "true" || opt == "yes");
             dir = options->getPluginStringData("Directory");
             if (dir.empty()) dir = options->getPluginStringData("prefix");
 
@@ -136,7 +146,7 @@ public:
 
         if (dir.empty() && options && !options->getDatabasePathList().empty())
             dir = options->getDatabasePathList().front();
-        bool success = osgVerse::saveGltf2(node, fout, dir, imageHint, isBinary);
+        bool success = osgVerse::saveGltf2(node, fout, dir, imageHint, isBinary, true, useMeshOpt);
         return success ? WriteResult::FILE_SAVED : WriteResult::ERROR_IN_WRITING_FILE;
     }
 

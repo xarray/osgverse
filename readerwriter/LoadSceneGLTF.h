@@ -73,8 +73,15 @@ namespace osgVerse
         osg::Node* createNode(int id, tinygltf::Node& node);
         osg::Texture* createTexture(const std::string& name, tinygltf::Texture& tex);
         osg::ref_ptr<osg::Geometry> createFromExtGaussianSplattingSPZ2(const std::string& name, int bufferViewID);
+        /** Decode one EXT_meshopt_compression bufferView; returns decoded bytes (or empty if no extension) */
+        const std::vector<unsigned char>& decodeMeshoptBufferView(int bufferViewID);
 
         bool createMesh(osg::Geode* geode, tinygltf::Mesh& mesh, int meshIndex, int skinIndex);
+        /** Apply EXT_mesh_gpu_instancing: read TRANSLATION/ROTATION/SCALE accessors into
+            vertex attrib slots 4/5/7 (aliased by Program), set divisor + instance count.
+            Returns the number of instances (0 = not an instanced primitive / failure). */
+        int applyMeshInstancing(osg::Geometry* geom, osg::PrimitiveSet* p,
+                                const tinygltf::Primitive& primitive);
         void createMaterial(osg::StateSet* ss, tinygltf::Material mat);
         void createInvBindMatrices(SkinningData& sd, const std::vector<osg::Transform*>& bones,
                                    const osg::Matrix& toCharacter);
@@ -97,6 +104,7 @@ namespace osgVerse
                 memcpy(dst, src, size);
         }
 
+        std::map<int, std::vector<unsigned char>> _meshoptDecodedViews;
         std::map<std::pair<int, int>, osg::observer_ptr<osg::Image>> _ormImageMap;
         std::map<int, osg::observer_ptr<osg::Image>> _imageMap;
         std::map<int, osg::Node*> _nodeCreationMap;

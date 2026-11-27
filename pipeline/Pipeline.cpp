@@ -1082,6 +1082,11 @@ namespace osgVerse
         {
             _stageContext->getState()->setUseModelViewAndProjectionUniforms(true);
             _stageContext->getState()->setUseVertexAttributeAliasing(true);
+            // Use the non-compact layout (same as the compatibility profile: slot 4 =
+            // SecondaryColor, 5 = FogCoord, 7 free, texcoords at 8+), otherwise the compact
+            // layout assigns osg_MultiTexCoord1/2/4 to slots 4/5/7, conflicting with the
+            // EXT_mesh_gpu_instancing attributes bound there
+            _stageContext->getState()->resetVertexAttributeAlias(false);
         }
 #endif
     }
@@ -1504,6 +1509,11 @@ namespace osgVerse
         {
             osg::ref_ptr<ScriptableProgram> prog = new ScriptableProgram;
             prog->setName(name + "_PROGRAM");
+            // EXT_mesh_gpu_instancing aliases (slots 4/5/7). Harmless for programs
+            // whose shaders do not declare these attributes.
+            prog->addBindAttribLocation("osg_InstanceTranslation", 4);
+            prog->addBindAttribLocation("osg_InstanceRotation", 5);
+            prog->addBindAttribLocation("osg_InstanceScale", 7);
             if (vs)
             {
                 vs->setName(name + "_SHADER_VS"); prog->addShader(vs);
@@ -1605,6 +1615,9 @@ namespace osgVerse
     {
         osg::ref_ptr<ScriptableProgram> program = new ScriptableProgram;
         program->setName("Forward_PROGRAM");
+        program->addBindAttribLocation("osg_InstanceTranslation", 4);
+        program->addBindAttribLocation("osg_InstanceRotation", 5);
+        program->addBindAttribLocation("osg_InstanceScale", 7);
         if (vs)
         {
             vs->setName("Forward_SHADER_VS"); program->addShader(vs);

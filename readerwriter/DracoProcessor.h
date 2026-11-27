@@ -14,7 +14,8 @@ namespace osgVerse
         /** Attribute kinds stored in the meshopt container, in encoding order */
         enum AttributeKind { POSITION = 0, NORMAL = 1, COLOR = 2, TEXCOORD = 3 };
         /** Decoding filters as defined by EXT_meshopt_compression */
-        enum Filter { FILTER_NONE = 0, FILTER_OCTAHEDRAL = 1, FILTER_QUATERNION = 2, FILTER_EXPONENTIAL = 3 };
+        enum Filter { FILTER_NONE = 0, FILTER_OCTAHEDRAL = 1, FILTER_QUATERNION = 2,
+                      FILTER_EXPONENTIAL = 3, FILTER_COLOR = 4 };
 
         MeshOptimizer() : _encodeLevel(2), _encodeVersion(-1)
         {}
@@ -34,8 +35,12 @@ namespace osgVerse
 
         /** Low-level decode of one "attributes" block (length-prefixed), EXT_meshopt_compression style */
         static bool decodeVertexBuffer(std::istream& in, void* dst, size_t count, size_t stride, Filter filter);
+        static bool decodeVertexBuffer(const unsigned char* src, size_t srcSize, void* dst,
+                                       size_t count, size_t stride, Filter filter = FILTER_NONE);
         /** Low-level decode of one "indices"/"triangles" block (length-prefixed) */
         static bool decodeIndexBuffer(std::istream& in, unsigned int* dst, size_t count, bool sequence = false);
+        static bool decodeIndexBuffer(const unsigned char* src, size_t srcSize, unsigned int* dst,
+                                      size_t count, bool sequence = false);
         /** Low-level encode helpers producing the same length-prefixed blocks */
         static bool encodeVertexBuffer(std::ostream& out, const void* src, size_t count, size_t stride,
                                        int level = 2, int version = -1);
