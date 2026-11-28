@@ -17,6 +17,7 @@
 #include <sstream>
 #include "DracoProcessor.h"
 #include "OsgbTileCreator.h"
+#include "Utilities.h"
 
 using namespace osgVerse;
 
@@ -1245,7 +1246,7 @@ static bool writeTileRecursively(OsgbTileCreator& creator, TileNode& node,
     osg::ref_ptr<osgDB::Options> options = new osgDB::Options(
         p.writeImagesEmbedded ? "WriteImageHint=IncludeFile" : "WriteImageHint=WriteOut");
     std::string mainFile = outputDir + "/" + node.tilePath + ".osgb";
-    if (!osgDB::writeNodeFile(*content, mainFile, options.get()))
+    if (!osgVerse::writeNodeFileUtf8(*content, mainFile, options.get()))
     {
         OSG_WARN << "[OsgbTileCreator] Failed writing " << mainFile << std::endl;
         return false;
@@ -1279,7 +1280,7 @@ static bool writeTileRecursively(OsgbTileCreator& creator, TileNode& node,
                 lodContent = plod;
             }
             std::string lodFile = outputDir + "/" + lodName + ".osgb";
-            if (!osgDB::writeNodeFile(*lodContent, lodFile, options.get()))
+            if (!osgVerse::writeNodeFileUtf8(*lodContent, lodFile, options.get()))
             {
                 OSG_WARN << "[OsgbTileCreator] Failed writing " << lodFile << std::endl;
                 return false;
@@ -1416,7 +1417,7 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
     }
 
     // 3. Split + write one pyramid per top cell
-    if (!osgDB::fileExists(outputDir) && !osgDB::makeDirectory(outputDir))
+    if (!osgVerse::makeDirectoryUtf8(outputDir))
     {
         OSG_WARN << "[OsgbTileCreator] Cannot create output dir: " << outputDir << std::endl;
         return false;

@@ -107,6 +107,19 @@ namespace osgVerse
         Returns true when metadata is already present or was applied successfully. */
     OSGVERSE_RW_EXPORT bool resolveBatchMetadata(osg::Node* owner, osg::Object& target);
 
+    /** Create a directory (recursively) from a UTF-8 encoded path. Safe for
+        non-ASCII file names on Windows, where osgDB::makeDirectory goes through
+        the ANSI API and fails for UTF-8 strings unless OSG_USE_UTF8_FILENAME
+        is enabled. Returns true when the directory exists or was created. */
+    OSGVERSE_RW_EXPORT bool makeDirectoryUtf8(const std::string& path);
+
+    /** Write one scene node to a file from a UTF-8 encoded path (osgb/osgt/...).
+        Opens the file through the wide-char API and delegates serialization to
+        the matching osgDB reader-writer, so non-ASCII paths work even when
+        osgDB::ofstream (ANSI) and the CRT cannot create the target file. */
+    OSGVERSE_RW_EXPORT bool writeNodeFileUtf8(const osg::Node& node, const std::string& file,
+                                              const osgDB::Options* options = NULL);
+
     class OSGVERSE_RW_EXPORT FixedFunctionOptimizer : public osg::NodeVisitor
     {
     public:

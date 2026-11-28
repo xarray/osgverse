@@ -31,15 +31,19 @@ namespace osgVerse
         {
             Parameters()
                 : format(B3DM_CONTENT), hasOrigin(false), lonDeg(0.0), latDeg(0.0), heightM(0.0),
-                  geometricErrorScale(0.5f), textureImageHint(""),
+                  geometricErrorScale(0.03125f), textureImageHint(""),
                   maxTrianglesPerContent(0), simplifyContentRatio(0.0f), tileSubdirectories(true),
                   writeBatchTable(false), batchTableName("user_data"),
-                  metadataUserValue("MetadataJSON")
+                  metadataUserValue("MetadataJSON"), mergeBatches(false)
             {}
             ContentFormat format;          // B3DM_CONTENT: Cesium-compatible; OSGB_CONTENT: osgVerse-native
             bool hasOrigin;                // georeference the tileset with an ENU origin
             double lonDeg, latDeg, heightM;
-            float geometricErrorScale;     // leaf GE = maxExtent * scale (0.5 as fanvanzh)
+            /** GE = boundingRadius * scale. The 3D Tiles reader refines a tile when
+                its screen size exceeds switchPixels = 2 * SSE / scale (SSE default 16),
+                so 0.03125 gives ~1024px: distant tiles stay on their coarse proxy and
+                the pager no longer requests the whole database. */
+            float geometricErrorScale;
             std::string textureImageHint;  // image hint passed to SaverGLTF (default: embedded)
             /** Optional triangle threshold per b3dm content: geometry beyond this count is
                 simplified before GLB writing (0 = never simplify). */
@@ -57,6 +61,10 @@ namespace osgVerse
             bool writeBatchTable;
             std::string batchTableName;      // batch table array name, default "user_data"
             std::string metadataUserValue;   // user value holding the element JSON
+            /** Merge all per-object geometries of a tile into one drawable. Each vertex
+                keeps its batch id as _BATCHID, so the batch table and picking still work
+                while the number of draw calls drops from O(objects) to 1 per tile. */
+            bool mergeBatches;
         };
 
         SaveScene3dtiles();

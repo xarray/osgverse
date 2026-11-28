@@ -1,7 +1,9 @@
 #include "SaveScene3dtiles.h"
 #include "SaveSceneGLTF.h"
+#include "Utilities.h"
 #include <modeling/GaussianGeometry.h>
 #include <osg/Geometry>
+#include <osg/TriangleIndexFunctor>
 #include <osg/ValueObject>
 #include <osg/MatrixTransform>
 #include <osg/PagedLOD>
@@ -17,6 +19,7 @@
 #include <memory>
 #include <cstring>
 #include <cmath>
+#include <ghc/filesystem.hpp>
 #include "3rdparty/picojson.h"
 
 namespace osgVerse
@@ -279,6 +282,86 @@ namespace osgVerse
                             b.zMax() - b.zMin());
         }
 
+        /* Bounding-sphere radius of an axis-aligned box (matches the 3D Tiles
+           reader's box -> sphere conversion). GE must be proportional to this
+           radius, otherwise the refinement threshold varies per level. */
+        static float getRadiusOfBox(const osg::BoundingBox& b)
+        {
+            osg::Vec3 h((b.xMax() - b.xMin()) * 0.5f, (b.yMax() - b.yMin()) * 0.5f,
+                        (b.zMax() - b.zMin()) * 0.5f);
+            return h.length();
+        }
+
+        struct TriangleCollector
+        {
+            std::vector<unsigned int> triangles;
+            void operator()(unsigned int i0, unsigned int i1, unsigned int i2)
+            { triangles.push_back(i0); triangles.push_back(i1); triangles.push_back(i2); }
+        };
+
+        /* BIM tiles consist of hundreds of tiny independent objects. One drawable per
+           object costs one draw call each, which collapses the frame rate of a full
+           building view. Merge them into a single Geometry, keeping a per-vertex float
+           batch id (written as _BATCHID) so the batch table stays addressable. */
+        static osg::Geometry* mergeTileGeometries(
+            const std::vector<osg::ref_ptr<osg::Geometry>>& geoms,
+            std::vector<float>& batchIds)
+        {
+            osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
+            osg::ref_ptr<osg::Vec3Array> normals = new osg::Vec3Array;
+            osg::ref_ptr<osg::Vec4Array> colors = new osg::Vec4Array;
+            osg::ref_ptr<osg::Vec2Array> texcoords = new osg::Vec2Array;
+            osg::ref_ptr<osg::DrawElementsUInt> indices = new osg::DrawElementsUInt(GL_TRIANGLES);
+            bool anyNormal = false, anyColor = false, anyTexcoord = false;
+
+            for (size_t g = 0; g < geoms.size(); ++g)
+            {
+                osg::Geometry* geom = geoms[g].get();
+                osg::Vec3Array* va = dynamic_cast<osg::Vec3Array*>(geom->getVertexArray());
+                if (!va || va->empty()) continue;
+                osg::Vec3Array* na = dynamic_cast<osg::Vec3Array*>(geom->getNormalArray());
+                osg::Vec4Array* ca = dynamic_cast<osg::Vec4Array*>(geom->getColorArray());
+                osg::Vec2Array* ta = dynamic_cast<osg::Vec2Array*>(geom->getTexCoordArray(0));
+                bool hasN = (na && na->size() == va->size());
+                bool hasC = (ca && ca->size() == va->size());
+                bool hasT = (ta && ta->size() == va->size());
+                anyNormal = anyNormal || hasN; anyColor = anyColor || hasC;
+                anyTexcoord = anyTexcoord || hasT;
+
+                unsigned int base = (unsigned int)vertices->size();
+                for (size_t v = 0; v < va->size(); ++v)
+                {
+                    vertices->push_back((*va)[v]);
+                    normals->push_back(hasN ? (*na)[v] : osg::Vec3(0.f, 0.f, 1.f));
+                    colors->push_back(hasC ? (*ca)[v] : osg::Vec4(1.f, 1.f, 1.f, 1.f));
+                    texcoords->push_back(hasT ? (*ta)[v] : osg::Vec2(0.f, 0.f));
+                    batchIds.push_back((float)g);
+                }
+                for (unsigned int p = 0; p < geom->getNumPrimitiveSets(); ++p)
+                {
+                    osg::TriangleIndexFunctor<TriangleCollector> f;
+                    geom->getPrimitiveSet(p)->accept(f);
+                    for (size_t i = 0; i < f.triangles.size(); ++i)
+                        indices->push_back(base + f.triangles[i]);
+                }
+            }
+            if (vertices->empty() || indices->empty()) return NULL;
+
+            osg::ref_ptr<osg::Geometry> merged = new osg::Geometry;
+            merged->setName("MergedTileBatches");
+            merged->setVertexArray(vertices.get());
+            if (anyNormal) merged->setNormalArray(normals.get(), osg::Array::BIND_PER_VERTEX);
+            if (anyColor) merged->setColorArray(colors.get(), osg::Array::BIND_PER_VERTEX);
+            if (anyTexcoord) merged->setTexCoordArray(0, texcoords.get());
+            merged->addPrimitiveSet(indices.get());
+            merged->setUseVertexBufferObjects(true);
+            merged->setUseDisplayList(false);
+            osg::FloatArray* ids = new osg::FloatArray(batchIds.begin(), batchIds.end());
+            ids->setName("BatchIds");
+            merged->getOrCreateUserDataContainer()->addUserObject(ids);
+            return merged.release();
+        }
+
         /* Compute a URI for fullPath relative to outputDir (forward slashes; "../" when
            the tile file lies outside the tileset dir). Returns fullPath if impossible. */
         static std::string makeRelativeUri(const std::string& fullPath, const std::string& outputDir)
@@ -337,7 +420,8 @@ namespace osgVerse
                 // cell is written directly inside it.
                 std::string rootName = topGridRootName(tileName);
                 b3dmDir = osgDB::concatPaths(outputDir, rootName);
-                if (!osgDB::fileExists(b3dmDir)) osgDB::makeDirectory(b3dmDir);
+                if (!osgVerse::makeDirectoryUtf8(b3dmDir))
+                    OSG_WARN << "[Save3dtiles] Cannot create " << b3dmDir << std::endl;
                 uriName = rootName + "/" + uriName;
             }
             std::string b3dmPath = osgDB::concatPaths(b3dmDir, tileName + ".b3dm");
@@ -359,7 +443,7 @@ namespace osgVerse
             std::string b3dm;
             wrapGlbAsB3dm(glb, (batchLength >= 0) ? makeFeatureTable(batchLength) : std::string(),
                           batchJson, b3dm);
-            std::ofstream out(b3dmPath.c_str(), std::ios::out | std::ios::binary);
+            ghc::filesystem::ofstream out(ghc::filesystem::path(b3dmPath), std::ios::out | std::ios::binary);
             if (!out) { OSG_WARN << "[Save3dtiles] Cannot write " << b3dmPath << std::endl; return ""; }
             out.write(&b3dm[0], b3dm.size()); out.close();
             return uriName;
@@ -403,7 +487,15 @@ namespace osgVerse
             {
                 if (params.writeBatchTable)
                     collector.geometries[i]->setUserValue("BatchId", (int)i);
-                content->addDrawable(collector.geometries[i]);
+                if (!params.mergeBatches) content->addDrawable(collector.geometries[i]);
+            }
+            if (params.mergeBatches)
+            {
+                std::vector<float> batchIds;
+                osg::Geometry* merged = TileUtils::mergeTileGeometries(collector.geometries, batchIds);
+                if (merged) content->addDrawable(merged);
+                else for (size_t i = 0; i < collector.geometries.size(); ++i)
+                    content->addDrawable(collector.geometries[i]);
             }
             if (params.writeBatchTable)
             {
@@ -482,8 +574,12 @@ namespace osgVerse
             info->box.expandBy(info->children[i]->box);  // parent covers its subtree
             maxChildGe = std::max(maxChildGe, info->children[i]->geometricError);
         }
-        float ownGe = geScale * TileUtils::getExtentOfBox(info->box);
-        info->geometricError = std::max(ownGe, maxChildGe * 2.0f);
+        // GE must stay proportional to the tile's own size. Doubling maxChildGe at each
+        // level made the root GE ~50x its radius, so the reader computed switchPixels <= 1
+        // and refined the whole tree at any distance (endless paging / collapsing FPS).
+        // With GE = geScale * extent and extent ~ 2*radius, switchPixels ~= SSE / geScale.
+        float ownGe = geScale * TileUtils::getRadiusOfBox(info->box);
+        info->geometricError = std::max(ownGe, maxChildGe);
     }
 
     static picojson::value encodeTileJson(const TileInfo* info,
@@ -552,7 +648,8 @@ namespace osgVerse
                 return false;
             }
         }
-        if (!outputDir.empty() && !osgDB::fileExists(outputDir)) osgDB::makeDirectory(outputDir);
+        if (!outputDir.empty() && !osgVerse::makeDirectoryUtf8(outputDir))
+        { OSG_WARN << "[Save3dtiles] Cannot create output dir " << outputDir << std::endl; return false; }
         _tilesetFileName = osgDB::concatPaths(outputDir, "tileset.json");
 
         // Process every root pyramid (streaming, one at a time)
@@ -582,7 +679,7 @@ namespace osgVerse
         if (rootInfos.size() == 1)
         {
             tilesetObj["geometricError"] =
-                picojson::value((double)(rootInfos[0]->geometricError * 2.0f));
+                picojson::value((double)(rootInfos[0]->geometricError));
             tilesetObj["root"] = encodeTileJson(rootInfos[0].get(), _params);
         }
         else
@@ -596,12 +693,12 @@ namespace osgVerse
             }
             TileInfo virtualRoot;
             virtualRoot.box = rootBox;
-            virtualRoot.geometricError = maxRootGe * 2.f;
+            virtualRoot.geometricError = maxRootGe;
             virtualRoot.children.resize(rootInfos.size());
             for (size_t i = 0; i < rootInfos.size(); ++i)
                 virtualRoot.children[i] = rootInfos[i].get();
             tilesetObj["geometricError"] =
-                picojson::value((double)(virtualRoot.geometricError * 2.0f));
+                picojson::value((double)(virtualRoot.geometricError));
             tilesetObj["root"] = encodeTileJson(&virtualRoot, _params);
             virtualRoot.children.clear();  // ownership stays with rootInfos
         }
@@ -615,7 +712,7 @@ namespace osgVerse
             tilesetObj["root"].get<picojson::object>()["transform"] = picojson::value(m);
         }
 
-        std::ofstream out(_tilesetFileName.c_str(), std::ios::out);
+        ghc::filesystem::ofstream out(ghc::filesystem::path(_tilesetFileName), std::ios::out);
         if (!out) { OSG_WARN << "[Save3dtiles] Cannot write " << _tilesetFileName << std::endl; return false; }
         out << picojson::value(tilesetObj).serialize(); out.close();
         return true;

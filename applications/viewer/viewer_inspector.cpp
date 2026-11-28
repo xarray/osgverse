@@ -3,6 +3,8 @@
 #include <osg/io_utils>
 #include <osg/Camera>
 #include <osg/Geode>
+#include <osg/Geometry>
+#include <osg/Array>
 #include <osg/State>
 #include <osg/UserDataContainer>
 #include <osg/ValueObject>
@@ -605,6 +607,33 @@ void ViewerInspector::selectFromIntersection(const IntersectionResult& result)
 {
     _levels.clear();
     _selectedDrawable = result.drawable.get();
+
+    // Merged 3D Tiles batches: resolve the picked triangle back to its per-vertex
+    // batch id, then resolveBatchMetadata() can show the right BIM properties
+    osg::Geometry* pickedGeom = _selectedDrawable.valid() ? _selectedDrawable->asGeometry() : NULL;
+    if (pickedGeom)
+    {
+        osg::UserDataContainer* udc = pickedGeom->getUserDataContainer();
+        osg::FloatArray* ids = NULL;
+        if (udc)
+        {
+            for (unsigned int i = 0; i < udc->getNumUserObjects(); ++i)
+            {
+                osg::Object* obj = udc->getUserObject(i);
+                if (obj && obj->getName() == "BatchIds")
+                { ids = dynamic_cast<osg::FloatArray*>(obj); break; }
+            }
+        }
+        osg::DrawElementsUInt* de = pickedGeom->getNumPrimitiveSets() > 0
+            ? dynamic_cast<osg::DrawElementsUInt*>(pickedGeom->getPrimitiveSet(0)) : NULL;
+        size_t tri = (size_t)result.primitiveIndex;
+        if (ids && de && (tri * 3 + 2) < de->size())
+        {
+            unsigned int vertex = (*de)[tri * 3];
+            if (vertex < ids->size())
+                _selectedDrawable->setUserValue("BatchId", (int)((*ids)[vertex] + 0.5f));
+        }
+    }
     for (size_t i = 0; i < result.nodePath.size(); ++i)
     { if (result.nodePath[i]) _levels.push_back(result.nodePath[i]); }
 

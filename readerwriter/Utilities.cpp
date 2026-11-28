@@ -21,6 +21,7 @@
 #include <osg/PolygonOffset>
 #include <osgDB/ReadFile>
 #include <osgDB/WriteFile>
+#include <osgDB/Registry>
 #include <osgDB/FileUtils>
 #include <osgDB/FileNameUtils>
 #include <sstream>
@@ -316,6 +317,49 @@ void TextureOptimizer::deleteSavedTextures()
     }
 }
 
+bool osgVerse::makeDirectoryUtf8(const std::string& path)
+{
+    if (path.empty()) return false;
+    try
+    {
+        ghc::filesystem::path p(path);
+        if (ghc::filesystem::exists(p)) return ghc::filesystem::is_directory(p);
+        return ghc::filesystem::create_directories(p);
+    }
+    catch (std::runtime_error& err)
+    {
+        OSG_WARN << "[Utilities] makeDirectoryUtf8(" << path << "): " << err.what() << std::endl;
+        return false;
+    }
+}
+
+bool osgVerse::writeNodeFileUtf8(const osg::Node& node, const std::string& file,
+                                 const osgDB::Options* options)
+{
+    osgDB::ReaderWriter* rw = osgDB::Registry::instance()->getReaderWriterForExtension(
+        osgDB::getLowerCaseFileExtension(file));
+    if (rw)
+    {
+        // ghc::filesystem::ofstream opens through the wide-char API on Windows,
+        // avoiding the ANSI/CRT path limitation that breaks non-ASCII names.
+        ghc::filesystem::ofstream fout(ghc::filesystem::path(file), std::ios::binary);
+        if (!fout.good())
+        {
+            OSG_WARN << "[Utilities] writeNodeFileUtf8(" << file << "): cannot open file" << std::endl;
+            return false;
+        }
+        osgDB::ReaderWriter::WriteResult rr = rw->writeNode(node, fout, options);
+        if (!rr.success())
+        {
+            OSG_WARN << "[Utilities] writeNodeFileUtf8(" << file << "): "
+                     << (rr.message().empty() ? "serialization failed" : rr.message()) << std::endl;
+            return false;
+        }
+        return true;
+    }
+    return osgDB::writeNodeFile(node, file, options);
+}
+
 void TextureOptimizer::apply(osg::Drawable& drawable)
 {
     applyTextureAttributes(drawable.getStateSet());
@@ -565,7 +609,14 @@ bool resolveBatchMetadata(osg::Node* owner, osg::Object& target)
     int batchId = -1;
     if (!target.getUserValue("BatchId", batchId) || batchId < 0) return false;
     std::string existing;
-    if (target.getUserValue("MetadataJSON", existing) && !existing.empty()) return true;
+    if (target.getUserValue("MetadataJSON", existing) && !existing.empty())
+    {
+        // Already resolved for this exact batch (a merged tile drawable may be
+        // inspected with different batch ids, so compare before skipping)
+        int resolvedId = -1;
+        if (target.getUserValue("ResolvedBatchId", resolvedId) && resolvedId == batchId)
+            return true;
+    }
 
     BatchTable* table = owner ? findBatchTable(owner) : NULL;
     if (!table)
@@ -574,7 +625,13 @@ bool resolveBatchMetadata(osg::Node* owner, osg::Object& target)
         if (n) table = findBatchTable(n);
     }
     if (!table) return false;
-    return table->applyTo(target, batchId);
+    // Overwrite: a merged tile drawable may be inspected with different batch ids
+    if (table->applyTo(target, batchId, true))
+    {
+        target.setUserValue("ResolvedBatchId", batchId);
+        return true;
+    }
+    return false;
 }
 }  // namespace osgVerse
 

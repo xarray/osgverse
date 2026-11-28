@@ -1352,6 +1352,14 @@ namespace osgVerse
                         else if (compSize == 2) { unsigned short v = 0; memcpy(&v, src, 2); batchId = (int)v; }
                         else { unsigned int v = 0; memcpy(&v, src, 4); batchId = (int)v; }
                         geom->setUserValue("BatchId", batchId);
+                        if (attrAccessor.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT && size > 0)
+                        {   // Merged tiles carry one id per vertex; keep them all so the
+                            // inspector can resolve the batch from the picked triangle
+                            osg::ref_ptr<osg::FloatArray> ids = new osg::FloatArray(size);
+                            copyBufferData(&(*ids)[0], src, copySize, stride, size);
+                            ids->setName("BatchIds");
+                            geom->getOrCreateUserDataContainer()->addUserObject(ids.get());
+                        }
                     }
                     else
                         OSG_WARN << "[LoaderGLTF] Invalid _BATCHID component size "

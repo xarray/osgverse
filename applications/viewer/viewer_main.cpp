@@ -314,6 +314,31 @@ int main(int argc, char** argv)
     if (arguments.read("--custom-pager"))
         viewer.setDatabasePager(new osgVerse::DatabasePager(false, true));
 
+    // Paging configuration: the OSG default keeps only 300 PagedLODs resident, so large tiled
+    // scenes thrash -- tiles are pruned (0.1s expiry) right after being loaded and re-requested
+    // a few frames later, which shows up as objects endlessly popping in/out and a frame rate
+    // that keeps dropping as more of the database becomes visible. Allow many more resident
+    // tiles; --pager-max-lod / VERSE_PAGER_MAX_LOD can override it.
+    {
+        osgDB::DatabasePager* pager = viewer.getDatabasePager();
+        if (pager)
+        {
+            // 3000 was measured on the 33-dataset BIM scene: enough to keep all visible
+            // tiles resident (no prune/reload flicker) without loading the whole database.
+            int maxLod = 3000;
+            const char* maxLodEnv = getenv("VERSE_PAGER_MAX_LOD");
+            if (maxLodEnv && atoi(maxLodEnv) > 0) maxLod = atoi(maxLodEnv);
+            arguments.read("--pager-max-lod", maxLod);
+            if (maxLod > 0)
+            {
+                pager->setTargetMaximumNumberOfPageLOD(maxLod);
+                OSG_NOTICE << "[Viewer] Database pager target maximum PagedLOD = "
+                           << maxLod << std::endl;
+            }
+            pager->setUnrefImageDataAfterApplyPolicy(true, false);
+        }
+    }
+
     // If renderer->setGraphicsThreadDoesCull(false), which is used by DrawThreadPerContext & ThreadPerCamera,
     // Shadow will go jigger because the output texture is not sync-ed before lighting...
     // For SingleThreaded & CullDrawThreadPerContext it seems OK

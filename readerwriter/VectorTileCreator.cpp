@@ -1,4 +1,5 @@
 #include "VectorTileCreator.h"
+#include "Utilities.h"
 #include <osg/PagedLOD>
 #include <osg/ValueObject>
 #include <osgDB/ReadFile>
@@ -359,7 +360,7 @@ namespace osgVerse
 
         osg::ref_ptr<osgDB::Options> options = new osgDB::Options("WriteImageHint=IncludeFile");
         std::string mainFile = outputDir + "/" + node->tilePath + ".osgb";
-        if (!osgDB::writeNodeFile(*content, mainFile, options.get()))
+        if (!osgVerse::writeNodeFileUtf8(*content, mainFile, options.get()))
         { OSG_WARN << "[VectorTileCreator] Failed writing " << mainFile << std::endl; return false; }
         (*numTiles)++;
 
@@ -378,7 +379,7 @@ namespace osgVerse
     {
         if (!features || features->features.empty())
         { OSG_WARN << "[VectorTileCreator] Empty feature collection" << std::endl; return false; }
-        if (!outputDir.empty() && !osgDB::fileExists(outputDir)) osgDB::makeDirectory(outputDir);
+        if (!outputDir.empty()) osgVerse::makeDirectoryUtf8(outputDir);
 
         // Detect geographic degrees and convert to local ENU meters if needed
         _geographic = false;

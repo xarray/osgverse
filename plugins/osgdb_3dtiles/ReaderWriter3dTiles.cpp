@@ -107,6 +107,19 @@ namespace
        geometry/Geode keeps only its "BatchId"; the per-feature properties are then
        materialized into the object's own UserData by id, so the Inspector and other
        tools can read them without knowing about the tile format. */
+    static bool hasPerVertexBatchIds(osg::Geometry* geom)
+    {
+        if (!geom) return false;
+        osg::UserDataContainer* udc = geom->getUserDataContainer();
+        if (!udc) return false;
+        for (unsigned int i = 0; i < udc->getNumUserObjects(); ++i)
+        {
+            osg::Object* obj = udc->getUserObject(i);
+            if (obj && obj->getName() == "BatchIds") return true;
+        }
+        return false;
+    }
+
     static bool assignBatchMetadata(osg::Node* root, const std::string& batchTable)
     {
         if (!root || batchTable.empty()) return false;
@@ -134,6 +147,12 @@ namespace
             osg::Geode* owner = collector.owners[i];
             geom->setUserValue("BatchId", batchId);
             if (owner) owner->setUserValue("BatchId", batchId);
+
+            if (hasPerVertexBatchIds(geom))
+            {   // Merged tile: one drawable for many objects; the picked triangle is
+                // resolved to a batch id at inspection time (viewer_inspector.cpp)
+                continue;
+            }
 
             if (entryTexts[batchId].empty() || entryTexts[batchId] == "{}")
             {   // Merged far-view proxy: it intentionally has no per-object properties

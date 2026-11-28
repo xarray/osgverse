@@ -14,10 +14,12 @@
 #include <cstring>
 #include <fstream>
 #include <iomanip>
+#include <ghc/filesystem.hpp>
 #include <map>
 #include <memory>
 #include <sstream>
 #include "GaussianTileCreator.h"
+#include "Utilities.h"
 #include <modeling/GaussianGeometry.h>
 #include <modeling/GaussianSimplifier.h>
 #include <modeling/Utilities.h>
@@ -562,7 +564,7 @@ static void setPlodCenter(osg::PagedLOD* plod, const osg::BoundingBox& bbox)
 static bool writeTileFile(osg::Node* content, const std::string& fileName)
 {
     osg::ref_ptr<osgDB::Options> options = new osgDB::Options("WriteImageHint=IncludeFile");
-    if (osgDB::writeNodeFile(*content, fileName, options.get())) return true;
+    if (osgVerse::writeNodeFileUtf8(*content, fileName, options.get())) return true;
     OSG_WARN << "[GaussianTileCreator] Failed writing " << fileName << std::endl;
     return false;
 }
@@ -891,7 +893,7 @@ static bool writeLcc2Meta(const TileNode& root, const std::string& outputDir,
     }
 
     std::string fileName = osgDB::concatPaths(outputDir, metaName);
-    std::ofstream out(fileName.c_str(), std::ios::out | std::ios::binary);
+    ghc::filesystem::ofstream out(ghc::filesystem::path(fileName), std::ios::out | std::ios::binary);
     if (!out)
     {
         OSG_WARN << "[GaussianTileCreator] Cannot write " << fileName << std::endl;
@@ -1060,7 +1062,7 @@ bool GaussianTileCreator::buildTiles(const GaussianSplatCloud& cloud, int render
     }
 
     // 3. Write tiles bottom-up as schedulable files, one pyramid per top cell
-    if (!osgDB::fileExists(outputDir) && !osgDB::makeDirectory(outputDir))
+    if (!osgVerse::makeDirectoryUtf8(outputDir))
     {
         OSG_WARN << "[GaussianTileCreator] Cannot create output dir: " << outputDir << std::endl;
         return false;

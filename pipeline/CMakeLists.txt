@@ -18,7 +18,7 @@ SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES} ${VSM_INCLUDE_FILES}
     IntersectionManager.cpp Rasterizer.cpp ShaderLibrary.cpp RenderCallbackXR.cpp ExternalTexture2D.cpp
     NISUpscaler.cpp VolumetricCloud.cpp CSGNode.cpp CSGNodeRenderer.cpp ResourceManager.cpp
     PipelinePathTracing.cpp PathTracingMaterial.cpp
-    Utilities.cpp UtilitiesEx.cpp PerfProfiler.cpp PerfAnalyzer.cpp
+    Utilities.cpp UtilitiesEx.cpp UtilitiesAgent.cpp PerfProfiler.cpp PerfAnalyzer.cpp
     vsm/VirtualShadowPageTable.cpp vsm/VirtualShadowTilePool.cpp vsm/VirtualShadowScheduler.cpp
     vsm/VirtualShadowMap.cpp vsm/VirtualShadowPageRenderer.cpp
 )

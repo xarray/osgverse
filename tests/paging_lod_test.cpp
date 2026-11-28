@@ -45,6 +45,7 @@
 #include <fstream>
 #include <cstring>
 #include <cctype>
+#include <clocale>
 #include <ghc/filesystem.hpp>
 #include <nanoid/nanoid.h>
 #include <3rdparty/picojson.h>
@@ -174,6 +175,11 @@ static void processFile(const std::string& prefix, const std::string& dirName,
    fixed-function removal, ...) without changing the current working directory. */
 static void initRuntime(int argc, char** argv)
 {
+    // Same UTF-8 locale setup as osgVerse::globalInitialize(): without it the
+    // CRT treats UTF-8 paths as ANSI, so BIM readers cannot open non-ASCII
+    // file names (e.g. Chinese dataset folders). Unlike globalInitialize this
+    // does not touch the current working directory.
+    std::setlocale(LC_ALL, ".UTF8");
     osgDB::Registry* registry = osgDB::Registry::instance();
     const char* splatExtensions[] = { "ply", "splat", "spz", "ksplat", "sog", "lcc", "lcc2" };
     for (size_t i = 0; i < sizeof(splatExtensions) / sizeof(splatExtensions[0]); ++i)
@@ -859,6 +865,10 @@ static bool exportTo3dtiles(osg::ArgumentParser& arguments,
     if (!arguments.read("--3dtiles", outDir) || outDir.empty()) return true;  // not requested
 
     osgVerse::SaveScene3dtiles::Parameters p3;
+    if (arguments.read("--merge-batches")) p3.mergeBatches = true;
+    float geScale = p3.geometricErrorScale;
+    if (arguments.read("--geometric-error-scale", geScale) && geScale > 0.0f)
+        p3.geometricErrorScale = geScale;
     if (defaultOsgbContent || arguments.read("--3dtiles-osgb"))
         p3.format = osgVerse::SaveScene3dtiles::OSGB_CONTENT;  // payload not expressible as b3dm
     if (arguments.read("--batch-table")) p3.writeBatchTable = true;
@@ -1050,6 +1060,10 @@ static int runSave3dtiles(osg::ArgumentParser& arguments)
 {
     bool noView = arguments.read("--no-view");
     osgVerse::SaveScene3dtiles::Parameters p3;
+    if (arguments.read("--merge-batches")) p3.mergeBatches = true;
+    float geScale = p3.geometricErrorScale;
+    if (arguments.read("--geometric-error-scale", geScale) && geScale > 0.0f)
+        p3.geometricErrorScale = geScale;
     if (arguments.read("--3dtiles-osgb")) p3.format = osgVerse::SaveScene3dtiles::OSGB_CONTENT;
     if (arguments.read("--batch-table")) p3.writeBatchTable = true;
     std::string tableName;
@@ -1379,6 +1393,17 @@ int main(int argc, char** argv)
 {
     initRuntime(argc, argv);
     osgVerse::updateOsgBinaryWrappers();
+
+    // Windows narrow argv is ACP-encoded by the CRT startup. Normalize every
+    // argument to UTF-8 (the encoding all osgVerse file APIs assume), otherwise
+    // only the read path (GlobalReadFileCallback) would recover non-ASCII file
+    // names and every output path would be garbled or rejected.
+    std::vector<std::string> argStorage; argStorage.reserve(argc);
+    for (int i = 0; i < argc; ++i)
+    {
+        argStorage.push_back(osgVerse::Utf8StringValidator::convert(argv[i] ? argv[i] : ""));
+        argv[i] = &argStorage.back()[0];
+    }
 
     osg::ArgumentParser arguments(&argc, argv);
     setupUsage(arguments);

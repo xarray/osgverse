@@ -241,7 +241,23 @@ public:
         tinygltf::Primitive& primitive = gltfMesh.primitives.back();
         primitive.mode = TINYGLTF_MODE_TRIANGLES;
         int batchID = -1;
-        if (hasBatchId && vSize > 0)
+        osg::FloatArray* perVertexIds = NULL;
+        osg::UserDataContainer* udc = geometry.getUserDataContainer();
+        if (udc)
+        {
+            for (unsigned int i = 0; i < udc->getNumUserObjects(); ++i)
+            {
+                osg::Object* obj = udc->getUserObject(i);
+                if (obj && obj->getName() == "BatchIds")
+                { perVertexIds = dynamic_cast<osg::FloatArray*>(obj); break; }
+            }
+        }
+        if (perVertexIds && perVertexIds->size() == vSize)
+        {   // Merged tile: one drawable, but each vertex keeps its b3dm batch id
+            NEW_V_BUFFER(batchID, (*perVertexIds), float, TINYGLTF_TYPE_SCALAR,
+                         TINYGLTF_COMPONENT_TYPE_FLOAT);
+        }
+        else if (hasBatchId && vSize > 0)
         {   // Constant _BATCHID for this node, as expected by b3dm batch tables
             std::vector<float> batchIds(vSize, (float)batchId);
             NEW_V_BUFFER(batchID, batchIds, float, TINYGLTF_TYPE_SCALAR,
