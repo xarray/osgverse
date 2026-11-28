@@ -36,6 +36,7 @@ static bool checkCompressedData(const osgVerse::DracoGeometry& geom)
 static bool readCompressedData(osgDB::InputStream& is, osgVerse::DracoGeometry& geom)
 {
     unsigned int dataSize = 0; is >> dataSize;
+    OSG_INFO << "[DracoGeometry] reading compressed data, size = " << dataSize << std::endl;
     if (dataSize == 0) return true;
 
     std::vector<char> data(dataSize);
@@ -44,7 +45,10 @@ static bool readCompressedData(osgDB::InputStream& is, osgVerse::DracoGeometry& 
     DracoProcessor dp;
     std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
     ss.write(&data[0], dataSize);
-    return dp.decodeDracoData(ss, &geom);
+    bool ok = dp.decodeDracoData(ss, &geom);
+    if (!ok)
+        OSG_WARN << "[DracoGeometry] Draco decode failed (size = " << dataSize << ")" << std::endl;
+    return ok;
 }
 
 static bool writeCompressedData(osgDB::OutputStream& os, const osgVerse::DracoGeometry& geom)

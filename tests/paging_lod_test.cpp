@@ -215,7 +215,15 @@ static std::vector<std::string> gatherPositional(osg::ArgumentParser& arguments,
     for (int i = startIndex; i < arguments.argc(); ++i)
     {
         std::string value(arguments.argv()[i]);
-        if (!value.empty() && value[0] != '-') result.push_back(value);
+        if (value.empty() || value[0] == '-') continue;
+        // A non-option token directly following an option belongs to that option
+        // (some options taking values are consumed later than this call)
+        if (i > startIndex)
+        {
+            std::string prev(arguments.argv()[i - 1]);
+            if (!prev.empty() && prev[0] == '-') continue;
+        }
+        result.push_back(value);
     }
     return result;
 }
@@ -859,10 +867,22 @@ static bool readTopGridOptions(osg::ArgumentParser& arguments, osgVerse::TileTop
 
 static bool exportTo3dtiles(osg::ArgumentParser& arguments,
                             const std::vector<std::string>& rootTileFiles,
+                            const std::string& outDir, bool defaultOsgbContent);
+
+static bool exportTo3dtiles(osg::ArgumentParser& arguments,
+                            const std::vector<std::string>& rootTileFiles,
                             bool defaultOsgbContent)
 {
     std::string outDir;
     if (!arguments.read("--3dtiles", outDir) || outDir.empty()) return true;  // not requested
+    return exportTo3dtiles(arguments, rootTileFiles, outDir, defaultOsgbContent);
+}
+
+static bool exportTo3dtiles(osg::ArgumentParser& arguments,
+                            const std::vector<std::string>& rootTileFiles,
+                            const std::string& outDir, bool defaultOsgbContent)
+{
+    if (outDir.empty()) return true;  // not requested
 
     osgVerse::SaveScene3dtiles::Parameters p3;
     if (arguments.read("--merge-batches")) p3.mergeBatches = true;
@@ -916,18 +936,48 @@ static int runCreate(osg::ArgumentParser& arguments)
     if (!readTopGridOptions(arguments, params.topGrid)) return 1;
     bool noView = arguments.read("--no-view");
 
+    // The 3D Tiles output directory is consumed first, so that it is never mistaken
+    // for a positional argument of the multi-file input list below
+    std::string tilesOutDir;
+    arguments.read("--3dtiles", tilesOutDir);
+
     std::vector<std::string> pos = gatherPositional(arguments);
     if (pos.size() < 2) { printShortUsage(arguments, "create"); return 1; }
 
     osg::ref_ptr<osgDB::Options> readOptions = new osgDB::Options;
     if (bimMetadata) readOptions->setPluginStringData("MetadataJson", "1");
-    osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(pos[0], readOptions.get());
+    // One or more source files: all but the last positional argument are inputs, which are
+    // loaded into one group (each file keeps its own subtree and name, so the per-file
+    // object identity survives the tiling). The last argument is the output directory.
+    std::vector<std::string> inputFiles(pos.begin(), pos.end() - 1);
+    osg::ref_ptr<osg::Group> multiRoot;
+    if (inputFiles.size() > 1)
+    {
+        multiRoot = new osg::Group; multiRoot->setName("MultiFileRoot");
+        for (size_t i = 0; i < inputFiles.size(); ++i)
+        {
+            osg::ref_ptr<osg::Node> child = osgDB::readNodeFile(inputFiles[i], readOptions.get());
+            if (!child.valid()) { std::cout << "[Error] Cannot read " << inputFiles[i] << "\n"; return 1; }
+            std::string base = osgDB::getSimpleFileName(inputFiles[i]);
+            base = base.substr(0, base.find_last_of('.'));
+            osg::ref_ptr<osg::MatrixTransform> holder = new osg::MatrixTransform;
+            holder->setName(base); holder->addChild(child.get());
+            // Keep the per-file identity: the name flows into each geometry's
+            // MetadataJSON and ends up as the batch table entry of the 3D Tiles
+            holder->setUserValue("MetadataJSON", "{\"name\":\"" + base + "\"}");
+            multiRoot->addChild(holder.get());
+        }
+        std::cout << inputFiles.size() << " source files loaded\n";
+    }
+
+    osg::ref_ptr<osg::Node> node = multiRoot.valid() ? (osg::Node*)multiRoot.get()
+                                                     : osgDB::readNodeFile(pos[0], readOptions.get());
     if (!node.valid()) { std::cout << "[Error] Cannot read " << pos[0] << "\n"; return 1; }
 
     osg::ref_ptr<osgVerse::OsgbTileCreator> creator = new osgVerse::OsgbTileCreator;
     creator->setParameters(params);
-    std::cout << "Creating tiles of " << pos[0] << " => " << pos[1] << "...\n";
-    if (!creator->run(node.get(), pos[1]))
+    std::cout << "Creating tiles of " << pos[0] << " => " << pos.back() << "...\n";
+    if (!creator->run(node.get(), pos.back()))
     {
         std::cout << "[Error] Tile creation failed\n"; return 1;
     }
@@ -935,7 +985,8 @@ static int runCreate(osg::ArgumentParser& arguments)
               << creator->getNumTriangles() << " source triangles, "
               << creator->getRootTileFileNames().size() << " root tiles, "
               << creator->getNumSnappedObjects() << " objects kept whole)\n";
-    if (!exportTo3dtiles(arguments, creator->getRootTileFileNames(), false)) return 1;
+    if (!exportTo3dtiles(arguments, creator->getRootTileFileNames(), tilesOutDir, false))
+        return 1;
     if (noView) return 0;
 
     osg::ref_ptr<osg::Node> tileRoot = osgDB::readNodeFile(creator->getRootTileFileName());

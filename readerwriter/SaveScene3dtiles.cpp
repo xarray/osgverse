@@ -302,11 +302,14 @@ namespace osgVerse
         /* BIM tiles consist of hundreds of tiny independent objects. One drawable per
            object costs one draw call each, which collapses the frame rate of a full
            building view. Merge them into a single Geometry, keeping a per-vertex float
-           batch id (written as _BATCHID) so the batch table stays addressable. */
+           batch id (written as _BATCHID) so the batch table stays addressable.
+           The subset parameter selects geometries of one StateSet, so each material
+           keeps its own merged drawable (textures can not be combined into one). */
         static osg::Geometry* mergeTileGeometries(
             const std::vector<osg::ref_ptr<osg::Geometry>>& geoms,
-            std::vector<float>& batchIds)
+            const std::vector<size_t>& subset, osg::StateSet* ss)
         {
+            std::vector<float> batchIds;
             osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
             osg::ref_ptr<osg::Vec3Array> normals = new osg::Vec3Array;
             osg::ref_ptr<osg::Vec4Array> colors = new osg::Vec4Array;
@@ -314,9 +317,9 @@ namespace osgVerse
             osg::ref_ptr<osg::DrawElementsUInt> indices = new osg::DrawElementsUInt(GL_TRIANGLES);
             bool anyNormal = false, anyColor = false, anyTexcoord = false;
 
-            for (size_t g = 0; g < geoms.size(); ++g)
+            for (size_t k = 0; k < subset.size(); ++k)
             {
-                osg::Geometry* geom = geoms[g].get();
+                osg::Geometry* geom = geoms[subset[k]].get();
                 osg::Vec3Array* va = dynamic_cast<osg::Vec3Array*>(geom->getVertexArray());
                 if (!va || va->empty()) continue;
                 osg::Vec3Array* na = dynamic_cast<osg::Vec3Array*>(geom->getNormalArray());
@@ -335,7 +338,7 @@ namespace osgVerse
                     normals->push_back(hasN ? (*na)[v] : osg::Vec3(0.f, 0.f, 1.f));
                     colors->push_back(hasC ? (*ca)[v] : osg::Vec4(1.f, 1.f, 1.f, 1.f));
                     texcoords->push_back(hasT ? (*ta)[v] : osg::Vec2(0.f, 0.f));
-                    batchIds.push_back((float)g);
+                    batchIds.push_back((float)subset[k]);  // keep the global batch id
                 }
                 for (unsigned int p = 0; p < geom->getNumPrimitiveSets(); ++p)
                 {
@@ -349,6 +352,7 @@ namespace osgVerse
 
             osg::ref_ptr<osg::Geometry> merged = new osg::Geometry;
             merged->setName("MergedTileBatches");
+            if (ss) merged->setStateSet(ss);  // keep the material/textures of this group
             merged->setVertexArray(vertices.get());
             if (anyNormal) merged->setNormalArray(normals.get(), osg::Array::BIND_PER_VERTEX);
             if (anyColor) merged->setColorArray(colors.get(), osg::Array::BIND_PER_VERTEX);
@@ -491,11 +495,19 @@ namespace osgVerse
             }
             if (params.mergeBatches)
             {
-                std::vector<float> batchIds;
-                osg::Geometry* merged = TileUtils::mergeTileGeometries(collector.geometries, batchIds);
-                if (merged) content->addDrawable(merged);
-                else for (size_t i = 0; i < collector.geometries.size(); ++i)
-                    content->addDrawable(collector.geometries[i]);
+                // One merged drawable per StateSet, so textures survive the merge
+                std::map<osg::StateSet*, std::vector<size_t>> materialGroups;
+                for (size_t i = 0; i < collector.geometries.size(); ++i)
+                    materialGroups[collector.geometries[i]->getStateSet()].push_back(i);
+                for (std::map<osg::StateSet*, std::vector<size_t>>::iterator it = materialGroups.begin();
+                     it != materialGroups.end(); ++it)
+                {
+                    osg::Geometry* merged = TileUtils::mergeTileGeometries(
+                        collector.geometries, it->second, it->first);
+                    if (merged) content->addDrawable(merged);
+                    else for (size_t k = 0; k < it->second.size(); ++k)
+                        content->addDrawable(collector.geometries[it->second[k]]);
+                }
             }
             if (params.writeBatchTable)
             {
