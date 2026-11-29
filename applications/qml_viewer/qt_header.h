@@ -11,6 +11,9 @@
 #include <QtQuick/QtQuick>
 #include <QtQml/QtQml>
 #include <QOpenGLFunctions_3_3_Core>
+#include <QOpenGLContext>
+#include <QOffscreenSurface>
+#include <QOpenGLFramebufferObject>
 
 #include <osg/io_utils>
 #include <osg/MatrixTransform>
@@ -224,15 +227,26 @@ public:
     }
 };
 
+class OsgFramebufferObject;
+
 class OsgFramebufferObjectRenderer : public QQuickFramebufferObject::Renderer
 {
 public:
-    OsgFramebufferObjectRenderer(const QQuickFramebufferObject* fbo) : _fboParentItem(fbo) {}
+    OsgFramebufferObjectRenderer(const QQuickFramebufferObject* fbo) : _fboParentItem(fbo),
+        _offscreenContext(NULL), _offscreenSurface(NULL), _osgFbo(NULL) {}
+    virtual ~OsgFramebufferObjectRenderer();
     virtual QOpenGLFramebufferObject* createFramebufferObject(const QSize &size);
     virtual void render();
 
 protected:
+    void ensureOffscreenContext(QQuickWindow* win);
+    void ensureOsgFbo(const OsgFramebufferObject* item);
+    void drawToItemFbo();
+
     const QQuickFramebufferObject* _fboParentItem;
+    QOpenGLContext* _offscreenContext;
+    QSurface* _offscreenSurface;
+    QOpenGLFramebufferObject* _osgFbo;
 };
 
 class OsgFramebufferObject : public QQuickFramebufferObject

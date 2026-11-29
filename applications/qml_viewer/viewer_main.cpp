@@ -27,8 +27,10 @@ USE_VERSE_PLUGINS()
 
 static osg::Group* loadBasicScene(int argc, char** argv)
 {
-    osg::ref_ptr<osg::Node> scene = osgDB::readNodeFile(
-        argc > 1 ? argv[1] : BASE_DIR + "/models/Sponza/Sponza.gltf");
+    std::string model = (argc > 1) ? argv[1] : (BASE_DIR + "/models/Sponza/Sponza.gltf");
+    const char* envModel = getenv("VERSE_QML_MODEL");  // debugging: override model per env
+    if (envModel && *envModel) model = envModel;
+    osg::ref_ptr<osg::Node> scene = osgDB::readNodeFile(model);
     if (!scene) scene = new osg::Group;
 
     // The scene graph
@@ -133,8 +135,14 @@ public:
 
         if (osgView && osgView->window())
         {
+#if !defined(USE_QT6)
+            // Qt5: advance/event/update traversals on beforeRendering (context current).
+            // Qt6: everything runs inside the renderer's offscreen context instead
+            // (frameNoRendering without a current GL context would poison OSG's
+            // per-context GL extension tables)
             QObject::connect(osgView->window(), &QQuickWindow::beforeRendering, &app, [&app, &viewer]()
             { ViewerHelper::updateViewer(app, viewer); }, Qt::DirectConnection);
+#endif
         }
         else
             qWarning() << "No window found for main 3D view item. Viewer won't work.";
@@ -143,17 +151,36 @@ public:
 
 int main(int argc, char** argv)
 {
-    QApplication app(argc, argv);
-    qmlRegisterType<OsgFramebufferObject>("osgVerse", 1, 0, "OsgFramebufferObject");
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    // Qt6 renders the Quick scene graph through RHI; QQuickFramebufferObject only works
+    // when the RHI backend is OpenGL, so it must be selected before QApplication. The
+    // basic render loop also keeps all scene-graph rendering (and thus the embedded OSG
+    // viewer's realize / GL extension initialization) on the GUI thread with a current
+    // GL context, which GraphicsWindowEmbedded requires
+    const char* rhiBackend = getenv("VERSE_QML_RHI");
+    if (rhiBackend && strcmp(rhiBackend, "d3d11") == 0)
+        QQuickWindow::setGraphicsApi(QSGRendererInterface::Direct3D11);
+    else
+        QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGLRhi);
+    if (getenv("QSG_RENDER_LOOP") == NULL) qputenv("QSG_RENDER_LOOP", "basic");
+#endif
 
 #if defined(OSG_GL3_AVAILABLE)
+    // Core-mode osgVerse targets GL3.3+, which is fully available in a compatibility
+    // profile context. The strict core-profile context requested here used to crash the
+    // embedded OSG draw path (glDrawElements access violation inside the GL driver) when
+    // shared with the Qt6 Quick RHI backend, while compatibility contexts are proven to
+    // work (see osgVerse_Viewer_Qt); the pipeline probes the realized version at runtime
     QSurfaceFormat format;
-    format.setVersion(4, 0);
-    format.setProfile(QSurfaceFormat::CoreProfile);
+    format.setVersion(4, 6);
+    format.setProfile(QSurfaceFormat::CompatibilityProfile);
     format.setDepthBufferSize(24);
     format.setStencilBufferSize(8);
     QSurfaceFormat::setDefaultFormat(format);
 #endif
+
+    QApplication app(argc, argv);
+    qmlRegisterType<OsgFramebufferObject>("osgVerse", 1, 0, "OsgFramebufferObject");
 
     osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
     osg::setNotifyHandler(new osgVerse::ConsoleHandler);

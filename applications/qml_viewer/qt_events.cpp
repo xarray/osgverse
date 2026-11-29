@@ -2,39 +2,166 @@
 #   pragma execution_character_set("utf-8")
 #endif
 #include "qt_header.h"
+#if defined(WIN32) && !defined(NO_GDI)
+#include <windows.h>
+#include <GL/gl.h>
+#endif
 extern osgGA::GUIEventAdapter::KeySymbol getKey(int key, const QString& value);
 
 QOpenGLFramebufferObject* OsgFramebufferObjectRenderer::createFramebufferObject(const QSize &size)
 {
-    QOpenGLFramebufferObjectFormat format; format.setSamples(4);
+    QOpenGLFramebufferObjectFormat format; format.setSamples(0);
     format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
 
     QOpenGLFramebufferObject* fbo = new QOpenGLFramebufferObject(size, format);
+#ifdef USE_QT6
+    // Qt6: OSG renders into its own offscreen FBO (_osgFbo); the item FBO is only
+    // filled by drawToItemFbo(), so no need to expose it to the OSG viewer here
+#else
     const OsgFramebufferObject* fboItem = qobject_cast<const OsgFramebufferObject*>(_fboParentItem);
     if (fboItem && fboItem->getGraphicsWindow())
         fboItem->getGraphicsWindow()->setDefaultFboId(fbo->handle());
+#endif
     return fbo;
+}
+
+OsgFramebufferObjectRenderer::~OsgFramebufferObjectRenderer()
+{
+    if (_offscreenContext && _osgFbo)
+    {
+        _offscreenContext->makeCurrent(_offscreenSurface);
+        delete _osgFbo; _osgFbo = NULL;
+        _offscreenContext->doneCurrent();
+    }
+    if (_offscreenContext) { _offscreenContext->deleteLater(); _offscreenContext = NULL; }
+    if (_offscreenSurface)
+    {
+        QObject* surfaceObj = dynamic_cast<QObject*>(_offscreenSurface);
+        if (surfaceObj) surfaceObj->deleteLater();
+        _offscreenSurface = NULL;
+    }
+}
+
+void OsgFramebufferObjectRenderer::ensureOffscreenContext(QQuickWindow* win)
+{
+    if (_offscreenContext) return;
+    QOpenGLContext* share = QOpenGLContext::globalShareContext();
+    if (!share)
+    {
+        share = static_cast<QOpenGLContext*>(win->rendererInterface()->getResource(
+            win, QSGRendererInterface::OpenGLContextResource));
+    }
+    _offscreenContext = new QOpenGLContext;
+    if (share && getenv("VERSE_QML_NO_SHARE") == NULL) _offscreenContext->setShareContext(share);
+    _offscreenContext->setFormat(QSurfaceFormat::defaultFormat());
+    if (!_offscreenContext->create())
+    {
+        delete _offscreenContext; _offscreenContext = NULL;
+        qWarning() << "[qml_viewer] Failed to create the offscreen OSG context";
+        return;
+    }
+    if (getenv("VERSE_QML_REAL_SURFACE") != NULL)
+    {
+        // alternative host: a hidden real window instead of a dummy offscreen surface
+        QWindow* host = new QWindow;
+        host->setSurfaceType(QSurface::OpenGLSurface);
+        host->setFormat(_offscreenContext->format());
+        host->setGeometry(0, 0, 64, 64);
+        host->create();
+        _offscreenSurface = host;
+    }
+    else
+    {
+        QOffscreenSurface* surface = new QOffscreenSurface;
+        surface->setFormat(_offscreenContext->format());
+        surface->create();
+        _offscreenSurface = surface;
+    }
+}
+
+void OsgFramebufferObjectRenderer::ensureOsgFbo(const OsgFramebufferObject* item)
+{
+    qreal dpr = item->window() ? item->window()->devicePixelRatio() : 1.0;
+    QSize size(qMax(2, (int)(item->width() * dpr)), qMax(2, (int)(item->height() * dpr)));
+    if (_osgFbo && _osgFbo->size() == size) return;
+
+    QOpenGLFramebufferObjectFormat fmt; fmt.setSamples(0);
+    fmt.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+    delete _osgFbo;
+    _osgFbo = new QOpenGLFramebufferObject(size, fmt);
+    if (item->getGraphicsWindow())
+        item->getGraphicsWindow()->setDefaultFboId(_osgFbo->handle());
+}
+
+void OsgFramebufferObjectRenderer::drawToItemFbo()
+{
+    if (!_osgFbo || !_osgFbo->isValid()) return;
+    // The item FBO is already bound by Qt; copy the OSG result with a textured quad
+    // (fixed function is available because the context is a compatibility profile one)
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, _osgFbo->texture());
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
+    glDisable(GL_LIGHTING); glDisable(GL_FOG); glDisable(GL_ALPHA_TEST);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0.0f, 0.0f); glVertex2f(-1.0f, -1.0f);
+    glTexCoord2f(0.0f, 1.0f); glVertex2f(-1.0f, 1.0f);
+    glTexCoord2f(1.0f, 1.0f); glVertex2f(1.0f, 1.0f);
+    glTexCoord2f(1.0f, 0.0f); glVertex2f(1.0f, -1.0f);
+    glEnd();
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDisable(GL_TEXTURE_2D);
 }
 
 void OsgFramebufferObjectRenderer::render()
 {
     const OsgFramebufferObject* fboItem = qobject_cast<const OsgFramebufferObject*>(_fboParentItem);
-    QOpenGLContext::currentContext()->functions()->glUseProgram(0);
-    QOpenGLContext::currentContext()->functions()->glDisable(GL_BLEND);
-    QOpenGLContext::currentContext()->functions()->glDisable(GL_DEPTH_TEST);
-
-    if (fboItem && fboItem->getView())
-    {
-        MyView* view = fboItem->getView();
-        if (fboItem->getParentViewer())
-            fboItem->getParentViewer()->renderView(view);
+    MyCompositeViewer* parentViewer = fboItem ? fboItem->getParentViewer() : NULL;
+    MyView* view = fboItem ? fboItem->getView() : NULL;
+    QQuickWindow* win = fboItem ? fboItem->window() : NULL;
+    if (!fboItem || !view || !parentViewer || !win) return;
 
 #ifdef USE_QT6
-        QQuickOpenGLUtils::resetOpenGLState();
-#else
-        fboItem->window()->resetOpenGLState();
-#endif
+    // Qt6 RHI owns the Quick window context and its state; drawing raw GL there from the
+    // embedded OSG viewer corrupts driver state over time (glDrawElements access violation
+    // after ~20s). Instead, run the entire OSG frame in an offscreen context created in the
+    // same share group, render into our own FBO, and copy the result into the item FBO.
+    ensureOffscreenContext(win);
+    if (!_offscreenContext || !_offscreenSurface) return;
+
+    if (!_offscreenContext->makeCurrent(_offscreenSurface))
+    {
+        qWarning() << "[qml_viewer] Offscreen context makeCurrent failed, skipping frame";
+        return;
     }
+    if (wglGetCurrentContext() == NULL) { qWarning() << "[qml_viewer] No current GL context after makeCurrent!"; return; }
+    ensureOsgFbo(fboItem);
+    if (getenv("VERSE_QML_STD_FRAME") != NULL)
+        parentViewer->frame();              // standard CompositeViewer path
+    else
+    {
+        parentViewer->frameNoRendering();   // realize / advance / events / update
+        parentViewer->renderView(view);     // cull & draw into _osgFbo (defaultFboId)
+    }
+    _offscreenContext->doneCurrent();
+
+    // Restore the window context (Quick assumes it is current; per-context state such as
+    // the bound item FBO survives the round trip) and blit our result into the item FBO
+    QOpenGLContext* winCtx = static_cast<QOpenGLContext*>(win->rendererInterface()->getResource(
+        win, QSGRendererInterface::OpenGLContextResource));
+    if (winCtx) winCtx->makeCurrent(win);
+    drawToItemFbo();
+    QQuickOpenGLUtils::resetOpenGLState();
+#else
+    if (fboItem->getParentViewer())
+    {
+        parentViewer->renderView(view);
+        fboItem->window()->resetOpenGLState();
+    }
+#endif
 }
 
 OsgFramebufferObject::OsgFramebufferObject(QQuickItem* parent)

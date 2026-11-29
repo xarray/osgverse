@@ -1479,6 +1479,10 @@ namespace osgVerse
         Stage* s = new Stage; s->deferred = false;
         s->camera = createHUDCamera(_stageContext.get(), _stageSize[0], _stageSize[1], osg::Vec3(geom[0], geom[1], 0.0f),
                                     geom[2], geom[3], osg::Vec4(0.0f, 0.0f, 1.0f, 1.0f), true);
+        // The display stage renders directly into the on-screen framebuffer, which may be
+        // shared with window systems that composite with alpha blending (e.g. Qt6 RHI uses
+        // premultiplied source-over), so clear alpha must be opaque
+        s->camera->setClearColor(osg::Vec4(0.0f, 0.0f, 0.0f, 1.0f));
         applyDefaultStageData(*s, name, vs, fs);
 
         //s->camera->setClearColor(osg::Vec4(1.0f, 0.0f, 0.0f, 1.0f));

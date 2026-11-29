@@ -38,12 +38,10 @@ void OsgSceneWidget::paintGL()
 {
     if (_viewer.valid())
     {
-        if (_firstFrame)
-        {
-            GLuint defaultFboId = this->defaultFramebufferObject();
-            _graphicsWindow->setDefaultFboId(defaultFboId);  // must set for internal FBO
-            _firstFrame = false;
-        }
+        // Qt6 may recreate the widget FBO (and change defaultFramebufferObject()) whenever
+        // the widget is resized or the device pixel ratio changes, so query it every frame
+        // instead of only once; drawing into a stale FBO causes ghosting artifacts
+        _graphicsWindow->setDefaultFboId(this->defaultFramebufferObject());
         _viewer->frame();
     }
 }

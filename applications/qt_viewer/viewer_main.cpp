@@ -69,37 +69,42 @@ osg::Group* OsgSceneWidget::initializeScene(int argc, char** argv, osg::Group* s
     _viewer->getCamera()->setViewport(0, 0, this->width(), this->height());
     _viewer->getCamera()->setGraphicsContext(_graphicsWindow.get());
 
-    // Setup the pipeline
-    _params = osgVerse::StandardPipelineParameters(SHADER_DIR, SKYBOX_DIR + "sunset.png");
-#if true
-    setupStandardPipeline(pipeline.get(), _viewer, _params);
-#else
-    std::ifstream ppConfig(SHADER_DIR "/standard_pipeline.json");
-    pipeline->load(ppConfig, _viewer);
-#endif
-
-    // Setup shadow & light module
-    osgVerse::ShadowModule* shadow = static_cast<osgVerse::ShadowModule*>(pipeline->getModule("Shadow"));
-    if (shadow && shadow->getFrustumGeode())
+    // VERSE_QT_NO_PIPELINE=1: test plain OSG rendering without the verse pipeline
+    if (getenv("VERSE_QT_NO_PIPELINE") == NULL)
     {
-        osgVerse::Pipeline::setPipelineMask(*shadow->getFrustumGeode(), FORWARD_SCENE_MASK);
-        root->addChild(shadow->getFrustumGeode());
+        // Setup the pipeline
+        _params = osgVerse::StandardPipelineParameters(SHADER_DIR, SKYBOX_DIR + "sunset.png");
+        setupStandardPipeline(pipeline.get(), _viewer, _params);
+
+        // Setup shadow & light module
+        osgVerse::ShadowModule* shadow = static_cast<osgVerse::ShadowModule*>(pipeline->getModule("Shadow"));
+        if (shadow && shadow->getFrustumGeode())
+        {
+            osgVerse::Pipeline::setPipelineMask(*shadow->getFrustumGeode(), FORWARD_SCENE_MASK);
+            root->addChild(shadow->getFrustumGeode());
+        }
+
+        osgVerse::LightModule* light = static_cast<osgVerse::LightModule*>(pipeline->getModule("Light"));
+        if (light) light->setMainLight(light0.get(), "Shadow");
+
+        // Post-HUD display
+        osg::ref_ptr<osg::Camera> postCamera = osgVerse::SkyBox::createSkyCamera();
+        root->addChild(postCamera.get());
+
+        osg::ref_ptr<osgVerse::SkyBox> skybox = new osgVerse::SkyBox(pipeline.get());
+        {
+            skybox->setSkyShaders(osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "skybox.vert.glsl"),
+                                  osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "skybox.frag.glsl"));
+            skybox->setEnvironmentMap(_params.skyboxMap.get(), false);
+            postCamera->addChild(skybox.get());
+            osgVerse::Pipeline::setPipelineMask(*skybox, FORWARD_SCENE_MASK);
+        }
     }
-
-    osgVerse::LightModule* light = static_cast<osgVerse::LightModule*>(pipeline->getModule("Light"));
-    if (light) light->setMainLight(light0.get(), "Shadow");
-
-    // Post-HUD display
-    osg::ref_ptr<osg::Camera> postCamera = osgVerse::SkyBox::createSkyCamera();
-    root->addChild(postCamera.get());
-
-    osg::ref_ptr<osgVerse::SkyBox> skybox = new osgVerse::SkyBox(pipeline.get());
+    else
     {
-        skybox->setSkyShaders(osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "skybox.vert.glsl"),
-                              osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "skybox.frag.glsl"));
-        skybox->setEnvironmentMap(_params.skyboxMap.get(), false);
-        postCamera->addChild(skybox.get());
-        osgVerse::Pipeline::setPipelineMask(*skybox, FORWARD_SCENE_MASK);
+        OSG_NOTICE << "[qt_viewer] Pipeline disabled via VERSE_QT_NO_PIPELINE" << std::endl;
+        _viewer->getCamera()->setClearColor(osg::Vec4(0.2f, 0.2f, 0.4f, 1.0f));
+        osgVerse::Pipeline::setPipelineMask(*root.get(), FORWARD_SCENE_MASK);
     }
 
     // Start the embedded viewer
@@ -137,6 +142,30 @@ void MainWindow::removeLastView()
 int main(int argc, char** argv)
 {
     QApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+
+    // Set the global default format BEFORE creating QApplication. With
+    // AA_ShareOpenGLContexts, Qt6 creates the global share context (and adjusts widget
+    // contexts) using QSurfaceFormat::defaultFormat, so a per-widget setFormat() may be
+    // silently overridden and the widget ends up with an unexpected profile. An alpha
+    // buffer is explicitly disabled: Qt6 composites QOpenGLWidget content with alpha
+    // blending, so a transparent framebuffer would blend with previous frames (ghosting)
+    QSurfaceFormat format;
+    // Core-mode osgVerse targets GL3.3+, fully available in a compatibility profile
+    // context (the core OSG build works there, proven by the previous behavior where Qt
+    // shared a compatibility context); a strict core-profile context crashes the embedded
+    // OSG draw path when shared with the Qt6 RHI compositor. The alpha buffer is
+    // explicitly disabled: Qt6 composites QOpenGLWidget content with alpha blending, so
+    // a transparent framebuffer would blend with previous frames (ghosting)
+    format.setRenderableType(QSurfaceFormat::OpenGL);
+    format.setProfile(QSurfaceFormat::CompatibilityProfile);
+#if defined(OSG_GL3_AVAILABLE)
+    format.setVersion(4, 6);
+#endif
+    format.setDepthBufferSize(24); format.setStencilBufferSize(8);
+    format.setSamples(4);
+    format.setAlphaBufferSize(0);
+    QSurfaceFormat::setDefaultFormat(format);
+
     QApplication app(argc, argv);
 
 #if USE_QMAINWINDOW
