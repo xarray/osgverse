@@ -886,6 +886,7 @@ static bool exportTo3dtiles(osg::ArgumentParser& arguments,
 
     osgVerse::SaveScene3dtiles::Parameters p3;
     if (arguments.read("--merge-batches")) p3.mergeBatches = true;
+    if (arguments.read("--generate-normals")) p3.generateNormals = true;
     float geScale = p3.geometricErrorScale;
     if (arguments.read("--geometric-error-scale", geScale) && geScale > 0.0f)
         p3.geometricErrorScale = geScale;
@@ -1112,6 +1113,7 @@ static int runSave3dtiles(osg::ArgumentParser& arguments)
     bool noView = arguments.read("--no-view");
     osgVerse::SaveScene3dtiles::Parameters p3;
     if (arguments.read("--merge-batches")) p3.mergeBatches = true;
+    if (arguments.read("--generate-normals")) p3.generateNormals = true;
     float geScale = p3.geometricErrorScale;
     if (arguments.read("--geometric-error-scale", geScale) && geScale > 0.0f)
         p3.geometricErrorScale = geScale;

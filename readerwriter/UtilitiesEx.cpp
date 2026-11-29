@@ -600,6 +600,62 @@ struct CompressHandleData : osg::Referenced
     z_stream zlibStream;
 };
 
+// Gzip (RFC1952) on top of miniz's raw-deflate streams; miniz only supports
+// window_bits = +/-15 (zlib / raw), so the gzip container is handled manually
+static bool gzipInflateRaw(const std::vector<unsigned char>& in, std::vector<unsigned char>& out)
+{
+    out.clear();
+    if (in.size() < 18 || in[0] != 0x1f || in[1] != 0x8b) return false;
+    uint8_t flg = in[3]; size_t pos = 10;
+    if (flg & 0x04) { if (pos + 2 > in.size()) return false;
+                      uint16_t xlen = (uint16_t)(in[pos] | (in[pos + 1] << 8)); pos += 2 + xlen; }
+    if (flg & 0x08) { while (pos < in.size() && in[pos]) pos++; pos++; }
+    if (flg & 0x10) { while (pos < in.size() && in[pos]) pos++; pos++; }
+    if (flg & 0x02) pos += 2;
+    if (pos >= in.size()) return false;
+
+    mz_stream s; memset(&s, 0, sizeof(s));
+    if (mz_inflateInit2(&s, -MZ_DEFAULT_WINDOW_BITS) != MZ_OK) return false;
+    s.next_in = (Bytef*)const_cast<unsigned char*>(in.data() + pos);
+    s.avail_in = (uInt)(in.size() - pos);
+    unsigned char buf[16384]; bool ok = false;
+    for (;;)
+    {
+        s.next_out = buf; s.avail_out = sizeof(buf);
+        int ret = mz_inflate(&s, MZ_NO_FLUSH);
+        out.insert(out.end(), buf, buf + sizeof(buf) - s.avail_out);
+        if (ret == MZ_STREAM_END) { ok = true; break; }
+        if (ret != MZ_OK) break;
+        if (s.avail_in == 0 && s.avail_out > 0) break;
+    }
+    mz_inflateEnd(&s);
+    return ok;
+}
+
+static std::vector<unsigned char> gzipDeflateRaw(const std::vector<unsigned char>& raw)
+{
+    std::vector<unsigned char> out;
+    mz_stream s; memset(&s, 0, sizeof(s));
+    if (mz_deflateInit2(&s, MZ_DEFAULT_LEVEL, MZ_DEFLATED, -MZ_DEFAULT_WINDOW_BITS,
+                        8, MZ_DEFAULT_STRATEGY) != MZ_OK) return out;
+    out = { 0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03 };
+    unsigned char buf[65536]; int ret = MZ_OK;
+    s.next_in = (Bytef*)const_cast<unsigned char*>(raw.data()); s.avail_in = (uInt)raw.size();
+    do
+    {
+        s.next_out = buf; s.avail_out = sizeof(buf);
+        ret = mz_deflate(&s, MZ_FINISH);
+        out.insert(out.end(), buf, buf + sizeof(buf) - s.avail_out);
+    } while (ret == MZ_OK);
+    mz_deflateEnd(&s);
+    if (ret != MZ_STREAM_END) { out.clear(); return out; }
+    mz_ulong crc = mz_crc32(MZ_CRC32_INIT, raw.data(), (mz_uint32)raw.size());
+    uint32_t isize = (uint32_t)raw.size();
+    for (int i = 0; i < 4; ++i) out.push_back((unsigned char)((crc >> (8 * i)) & 0xff));
+    for (int i = 0; i < 4; ++i) out.push_back((unsigned char)((isize >> (8 * i)) & 0xff));
+    return out;
+}
+
 osg::Referenced* CompressAuxiliary::createHandle(CompressorType type, std::istream& fin)
 {
     std::string data((std::istreambuf_iterator<char>(fin)), std::istreambuf_iterator<char>());
@@ -618,9 +674,8 @@ osg::Referenced* CompressAuxiliary::createHandle(CompressorType type, unsigned c
     }
     else if (type == GZ)
     {
-        memset(&(H->zlibStream), 0, sizeof(z_stream));
-        if (inflateInit2(&(H->zlibStream), 16 + MAX_WBITS) == Z_OK)
-            { H->decoderReady = true; return H.release(); }
+        // The gzip stream is parsed lazily in extract() (see gzipInflateRaw)
+        H->decoderReady = true; return H.release();
     }
     else if (type == ZLIB)
     {
@@ -642,7 +697,7 @@ void CompressAuxiliary::destroyHandle(osg::Referenced* handle)
     CompressHandleData* H = (CompressHandleData*)handle; if (!H) return;
     if (!H->decoderReady) return;
     if (H->type == ZIP) mz_zip_reader_end(&(H->zipArchive));
-    else inflateEnd(&(H->zlibStream));  // GZ / ZLIB
+    else if (H->type == ZLIB) inflateEnd(&(H->zlibStream));  // GZ is handled by gzipInflateRaw
 }
 
 std::vector<std::string> CompressAuxiliary::listContents(osg::Referenced* handle)
@@ -671,7 +726,13 @@ std::vector<unsigned char> CompressAuxiliary::extract(osg::Referenced* handle, c
         void* p = mz_zip_reader_extract_file_to_heap(&(H->zipArchive), fileName.c_str(), &uncompSize, 0);
         if (!p) return data; data.assign((unsigned char*)p, (unsigned char*)p + uncompSize); mz_free(p);
     }
-    else if (H->type == GZ || H->type == ZLIB)
+    else if (H->type == GZ)
+    {
+        // Raw deflate data wrapped in a gzip container (parsed manually, see above)
+        if (!gzipInflateRaw(H->buffer, data))
+            OSG_WARN << "[CompressAuxiliary] Invalid or truncated gzip stream\n";
+    }
+    else if (H->type == ZLIB)
     {
         size_t inputOffset = 0, inputSize = H->buffer.size(), maxExpansionRatio = 512u;
         size_t ratioLimit = 256u * 1024u * 1024u;  // max-output-bytes
@@ -726,6 +787,13 @@ std::vector<unsigned char> CompressAuxiliary::compress(osg::Referenced* handle,
         }
         else
             result.resize(length);
+    }
+    else if (H->type == GZ)
+    {
+        // Gzip = raw deflate + RFC1952 header/CRC32/ISIZE (see gzipDeflateRaw)
+        result = gzipDeflateRaw(raw);
+        if (result.empty())
+            OSG_WARN << "[CompressAuxiliary] Failed to gzip " << raw.size() << " bytes\n";
     }
     else
         OSG_NOTICE << "[CompressAuxiliary] Compression is unsupported for this type\n";

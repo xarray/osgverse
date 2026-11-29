@@ -34,6 +34,7 @@ ENDIF()
 ADD_SUBDIRECTORY(osgdb_mbtiles)
 ADD_SUBDIRECTORY(osgdb_mvt)
 ADD_SUBDIRECTORY(osgdb_mlt)
+ADD_SUBDIRECTORY(osgdb_pmtiles)
 ADD_SUBDIRECTORY(osgdb_osm)
 ADD_SUBDIRECTORY(osgdb_shp)
 

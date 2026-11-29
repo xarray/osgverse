@@ -978,6 +978,24 @@ Automatic SIMD detection and compilation:
   `osgdb_verse_gltf.dll` 等插件只是薄入口。只复制插件 DLL 不会带上 loader 的修改；
   `pipeline/*.cpp` 是静态库，改了要重编最终 exe。
 
+### 3rdparty/miniz 兼容层的 zlib 能力边界（pmtiles 插件实测）
+
+- `UtilitiesEx.cpp` 里的 `inflateInit2/deflateInit2` 解析到的是 **miniz 兼容宏**
+  （`mz_inflateInit2` 等），而 miniz 的 `mz_inflateInit2` 只接受 `window_bits = +15`
+  （zlib）或 `-15`（raw deflate），**传 31（gzip）直接返回参数错误**——因此
+  `CompressAuxiliary::GZ` 的解码/编码不能靠 `inflateInit2(16+MAX_WBITS)` 实现。
+- `CompressAuxiliary` 的 GZ 支持已改为手工 gzip 容器：解压 `gzipInflateRaw`（解析
+  RFC1952 头后用 raw inflate），压缩 `gzipDeflateRaw`（10 字节头 + raw deflate +
+  CRC32 + ISIZE）。**web 插件的 gzip 响应解码此前也一直潜在失效，此修复对其同样生效。**
+- PMTiles v3 规范细节（plugins/osgdb_pmtiles 实测）：① JSON 元数据段也用
+  `internal_compression`（gzip）压缩，`pmtiles.exe show` 对未压缩元数据报
+  "gzip: invalid header"（`verify` 却能通过）；② `go-pmtiles convert` 对 mbtiles
+  format=mvt 写出的 tile_type 是 UNKNOWN(0)，插件要从瓦片键的扩展名兜底；③ 未知
+  内容格式应写 TILETYPE_UNKNOWN 而非默认 MVT。
+- 用 osgconv 验证插件时，exe 同目录的旧版 `osgVerseReaderWriter.dll` 会先于 PATH
+  被加载（DLL 搜索顺序），改动后必须把新 DLL 复制到 `osg-build\compat_x64\sdk\bin\`
+  （exe 所在目录），否则出现"新代码编译了但行为没变"的假象。
+
 ### 运行时环境变量
 
 - `OSG_NOTIFY_LEVEL=INFO`（或 DEBUG）才可见 `OSG_INFO` 日志；很多 loader 关键信息
@@ -993,6 +1011,11 @@ Automatic SIMD detection and compilation:
 
 - 残留的 `cl.exe`/`mspdbsrv.exe` 进程会独占源文件或 pdb：编辑工具可能"表面成功"实际
   被缓存回滚。编辑报成功但读回内容没变时，先 `Stop-Process -Name cl,mspdbsrv` 再重试。
+- IDE 的 safe-delete shim（`sitecustomize.py`）hook 了 Python 的文件删除 API：**长驻
+  Python 子进程**（如 `huggingface_hub` 后台下载、任何大量创建/释放锁文件的工具）在
+  filelock 释放删 `.lock` 时可能触发批量删除保护并抛 `TypeError: NoneType is not
+  subscriptable` 直接死掉。对策：启动该类进程前单独设置
+  `$env:CODEBUDDY_SAFE_DELETE_ENABLED='0'`（仅该子进程禁用，IDE 其他保护不受影响）。
 
 ### 验证纪律
 

@@ -32,6 +32,7 @@ public:
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_odbc"));
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_leveldb"));
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_mbtiles"));
+        regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_pmtiles"));
 #endif
         osgVerse::updateOsgBinaryWrappers();
     }

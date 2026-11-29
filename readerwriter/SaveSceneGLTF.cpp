@@ -562,6 +562,31 @@ namespace osgVerse
         _modelDef->asset.version = "2.0";
         _modelDef->asset.generator = "osgVerse::SaverGLTF";
 
+        /* GltfSceneWriter creates one buffer per attribute (NEW_BUFFER macro), but
+           a GLB has a single BIN chunk: tinygltf writes only buffers[0] into it and
+           leaves the other buffers dangling, so normals / indices / _BATCHID all
+           overlap with the positions when read back. Merge every buffer into
+           buffers[0] and rewrite the bufferViews accordingly. */
+        if (_modelDef->buffers.size() > 1)
+        {
+            tinygltf::Buffer& merged = _modelDef->buffers[0];
+            merged.data.reserve(merged.data.size() * 2);
+            for (size_t i = 1; i < _modelDef->buffers.size(); ++i)
+            {
+                size_t begin = (merged.data.size() + 3u) & ~size_t(3);  // 4-byte aligned
+                merged.data.resize(begin);
+                merged.data.insert(merged.data.end(),
+                                   _modelDef->buffers[i].data.begin(),
+                                   _modelDef->buffers[i].data.end());
+                for (std::vector<tinygltf::BufferView>::iterator it = _modelDef->bufferViews.begin();
+                     it != _modelDef->bufferViews.end(); ++it)
+                {
+                    if (it->buffer == (int)i) { it->buffer = 0; it->byteOffset = begin; }
+                }
+            }
+            _modelDef->buffers.resize(1);
+        }
+
         tinygltf::TinyGLTF writer;
         writer.SetImageWriter(GltfSceneWriter::writeImageImplementation, &sceneWriter);
         if (sceneWriter.withKTX()) _modelDef->extensionsUsed.emplace_back("KHR_texture_basisu");

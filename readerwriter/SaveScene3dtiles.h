@@ -33,7 +33,7 @@ namespace osgVerse
                 : format(B3DM_CONTENT), hasOrigin(false), lonDeg(0.0), latDeg(0.0), heightM(0.0),
                   geometricErrorScale(0.03125f), textureImageHint(""),
                   maxTrianglesPerContent(0), simplifyContentRatio(0.0f), tileSubdirectories(true),
-                  writeBatchTable(false), batchTableName("user_data"),
+                  generateNormals(false), writeBatchTable(false), batchTableName("user_data"),
                   metadataUserValue("MetadataJSON"), mergeBatches(false)
             {}
             ContentFormat format;          // B3DM_CONTENT: Cesium-compatible; OSGB_CONTENT: osgVerse-native
@@ -54,6 +54,11 @@ namespace osgVerse
                 LOD/quadtree tile of that cell. OSGB_CONTENT keeps its files flat because
                 PagedLOD children resolve by bare filename. */
             bool tileSubdirectories;
+            /** BIM models often come without normals (flat white/gray under any
+                lighting). When enabled, per-vertex normals are computed for every
+                geometry before merging/writing: area-weighted smooth normals from
+                adjacent triangles, falling back to face normals on degenerate cases. */
+            bool generateNormals;
             /** Write one b3dm batch-table entry per tile Drawable, under
                 Parameters::batchTableName ("user_data": [{}, {}, ...]). The entry is
                 taken from the geometry's Parameters::metadataUserValue user value

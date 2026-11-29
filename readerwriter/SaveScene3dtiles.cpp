@@ -299,6 +299,59 @@ namespace osgVerse
             { triangles.push_back(i0); triangles.push_back(i1); triangles.push_back(i2); }
         };
 
+        /* Compute area-weighted smooth per-vertex normals from the triangles of a
+           geometry; vertices touched only by degenerate faces fall back to the
+           normal of their first non-degenerate face. BIM sources often carry no
+           normals at all, which renders as flat white/gray under any lighting. */
+        static void ensureNormals(osg::Geometry* geom)
+        {
+            osg::Vec3Array* va = dynamic_cast<osg::Vec3Array*>(geom->getVertexArray());
+            if (!va || va->empty()) return;
+            osg::Vec3Array* na = dynamic_cast<osg::Vec3Array*>(geom->getNormalArray());
+            if (na && na->size() == va->size())
+            {   // Some BIM sources emit a constant placeholder normal for every vertex;
+                // that is as useless as having none, so recompute in that case.
+                bool constant = true;
+                for (size_t i = 1; i < na->size(); ++i)
+                    if ((*na)[i] != (*na)[0]) { constant = false; break; }
+                if (!constant) return;  // valid normals already exist
+            }
+
+            osg::TriangleIndexFunctor<TriangleCollector> functor;
+            for (unsigned int p = 0; p < geom->getNumPrimitiveSets(); ++p)
+                geom->getPrimitiveSet(p)->accept(functor);
+            const std::vector<unsigned int>& tris = functor.triangles;
+
+            osg::ref_ptr<osg::Vec3Array> normals = new osg::Vec3Array(va->size());
+            std::vector<char> pending(va->size(), 1);
+            for (size_t t = 0; t + 2 < tris.size(); t += 3)
+            {
+                unsigned int i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
+                if (i0 >= va->size() || i1 >= va->size() || i2 >= va->size()) continue;
+                osg::Vec3 weighted = ((*va)[i1] - (*va)[i0]) ^ ((*va)[i2] - (*va)[i0]);
+                if (weighted.length2() < 1e-24f) continue;   // degenerate triangle
+                (*normals)[i0] += weighted; (*normals)[i1] += weighted;
+                (*normals)[i2] += weighted;
+                pending[i0] = pending[i1] = pending[i2] = 0;
+            }
+            for (size_t t = 0; t + 2 < tris.size(); t += 3)  // fallback for pending vertices
+            {
+                unsigned int i[3] = { tris[t], tris[t + 1], tris[t + 2] };
+                if (i[0] >= va->size() || i[1] >= va->size() || i[2] >= va->size()) continue;
+                osg::Vec3 face = ((*va)[i[1]] - (*va)[i[0]]) ^ ((*va)[i[2]] - (*va)[i[0]]);
+                if (face.length2() < 1e-24f) continue;
+                face.normalize();
+                for (int k = 0; k < 3; ++k)
+                    if (pending[i[k]]) { (*normals)[i[k]] += face; }
+            }
+            for (size_t v = 0; v < normals->size(); ++v)
+            {
+                if ((*normals)[v].length2() > 1e-24f) (*normals)[v].normalize();
+                else (*normals)[v].set(0.f, 0.f, 1.f);
+            }
+            geom->setNormalArray(normals.get(), osg::Array::BIND_PER_VERTEX);
+        }
+
         /* BIM tiles consist of hundreds of tiny independent objects. One drawable per
            object costs one draw call each, which collapses the frame rate of a full
            building view. Merge them into a single Geometry, keeping a per-vertex float
@@ -489,6 +542,8 @@ namespace osgVerse
             node->accept(collector);
             for (size_t i = 0; i < collector.geometries.size(); ++i)
             {
+                if (params.generateNormals)
+                    TileUtils::ensureNormals(collector.geometries[i].get());
                 if (params.writeBatchTable)
                     collector.geometries[i]->setUserValue("BatchId", (int)i);
                 if (!params.mergeBatches) content->addDrawable(collector.geometries[i]);

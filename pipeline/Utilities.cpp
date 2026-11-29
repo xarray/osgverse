@@ -362,6 +362,7 @@ namespace osgVerse
         regObject->addFileExtensionAlias("lcc2", "verse_3dgs");
         regObject->addFileExtensionAlias("mvt", "verse_mvt");
         regObject->addFileExtensionAlias("pbf", "verse_mvt");
+        regObject->addFileExtensionAlias("pmtiles", "verse_pmtiles");
         regObject->addFileExtensionAlias("shp", "verse_shp");
         regObject->addFileExtensionAlias("geojson", "verse_geojson");
         regObject->addFileExtensionAlias("fgb", "verse_geojson");

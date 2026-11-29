@@ -696,6 +696,7 @@ TileManager::TileManager()
     _acceptHandlerExts[".terrain"] = ".terrain.verse_terrain";
     _acceptHandlerExts[".terrarium"] = ".terrarium.verse_terrain";
     _acceptHandlerExts[".verse_terrain"] = "";
+    _acceptHandlerExts[".pmtiles"] = ".pmtiles.verse_pmtiles";
 }
 
 bool TileManager::check(const std::map<int, TileCallback::DataPathPair>& paths, std::vector<int>& updated)
