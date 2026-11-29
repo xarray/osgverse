@@ -105,6 +105,12 @@ public:
     };
 
     tinygltf::Scene& scene() { return _scene; }
+    static void addExtensionOnce(tinygltf::Model* model, const char* name)
+    {
+        std::vector<std::string>& exts = model->extensionsUsed;
+        if (std::find(exts.begin(), exts.end(), name) == exts.end())
+            exts.push_back(name);
+    }
     bool withKTX() const { return _withKTX; }
     bool withDDS() const { return _withDDS; }
     bool withWebP() const { return _withWEBP; }
@@ -587,12 +593,32 @@ namespace osgVerse
             _modelDef->buffers.resize(1);
         }
 
+        /* Textures pointing at image/ktx2 must be referenced through the
+           KHR_texture_basisu extension. A plain "source" field makes
+           consumers such as CesiumJS try to decode the KTX2 bytes as an
+           ordinary embedded image (which fails), and it is against the
+           glTF 2.0 KHR_texture_basisu spec. Move the reference and drop
+           the plain source; tinygltf serializes texture.extensions. */
+        bool usesBasisu = false;
+        for (std::vector<tinygltf::Texture>::iterator it = _modelDef->textures.begin();
+             it != _modelDef->textures.end(); ++it)
+        {
+            if (it->source < 0 || it->source >= (int)_modelDef->images.size()) continue;
+            if (_modelDef->images[it->source].mimeType != "image/ktx2") continue;
+            std::map<std::string, tinygltf::Value> basisu;
+            basisu["source"] = tinygltf::Value(it->source);
+            it->extensions["KHR_texture_basisu"] = tinygltf::Value(basisu);
+            it->source = -1;
+            usesBasisu = true;
+        }
+
         tinygltf::TinyGLTF writer;
         writer.SetImageWriter(GltfSceneWriter::writeImageImplementation, &sceneWriter);
-        if (sceneWriter.withKTX()) _modelDef->extensionsUsed.emplace_back("KHR_texture_basisu");
-        if (sceneWriter.withWebP()) _modelDef->extensionsUsed.emplace_back("EXT_texture_webp");
-        if (sceneWriter.withDDS()) _modelDef->extensionsUsed.emplace_back("MSFT_texture_dds");
-        if (sceneWriter.withMeshOpt()) _modelDef->extensionsUsed.emplace_back("EXT_meshopt_compression");
+        if (usesBasisu || sceneWriter.withKTX())
+            GltfSceneWriter::addExtensionOnce(_modelDef, "KHR_texture_basisu");
+        if (sceneWriter.withWebP()) GltfSceneWriter::addExtensionOnce(_modelDef, "EXT_texture_webp");
+        if (sceneWriter.withDDS()) GltfSceneWriter::addExtensionOnce(_modelDef, "MSFT_texture_dds");
+        if (sceneWriter.withMeshOpt()) GltfSceneWriter::addExtensionOnce(_modelDef, "EXT_meshopt_compression");
 
         bool success = writer.WriteGltfSceneToStream(_modelDef, out, true, isBinary);
         if (!success) { OSG_WARN << "[SaverGLTF] Unable to write GLTF scene\n"; _done = false; }
