@@ -221,6 +221,12 @@ EditorContentHandler::EditorContentHandler()
             osg::Camera* cam = g_data.pipeline.valid() ? g_data.pipeline->getForwardCamera() : NULL;
             manip->focusOnObject(node, cam);
         });
+    _hierarchyData->setItemVisibilityAction(
+        [this](osgVerse::TreeView* tree, osgVerse::TreeView::TreeData* item, bool visible) {
+            // Select the toggled item: the click action rebuilds the property
+            // interfaces, so the NodeMask row shows the value just written
+            if (item != NULL) _hierarchyData->selectItem(item, true, false);
+        });
 
     _hierarchy = new osgVerse::Window(TR0("Hierarchy") + "##editor");
     _hierarchy->pos = osg::Vec2(0.0f, 0.02f);

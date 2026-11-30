@@ -258,6 +258,18 @@ SceneHierarchy::SceneHierarchy()
         if (_selectedItem.valid()) _selectedItemPopupTriggered = true;
     };
 
+    _treeView->callbackCB = [&](ImGuiManager*, ImGuiContentHandler*,
+                                ImGuiComponentBase* me, const std::string& id, bool visible)
+    {
+        TreeView* treeView = static_cast<TreeView*>(me);
+        TreeView::TreeData* item = treeView->findByID(id);
+        if (item != NULL && item->userData.valid())
+        {
+            setObjectVisible(SceneDataProxy::get<osg::Object*>(item->userData.get()), visible);
+            if (_visAction) _visAction(treeView, item, visible);
+        }
+    };
+
     _popupBar = new osgVerse::MenuBar;
     {
         MenuBar::MenuItemData newItem = createPopupMenu("Add Child");
@@ -468,6 +480,41 @@ void SceneHierarchy::clearSelection(bool notify)
     if (notify && _clickAction) _clickAction(_treeView.get(), NULL);
 }
 
+void SceneHierarchy::setObjectVisible(osg::Object* obj, bool visible)
+{
+    if (obj == NULL) return;
+    osg::Node* node = obj->asNode();
+#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+    osg::Drawable* drawable = obj->asDrawable();
+#else
+    osg::Drawable* drawable = dynamic_cast<osg::Drawable*>(obj);
+#endif
+    if (node == NULL && drawable == NULL) return;
+
+    unsigned int current = node ? node->getNodeMask() : drawable->getNodeMask();
+    if (!visible)
+    {
+        if (_hiddenMasks.find(obj) == _hiddenMasks.end())
+            _hiddenMasks[obj] = current;
+        if (node) node->setNodeMask(0); else drawable->setNodeMask(0);
+    }
+    else
+    {
+        std::map<osg::Object*, unsigned int>::iterator it = _hiddenMasks.find(obj);
+        if (it != _hiddenMasks.end())
+        {
+            // Restore the saved mask only when the object is still fully hidden;
+            // if the mask was changed elsewhere (e.g. by a properties panel)
+            // while hidden, the external value wins
+            if (current == 0)
+            { if (node) node->setNodeMask(it->second); else drawable->setNodeMask(it->second); }
+            _hiddenMasks.erase(it);
+        }
+        else if (current == 0)
+        { if (node) node->setNodeMask(0xffffffff); else drawable->setNodeMask(0xffffffff); }
+    }
+}
+
 bool SceneHierarchy::removeItem(TreeView::TreeData* parent, osg::Object* obj, bool asSubGraph)
 {
     NodeToItemMapper::iterator itr = _nodeToItemMap.find(obj);
@@ -537,6 +584,9 @@ void SceneHierarchy::updateStateInformation(TreeView::TreeData* item, osg::Objec
     if (drawable)
     {
         if (!fixedColor) item->color = 0xFF00FFFF;
+#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+        item->showVisCheck = true; item->visState = drawable->getNodeMask() != 0;
+#endif
 
         switch (_stateFlags)
         {
@@ -554,6 +604,7 @@ void SceneHierarchy::updateStateInformation(TreeView::TreeData* item, osg::Objec
     {
         osg::Node* node = dynamic_cast<osg::Node*>(obj); if (!node) return;
 #endif
+        item->showVisCheck = true; item->visState = node->getNodeMask() != 0;
         if (node->asGeode())
             { if (!fixedColor) item->color = 0xFFAAFFAA; }
         else if (node->asGroup())
