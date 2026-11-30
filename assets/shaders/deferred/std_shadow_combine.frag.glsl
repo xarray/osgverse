@@ -119,6 +119,7 @@ void main()
     }
 
     // Compute shadow and combine with color
+#ifndef VERSE_NO_CSM_SHADOW
     float shadow = 1.0;
     if (cascadeID >= 0)
     {
@@ -167,6 +168,7 @@ void main()
     float contactShadow = getContactShadowValue(
         DepthBuffer, GBufferMatrices[2], GBufferMatrices[3], eyePos, eyeNormal, eyeLightDir);
     colorData.rgb *= contactShadow;
+#endif  // VERSE_NO_CSM_SHADOW
 
     // Emissive material is self-lit and must not be shadowed, so it is added after the shadow
     // has been applied. Doing it here (instead of in the tone mapping stage) also makes emissive

@@ -10,6 +10,7 @@ SET(LIBRARY_INCLUDE_FILES
 SET(VSM_INCLUDE_FILES
     vsm/VirtualShadowTypes.h vsm/VirtualShadowPageTable.h vsm/VirtualShadowTilePool.h
     vsm/VirtualShadowScheduler.h vsm/VirtualShadowMap.h vsm/VirtualShadowPageRenderer.h
+    vsm/VirtualShadowModule.h
 )
 SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES} ${VSM_INCLUDE_FILES}
     Pipeline.cpp PipelineStandard.cpp PipelineLoader.cpp DeferredCallback.cpp UserInputModule.cpp
@@ -20,7 +21,7 @@ SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES} ${VSM_INCLUDE_FILES}
     PipelinePathTracing.cpp PathTracingMaterial.cpp
     Utilities.cpp UtilitiesEx.cpp UtilitiesAgent.cpp PerfProfiler.cpp PerfAnalyzer.cpp
     vsm/VirtualShadowPageTable.cpp vsm/VirtualShadowTilePool.cpp vsm/VirtualShadowScheduler.cpp
-    vsm/VirtualShadowMap.cpp vsm/VirtualShadowPageRenderer.cpp
+    vsm/VirtualShadowMap.cpp vsm/VirtualShadowPageRenderer.cpp vsm/VirtualShadowModule.cpp
 )
 
 IF(MSVC AND NOT VERSE_USE_EXTERNAL_GLES)

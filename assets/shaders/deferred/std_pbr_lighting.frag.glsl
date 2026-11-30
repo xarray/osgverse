@@ -1,5 +1,15 @@
 #include "../basic_lighting.module.glsl"
 #include "../normal_encoding.module.glsl"
+#ifdef VERSE_VSM
+// Per-light virtual shadow sampling. The include is resolved through ShaderLibrary's
+// processIncludes() for every build, but the whole block is dropped by the GLSL preprocessor
+// unless the Lighting stage was given the VERSE_VSM define, so GLES2/WebGL1 and the default
+// (cascade) path never see the sampler2DArray / samplerBuffer declarations
+#include "../vsm/vsm_shadowing.module.glsl"
+uniform mat4 VsmWorldToLight;   // world -> light view space of the shadowed directional light
+uniform vec4 VsmRegion;         // (minX, minY, 1 / sizeX, 1 / sizeY) in light space
+uniform float VsmBias;          // normalized depth bias
+#endif
 
 uniform sampler2D BrdfLutBuffer, PrefilterBuffer, IrradianceBuffer;
 uniform sampler2D NormalBuffer, DepthBuffer, DiffuseMetallicBuffer, SpecularRoughnessBuffer;
@@ -117,6 +127,27 @@ vec3 getLightContribution(int type, vec3 viewDir, vec3 eyePosition, vec3 eyeNorm
     return vec3(0.0, 0.0, 0.0);
 }
 
+#ifdef VERSE_VSM
+// row3 of the light table: (vsmLayer, flags, maxLevel, softness). Reading it costs one extra
+// fetch per light, so it is only compiled into the VSM variant of the lighting shader
+vec4 getLightVsmAttributes(in int id)
+{
+#ifdef VERSE_LIGHT_BUFFER
+    return texelFetch(LightParameterBuffer, id + 1024 * 3);
+#else
+    const vec2 halfP = vec2(0.5 / 1024.0, 0.5 / 4.0), step = vec2(1.0 / 1024.0, 1.0 / 4.0);
+    return VERSE_TEX2D(LightParameterMap, halfP + vec2(float(id) * step.x, 3.0 * step.y));
+#endif
+}
+
+float vsmLightVisibility(in int id, in vec3 worldPos)
+{
+    vec4 vsm = getLightVsmAttributes(id);
+    if (vsm.y < 0.5) return 1.0;  // this light does not use the virtual shadow map
+    return vsmSampleShadow(int(vsm.x), worldPos, VsmWorldToLight, VsmRegion, VsmBias);
+}
+#endif
+
 #ifdef VERSE_LIGHT_CLUSTER
 // Linear index of the cluster a fragment belongs to (see LightCluster::build(), which uses the
 // same grid, the same exponential slices and the same near/far range on the CPU side)
@@ -174,6 +205,10 @@ void main()
     // The G-Buffer stores the normal octahedrally encoded in .rg (see normal_encoding.module.glsl
     // and std_gbuffer.frag.glsl), with the material AO kept in .a
     vec3 eyeNormal = decode_normal_octahedral(normalAlpha.rg);
+#ifdef VERSE_VSM
+    // World-space position of this fragment, used by the per-light virtual shadow lookup
+    vec3 positionWS = (GBufferMatrices[1] * vec4(eyePosition, 1.0)).xyz;
+#endif
 
     // Components common to all light types
     vec3 viewDir = -normalize(eyePosition);
@@ -200,9 +235,13 @@ void main()
             if (i >= count) break;  // to avoid 'WebGL: Loop index cannot be compared with non-constant expression'
             int id = int(texelFetch(LightIndexBuffer, start + i).r);
             int type = getLightAttributes(id, lightColor, lightPos, lightDir, lightRange, lightSpot);
-            radianceOut += getLightContribution(
+            vec3 contrib = getLightContribution(
                     type, viewDir, eyePosition, eyeNormal, lightColor, lightPos, lightDir,
                     lightRange, lightSpot, albedo, metallic, roughness);
+#ifdef VERSE_VSM
+            contrib *= vsmLightVisibility(id, positionWS);
+#endif
+            radianceOut += contrib;
         }
     }
     else
@@ -213,9 +252,13 @@ void main()
         {
             if (numLights <= i) break;  // to avoid 'WebGL: Loop index cannot be compared with non-constant expression'
             int type = getLightAttributes(i, lightColor, lightPos, lightDir, lightRange, lightSpot);
-            radianceOut += getLightContribution(
+            vec3 contrib = getLightContribution(
                     type, viewDir, eyePosition, eyeNormal, lightColor, lightPos, lightDir,
                     lightRange, lightSpot, albedo, metallic, roughness);
+#ifdef VERSE_VSM
+            contrib *= vsmLightVisibility(i, positionWS);
+#endif
+            radianceOut += contrib;
         }
     }
 

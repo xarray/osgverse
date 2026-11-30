@@ -7,6 +7,7 @@
 #include "Ctl1Tile.h"
 #include <cstring>
 #include <sstream>
+#include <algorithm>
 
 namespace osgVerseCtl1
 {
@@ -158,7 +159,8 @@ namespace osgVerseCtl1
     {
         // Slurp the whole stream (works for files and network streams alike)
         in.seekg(0, std::ios::end);
-        std::streamoff size = (in.good()) ? in.tellg() : -1;
+        std::streamoff size = -1;
+        if (in.good()) size = (std::streamoff)in.tellg();
         in.seekg(0, std::ios::beg);
         if (size > 0)
         {

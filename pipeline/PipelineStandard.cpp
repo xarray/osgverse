@@ -4,6 +4,7 @@
 #include "ShaderLibrary.h"
 #include "UserInputModule.h"
 #include "ShadowModule.h"
+#include "vsm/VirtualShadowModule.h"
 #include "LightModule.h"
 #include "HistoryBufferCallback.h"
 #include "IntersectionManager.h"
@@ -599,7 +600,8 @@ namespace osgVerse
         enableVSync(true), enableMRT(true), enableAO(true), enablePostEffects(true),
         enableUserInput(false), enableDepthPartition(false), enableVR(false), enable3DGS(true),
         enableTAA(false), enableBloom(true), enableExposure(true), useDeferredSky(false),
-        enableInstancing(false), upscaling(0), enableGI(true), taaJitter(false)
+        enableInstancing(false), upscaling(0), enableGI(true), taaJitter(false),
+        enableVirtualShadowMap(false)
     {
         obtainScreenResolution(originWidth, originHeight);
         if (!originWidth) originWidth = 1920; if (!originHeight) originHeight = 1080;
@@ -624,7 +626,8 @@ namespace osgVerse
         enableVSync(true), enableMRT(true), enableAO(true), enablePostEffects(true),
         enableUserInput(false), enableDepthPartition(false), enableVR(false), enable3DGS(true),
         enableTAA(false), enableBloom(true), enableExposure(true), useDeferredSky(false),
-        enableInstancing(false), upscaling(0), enableGI(true), taaJitter(false)
+        enableInstancing(false), upscaling(0), enableGI(true), taaJitter(false),
+        enableVirtualShadowMap(false)
     {
         obtainScreenResolution(originWidth, originHeight);
         if (!originWidth) originWidth = 1920; if (!originHeight) originHeight = 1080;
@@ -1094,6 +1097,25 @@ namespace osgVerse
             OSG_NOTICE << std::endl;
         }
 
+        // Optional virtual shadow map component. It is created next to the cascade ShadowModule
+        // and never replaces it: when enabled, the per-light loop of the lighting shader samples
+        // the VSM atlas and the "Shadowing" combine stage skips its cascade lookup
+        osg::ref_ptr<osgVerse::VirtualShadowModule> vsmModule;
+        if (spp.enableVirtualShadowMap)
+        {
+            vsmModule = new osgVerse::VirtualShadowModule("VirtualShadow", p);
+            vsmModule->setShadowCastingMask(spp.shadowCastMask);
+            vsmModule->setSceneData(view->getSceneData());
+            vsmModule->setLightModule(lightModule.get());
+            vsmModule->setMaxShadowDistance(spp.shadowMaxDistance);
+            if (vsmModule->initialize(view))
+            {
+                p->addModule("VirtualShadow", vsmModule.get());
+                mainCam->addUpdateCallback(vsmModule.get());
+            }
+            else vsmModule = NULL;
+        }
+
         // Update 3DGS sorter
         if (spp.enable3DGS)
         {
@@ -1276,7 +1298,13 @@ namespace osgVerse
             lighting->applyTexture(convolutionTex, "IrradianceBuffer", 7);
 #   endif
         }
-        lightModule->applyTextureAndUniforms(lighting, "LightParameterMap", 8);
+        int lightEndUnit = lightModule->applyTextureAndUniforms(lighting, "LightParameterMap", 8);
+        if (vsmModule.valid())
+        {   // Sample the virtual shadow pages inside the per-light loop of the lighting shader
+            osg::StateSet* lightingSS = lighting->getOrCreateStateSet();
+            lightingSS->setDefine("VERSE_VSM");
+            vsmModule->applyToStateSet(lightingSS, lightEndUnit);
+        }
 
         // Screen-space AO is used to occlude the ambient/indirect (IBL) term; unit 4 is free here
         if (lastAoStage != NULL)
@@ -1321,6 +1349,9 @@ namespace osgVerse
         int shadowEndUnit = shadowModule->applyTextureAndUniforms(shadowing, "ShadowMap", 5);
         shadowing->applyBuffer(*gbuffer, "EmissionBuffer", shadowEndUnit);
         shadowModule->applyTechniqueDefines(shadowing->getOrCreateStateSet());
+        // The virtual shadow map already shaded the direct light in the Lighting stage, so the
+        // combine stage must not multiply the cascade shadow on top of it (emission still added)
+        if (vsmModule.valid()) shadowing->getOrCreateStateSet()->setDefine("VERSE_NO_CSM_SHADOW");
 
         // Screen-space global illumination (see std_ssgi.frag.glsl). It is created right after
         // the shadow combining stage, whose output (the shadowed direct lighting) is the

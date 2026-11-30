@@ -241,13 +241,17 @@ int main(int argc, char** argv)
         new osgVerse::StandardPipelineViewer(false, true, false);
     // Keep one CSM stage so the standard pipeline creates its "Shadowing" pass; replace that
     // pass's fragment shader with the VSM combine so the visible image uses the virtual map.
-    // --baseline keeps the stock CSM combine for an A/B comparison
-    bool useVsmCombine = !arguments.read("--baseline");
+    // --baseline keeps the stock CSM combine for an A/B comparison; --pipeline-vsm instead
+    // enables the VirtualShadowModule through StandardPipelineParameters (the production path)
+    bool baseline = arguments.read("--baseline");
+    bool pipelineVsm = arguments.read("--pipeline-vsm");
+    bool useVsmCombine = !baseline && !pipelineVsm;
     viewer->getParameters().shadowNumber = 1;
     viewer->getParameters().shadowResolution = 512;
     if (useVsmCombine)
         viewer->getParameters().shaders.shadowCombineFS = osgDB::readShaderFile(
             osg::Shader::FRAGMENT, SHADER_DIR + "vsm/vsm_test_combine.frag.glsl");
+    viewer->getParameters().enableVirtualShadowMap = pipelineVsm;
     viewer->getParameters().enableAO = false;
     viewer->getParameters().enablePostEffects = false;
     viewer->setSceneData(root.get());
@@ -265,6 +269,14 @@ int main(int argc, char** argv)
     // virtual page cameras, so the lit image and the atlas preview agree
     osg::Vec3 lightDir(-0.35f, -1.0f, -0.45f); lightDir.normalize();
     viewer->setMainLight(osg::Vec3(1.5f, 1.45f, 1.35f), lightDir);
+
+    if (pipelineVsm)
+    {   // Production path: the VirtualShadowModule created by setupStandardPipeline() does all
+        // the page streaming; the lighting shader applies the shadows per light
+        osgVerse::configureViewerForAgent(arguments, viewer.get());
+        while (!viewer->done()) viewer->frame();
+        return 0;
+    }
 
     osgVerse::Pipeline* pipeline = viewer->getPipeline();
     if (pipeline == NULL)
