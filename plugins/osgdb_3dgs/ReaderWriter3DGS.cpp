@@ -1,5 +1,6 @@
 #include <osg/io_utils>
 #include <osg/ValueObject>
+#include <osg/Notify>
 #include <osg/TriangleIndexFunctor>
 #include <osg/MatrixTransform>
 #include <osg/PagedLOD>
@@ -24,6 +25,10 @@ osg::ref_ptr<osg::Node> loadSplatFromXGrids2(std::istream& in, const std::string
 osg::ref_ptr<osg::Node> loadSubSplatFromXGrids2(const std::string& in, const osgDB::Options* opt);
 osg::ref_ptr<osg::Node> loadSplatFromSOG(std::istream& in, const std::string& path, const std::string& ext,
                                          int vOffset, int vCount, osgVerse::GaussianGeometry::RenderMethod method, bool);
+
+// Spark RAD / RADC reader (SplatReaderRAD.cpp)
+bool readRadGaussians(std::istream& in, const std::string& prefix, bool includeLOD, size_t maxSplats,
+                      gf::GaussianCloudIR& ir, std::string& error);
 
 namespace
 {
@@ -65,6 +70,8 @@ public:
         supportsExtension("lcc2_node", "Helper extension to load LCC2 sub-graph");
         supportsExtension("json", "PlayCanvas SOG's meta.json file");
         supportsExtension("sog", "PlayCanvas SOG's ZIP file");
+        supportsExtension("rad", "Spark RAD (RADiance field) gaussian splat file");
+        supportsExtension("radc", "Spark RAD chunk file");
         supportsOption("RenderMethod=<hint>", "Rendering method of 3D gaussian data:\n"
                        "<SSBO> render with draw-instanced and SSBO;\n"
                        "<TBO> render with draw-instanced and TBO;\n"
@@ -73,6 +80,8 @@ public:
         supportsOption("PostCluster", "Do post-cluster to divide gaussians into parts to avoid blending problems. Default: 0");
         supportsOption("LoadVertexOffset", "Vertex offset while loading ply/splat/sog/spz formats. Default: 0");
         supportsOption("LoadVertexCount", "Vertex count while loading ply/splat/sog/spz formats. Default: 0 for all");
+        supportsOption("RADIncludeLOD", "Include Spark RAD LoD proxy nodes instead of leaf splats only. Default: 0");
+        supportsOption("RADMaxSplats", "Maximum splat count to read from a Spark RAD file (0 means unlimited). Default: 0");
     }
 
     virtual const char* className() const
@@ -137,6 +146,22 @@ public:
                 osg::ref_ptr<osg::Node> node =
                     loadSplatFromSOG(fin, prefix, ext, vOffset, vCount, method, toCluster);
                 if (node.valid()) return node.get();
+            }
+            else if (ext == "rad" || ext == "radc")
+            {
+                bool includeLOD = atoi(options->getPluginStringData("RADIncludeLOD").c_str()) > 0;
+                size_t maxSplats = (size_t)atoll(options->getPluginStringData("RADMaxSplats").c_str());
+                gf::GaussianCloudIR ir; std::string error;
+                if (readRadGaussians(fin, prefix, includeLOD, maxSplats, ir, error))
+                {
+                    std::vector<osg::ref_ptr<osgVerse::GaussianGeometry>> geomList =
+                        fromGF(ir, vOffset, vCount, method, toCluster);
+                    for (size_t i = 0; i < geomList.size(); ++i) geode->addDrawable(geomList[i].get());
+                }
+                else
+                    OSG_WARN << "[osgdb_3dgs] Failed to load Spark RAD data: " << error << std::endl;
+                if (geode->getNumDrawables() > 0) return geode.get();
+                return ReadResult::ERROR_IN_READING_FILE;
             }
 
 #if true

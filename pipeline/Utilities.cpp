@@ -360,6 +360,8 @@ namespace osgVerse
         regObject->addFileExtensionAlias("sog", "verse_3dgs");
         regObject->addFileExtensionAlias("lcc", "verse_3dgs");
         regObject->addFileExtensionAlias("lcc2", "verse_3dgs");
+        regObject->addFileExtensionAlias("rad", "verse_3dgs");
+        regObject->addFileExtensionAlias("radc", "verse_3dgs");
         regObject->addFileExtensionAlias("mvt", "verse_mvt");
         regObject->addFileExtensionAlias("pbf", "verse_mvt");
         regObject->addFileExtensionAlias("pmtiles", "verse_pmtiles");
