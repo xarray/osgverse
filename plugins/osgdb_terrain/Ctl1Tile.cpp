@@ -10,6 +10,14 @@
 
 namespace osgVerseCtl1
 {
+    // The client's byte/texture colors are sRGB, but the pipeline treats vertex
+    // colors as linear albedo (std_gbuffer: diffuse = tex * color), so every
+    // color read from the CTL1 data passes through the sRGB transfer function.
+    static float srgbToLinear(float c)
+    { return (c <= 0.04045f) ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); }
+    static osg::Vec4 srgbToLinear(const osg::Vec4& c)
+    { return osg::Vec4(srgbToLinear(c.r()), srgbToLinear(c.g()), srgbToLinear(c.b()), c.a()); }
+
     template<typename T> const T* Tile::data(const std::string& name, size_t& count) const
     {
         std::map<std::string, Section>::const_iterator itr = sections.find(name);
@@ -176,6 +184,14 @@ namespace osgVerseCtl1
         JsonValue root; if (!jp.parseValue(root) || root.type != JsonValue::OBJECT) return false;
 
         tile.v = root.find("v") ? root.find("v")->integer() : 0;
+        // Macro (far LoD) headers carry mx/mz/scale instead of tx/tz/res
+        tile.isMacro = (root.find("scale") != NULL || root.find("mx") != NULL);
+        if (tile.isMacro)
+        {
+            tile.mx = root.find("mx") ? root.find("mx")->integer() : 0;
+            tile.mz = root.find("mz") ? root.find("mz")->integer() : 0;
+            tile.scale = root.find("scale") ? root.find("scale")->number(0.125) : 0.125;
+        }
         tile.tx = root.find("tx") ? root.find("tx")->integer() : 0;
         tile.tz = root.find("tz") ? root.find("tz")->integer() : 0;
         tile.res = root.find("res") ? root.find("res")->integer(32) : 32;
@@ -222,6 +238,10 @@ namespace osgVerseCtl1
     }
 
     // Carved terrain heightfield: (res+1)^2 grid over the 512m tile
+    // TL26 lowering helper (defined after GROUND_STYLES below)
+    static void lowerTerrainUnderSections(const Tile& tile, const float* grid,
+                                          std::vector<float>& terrDraw, int res);
+
     static osg::Geometry* makeTerrain(const Tile& tile)
     {
         size_t count = 0; const float* grid = tile.data<float>("terrain", count);
@@ -231,23 +251,31 @@ namespace osgVerseCtl1
         const double cell = 512.0 / (double)res;
         const double ox = tile.origin[0], oz = tile.origin[1];
 
+        // TL26 (client/src/world/assemble.js:2908): the drawn grid sits 0.12m
+        // below its samples (and below the ground sections laid on it), otherwise
+        // it z-fights with asphalt/grass/water at the same grade.
+        std::vector<float> terrDraw(n * n);
+        for (int k = 0; k < n * n; ++k) terrDraw[k] = grid[k] - 0.12f;
+        lowerTerrainUnderSections(tile, grid, terrDraw, res);
+
         osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array(n * n);
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i)
-                (*va)[j * n + i] = osg::Vec3((float)(ox + i * cell), (float)(-(oz + j * cell)), grid[j * n + i]);
+                (*va)[j * n + i] = osg::Vec3((float)(ox + i * cell), (float)(-(oz + j * cell)), terrDraw[j * n + i]);
 
         osg::ref_ptr<osg::DrawElementsUInt> de = new osg::DrawElementsUInt(GL_TRIANGLES);
         for (int j = 0; j < res; ++j)
             for (int i = 0; i < res; ++i)
             {
                 unsigned int vi = i + j * n;
-                de->push_back(vi); de->push_back(vi + 1); de->push_back(vi + n);
-                de->push_back(vi + n); de->push_back(vi + 1); de->push_back(vi + n + 1);
+                // CCW seen from +Z (the grid runs X+, then -Y per row)
+                de->push_back(vi); de->push_back(vi + n); de->push_back(vi + 1);
+                de->push_back(vi + n); de->push_back(vi + n + 1); de->push_back(vi + 1);
             }
         osg::ref_ptr<osg::Geometry> geom = newGeometry();
         geom->setVertexArray(va.get()); geom->addPrimitiveSet(de.get());
         osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(1);
-        (*ca)[0] = osg::Vec4(0.44f, 0.47f, 0.44f, 1.0f);
+        (*ca)[0] = srgbToLinear(osg::Vec4(0.431f, 0.447f, 0.376f, 1.0f));  // #6E7260 urban soil
         geom->setColorArray(ca.get(), osg::Array::BIND_OVERALL);
         osgUtil::SmoothingVisitor::smooth(*geom);
         return geom.release();
@@ -255,31 +283,74 @@ namespace osgVerseCtl1
 
     // Ground material sections: unindexed triangle soups of (x, y, z) floats,
     // x/z tile-local, y absolute elevation. One geometry per section.
+    //
+    // Colors are sRGB references (converted to linear at use): textured ones use
+    // the mean of the client's own <name>_col.jpg texture; painted/rail families
+    // are eyeballed against Street View. Stored as linear-1 sRGB floats.
     struct GroundStyle { const char* name; osg::Vec4 color; };
     static const GroundStyle GROUND_STYLES[] =
     {
-        // Approximate palette of the client's ground shader (assemble.js); adjust later
-        { "asphalt",  osg::Vec4(0.24f, 0.24f, 0.26f, 1.0f) },
-        { "sidewalk", osg::Vec4(0.55f, 0.55f, 0.55f, 1.0f) },
-        { "curb",     osg::Vec4(0.75f, 0.75f, 0.75f, 1.0f) },
-        { "paintW",   osg::Vec4(0.92f, 0.92f, 0.90f, 1.0f) },
-        { "paintY",   osg::Vec4(0.85f, 0.70f, 0.15f, 1.0f) },
-        { "paintG",   osg::Vec4(0.70f, 0.85f, 0.70f, 1.0f) },
-        { "grass",    osg::Vec4(0.35f, 0.55f, 0.30f, 1.0f) },
-        { "grassU",   osg::Vec4(0.40f, 0.60f, 0.32f, 1.0f) },
-        { "path",     osg::Vec4(0.65f, 0.55f, 0.45f, 1.0f) },
-        { "brick",    osg::Vec4(0.55f, 0.30f, 0.25f, 1.0f) },
-        { "gutter",   osg::Vec4(0.45f, 0.45f, 0.48f, 1.0f) },
-        { "busred",   osg::Vec4(0.75f, 0.25f, 0.20f, 1.0f) },
-        { "warn",     osg::Vec4(0.85f, 0.60f, 0.15f, 1.0f) },
-        { "warnIron", osg::Vec4(0.45f, 0.45f, 0.50f, 1.0f) },
-        { "apron",    osg::Vec4(0.45f, 0.50f, 0.48f, 1.0f) },
-        { "rsteel",   osg::Vec4(0.55f, 0.57f, 0.60f, 1.0f) },
-        { "rbal",     osg::Vec4(0.50f, 0.52f, 0.55f, 1.0f) },
-        { "rtop",     osg::Vec4(0.60f, 0.62f, 0.65f, 1.0f) },
-        { "rtopA",    osg::Vec4(0.65f, 0.67f, 0.70f, 1.0f) },
-        { "rwall",    osg::Vec4(0.50f, 0.52f, 0.55f, 1.0f) },
+        { "asphalt",  osg::Vec4(0.169f, 0.169f, 0.157f, 1.0f) },  // #2B2B28 asphalt_col mean
+        { "sidewalk", osg::Vec4(0.294f, 0.250f, 0.211f, 1.0f) },  // #4B4036 paving_col mean
+        { "curb",     osg::Vec4(0.470f, 0.450f, 0.409f, 1.0f) },  // #787368 concrete_col mean
+        { "paintW",   osg::Vec4(0.847f, 0.839f, 0.816f, 1.0f) },  // #D8D6D0 aged thermoplastic
+        { "paintY",   osg::Vec4(0.824f, 0.643f, 0.133f, 1.0f) },  // #D2A422
+        { "paintG",   osg::Vec4(0.243f, 0.557f, 0.306f, 1.0f) },  // #3E8E4E
+        { "grass",    osg::Vec4(0.353f, 0.478f, 0.227f, 1.0f) },  // #5A7A3A lawn
+        { "grassU",   osg::Vec4(0.384f, 0.502f, 0.290f, 1.0f) },  // #62804A campus lawn
+        { "path",     osg::Vec4(0.541f, 0.478f, 0.361f, 1.0f) },  // #8A7A5C soil trail
+        { "brick",    osg::Vec4(0.710f, 0.573f, 0.455f, 1.0f) },  // #B59274 brick_col mean
+        { "gutter",   osg::Vec4(0.137f, 0.137f, 0.122f, 1.0f) },  // #23231F tar seam
+        { "busred",   osg::Vec4(0.659f, 0.196f, 0.149f, 1.0f) },  // #A83226 bus lane
+        { "warn",     osg::Vec4(0.784f, 0.604f, 0.157f, 1.0f) },  // #C89A28
+        { "warnIron", osg::Vec4(0.431f, 0.439f, 0.463f, 1.0f) },  // #6E7076
+        { "plaza",    osg::Vec4(0.337f, 0.340f, 0.330f, 1.0f) },  // #565754 cpave_col mean
+        { "gravel",   osg::Vec4(0.643f, 0.578f, 0.439f, 1.0f) },  // #A49370 cgranite_col mean
+        { "apron",    osg::Vec4(0.431f, 0.459f, 0.439f, 1.0f) },  // #6E7570 shore apron
+        { "rsteel",   osg::Vec4(0.557f, 0.565f, 0.580f, 1.0f) },  // #8E9094 rail steel
+        { "rbal",     osg::Vec4(0.502f, 0.494f, 0.463f, 1.0f) },  // #807E76 ballast
+        { "rtop",     osg::Vec4(0.420f, 0.408f, 0.369f, 1.0f) },  // #6B685E sleeper bed
+        { "rtopA",    osg::Vec4(0.651f, 0.620f, 0.557f, 1.0f) },  // #A69E8E bearing section
+        { "rwall",    osg::Vec4(0.549f, 0.541f, 0.510f, 1.0f) },  // #8C8A82 cut wall
     };
+
+    // TL26 (assemble.js:2908-2948): each drawn grid vertex also stays 0.12 m
+    // under the lowest section triangle touching its four cells, at most 1.5 m
+    // below its own sample. Rail cuts and shore aprons are excluded exactly as
+    // the client does: their beds lie far below grade and must not pull the
+    // whole grid down (the section triangles themselves are still drawn).
+    static void lowerTerrainUnderSections(const Tile& tile, const float* grid,
+                                          std::vector<float>& terrDraw, int res)
+    {
+        const int n = res + 1;
+        const double cw = 512.0 / (double)res;
+        for (size_t s = 0; s < sizeof(GROUND_STYLES) / sizeof(GroundStyle); ++s)
+        {
+            const char* name = GROUND_STYLES[s].name;
+            if (!strcmp(name, "apron") || !strcmp(name, "rsteel") || !strcmp(name, "rbal") ||
+                !strcmp(name, "rtop") || !strcmp(name, "rtopA") || !strcmp(name, "rwall"))
+                continue;
+            size_t count = 0; const float* v = tile.data<float>(name, count);
+            if (!v) continue;
+            for (size_t i = 0; i + 8 < count; i += 9)
+            {
+                float x0 = osg::minimum(v[i], osg::minimum(v[i + 3], v[i + 6]));
+                float x1 = osg::maximum(v[i], osg::maximum(v[i + 3], v[i + 6]));
+                float z0 = osg::minimum(v[i + 2], osg::minimum(v[i + 5], v[i + 8]));
+                float z1 = osg::maximum(v[i + 2], osg::maximum(v[i + 5], v[i + 8]));
+                float y = osg::minimum(v[i + 1], osg::minimum(v[i + 4], v[i + 7])) - 0.12f;
+                int i0 = osg::maximum(0, (int)floor(x0 / cw)), i1 = osg::minimum(res, (int)ceil(x1 / cw));
+                int j0 = osg::maximum(0, (int)floor(z0 / cw)), j1 = osg::minimum(res, (int)ceil(z1 / cw));
+                for (int j = j0; j <= j1; ++j)
+                    for (int ii = i0; ii <= i1; ++ii)
+                    {
+                        size_t k = (size_t)j * n + ii;
+                        if (k >= terrDraw.size()) continue;
+                        if (y < terrDraw[k]) terrDraw[k] = osg::maximum(y, grid[k] - 1.62f);
+                    }
+            }
+        }
+    }
 
     static osg::Geometry* makeTriSoup(const float* v, size_t count, const osg::Vec4& color, double ox, double oz)
     {
@@ -290,7 +361,9 @@ namespace osgVerseCtl1
             (*va)[i] = osg::Vec3((float)(ox + v[i * 3]), (float)(-(oz + v[i * 3 + 2])), v[i * 3 + 1]);
 
         osg::ref_ptr<osg::Vec3Array> na = new osg::Vec3Array(n);
-        for (size_t i = 0; i < n; i += 3)  // per-face normals of the triangle soup
+        // per-face normals of the triangle soup; guard against a dangling vertex
+        // when the source data is not an exact multiple of 3 (heap corruption!)
+        for (size_t i = 0; i + 2 < n; i += 3)
         {
             osg::Vec3 e1 = (*va)[i + 1] - (*va)[i], e2 = (*va)[i + 2] - (*va)[i];
             osg::Vec3 nrm = e1 ^ e2;
@@ -301,7 +374,7 @@ namespace osgVerseCtl1
         osg::ref_ptr<osg::Geometry> geom = newGeometry();
         geom->setVertexArray(va.get()); geom->setNormalArray(na.get(), osg::Array::BIND_PER_VERTEX);
         osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(1);
-        (*ca)[0] = color;
+        (*ca)[0] = srgbToLinear(color);
         geom->setColorArray(ca.get(), osg::Array::BIND_OVERALL);
         geom->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, (GLsizei)n));
         return geom.release();
@@ -376,7 +449,10 @@ namespace osgVerseCtl1
             unsigned int len = (unsigned int)rec[4] | ((unsigned int)rec[5] << 8);
             float baseY = *(const float*)(rec + 8);
             float height = *(const float*)(rec + 12);
-            float r = rec[18] / 255.0f, g = rec[19] / 255.0f, bb = rec[20] / 255.0f;
+            // sRGB wall color -> linear albedo before the baked shading multiply
+            float r = srgbToLinear(rec[18] / 255.0f);
+            float g = srgbToLinear(rec[19] / 255.0f);
+            float bb = srgbToLinear(rec[20] / 255.0f);
             if (len < 3 || height <= 0.0f || start * 2 + (size_t)len * 2 > xzCount) continue;
             float topY = baseY + height;
 
@@ -434,12 +510,103 @@ namespace osgVerseCtl1
         return geom.release();
     }
 
+    // ---- macro (far LoD) tiles --------------------------------------------------
+
+    static const double MACRO_SIZE = 2048.0;  // metres, the client's manifest.macro
+
+    // The far city: an unindexed triangle soup, pos Int16 x3 (metres = raw * scale,
+    // then xz shrunk 0.996 and y dropped 0.6 exactly like the client's uScale pass
+    // to avoid poking through / z-fighting with the near tiles) and col Uint8 x4
+    // sRGB vertex colors. The client lights it two-sided (derivative normals flipped
+    // towards the viewer), so culling is disabled here and normals follow winding.
+    static osg::Geometry* makeFarCity(const Tile& tile)
+    {
+        size_t count = 0; const short* pos = tile.data<short>("pos", count);
+        size_t cCount = 0; const unsigned char* col = tile.data<unsigned char>("col", cCount);
+        if (!pos || count < 9 || !col || cCount < (count / 3) * 4) return NULL;
+        size_t n = count / 3;  // vertices (3 per triangle, no index section)
+        const double s = tile.scale * 0.996, ox = tile.origin[0], oz = tile.origin[1];
+
+        osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array(n);
+        for (size_t i = 0; i < n; ++i)
+            (*va)[i] = osg::Vec3((float)(ox + pos[i * 3] * s),
+                                 (float)(-(oz + pos[i * 3 + 2] * s)),
+                                 (float)(pos[i * 3 + 1] * tile.scale - 0.6));
+        osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(n);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const unsigned char* c = col + i * 4;
+            (*ca)[i] = osg::Vec4(srgbToLinear(c[0] / 255.0f), srgbToLinear(c[1] / 255.0f),
+                                 srgbToLinear(c[2] / 255.0f), c[3] / 255.0f);
+        }
+        osg::ref_ptr<osg::Vec3Array> na = new osg::Vec3Array(n);
+        // flat per-face normals from the winding; same dangling-vertex guard as above
+        for (size_t i = 0; i + 2 < n; i += 3)
+        {
+            osg::Vec3 e1 = (*va)[i + 1] - (*va)[i], e2 = (*va)[i + 2] - (*va)[i];
+            osg::Vec3 nrm = e1 ^ e2;
+            if (nrm.length() > 1e-8f) nrm.normalize(); else nrm.set(0.0f, 0.0f, 1.0f);
+            (*na)[i] = nrm; (*na)[i + 1] = nrm; (*na)[i + 2] = nrm;
+        }
+        osg::ref_ptr<osg::Geometry> geom = newGeometry();
+        geom->setVertexArray(va.get());
+        geom->setNormalArray(na.get(), osg::Array::BIND_PER_VERTEX);
+        geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
+        geom->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, (GLsizei)n));
+        geom->getOrCreateStateSet()->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
+        return geom.release();
+    }
+
+    // The far ground: a (res+1)^2 Float32 relief grid over the 2048m macro extent
+    // (the client draws it at terr - 0.5 with its matId-8 ground material)
+    static osg::Geometry* makeFarTerrain(const Tile& tile)
+    {
+        size_t count = 0; const float* grid = tile.data<float>("terr", count);
+        if (!grid) return NULL;
+        int res = 32, n = res + 1;
+        if ((int)count != n * n) return NULL;
+        const double cell = MACRO_SIZE / (double)res;
+        const double ox = tile.origin[0], oz = tile.origin[1];
+
+        osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array(n * n);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i)
+                (*va)[j * n + i] = osg::Vec3((float)(ox + i * cell), (float)(-(oz + j * cell)),
+                                             (float)(grid[j * n + i] - 0.5));
+        osg::ref_ptr<osg::DrawElementsUInt> de = new osg::DrawElementsUInt(GL_TRIANGLES);
+        for (int j = 0; j < res; ++j)
+            for (int i = 0; i < res; ++i)
+            {
+                unsigned int vi = i + j * n;
+                de->push_back(vi); de->push_back(vi + n); de->push_back(vi + 1);
+                de->push_back(vi + n); de->push_back(vi + n + 1); de->push_back(vi + 1);
+            }
+        osg::ref_ptr<osg::Geometry> geom = newGeometry();
+        geom->setVertexArray(va.get()); geom->addPrimitiveSet(de.get());
+        osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(1);
+        (*ca)[0] = srgbToLinear(osg::Vec4(0.451f, 0.459f, 0.416f, 1.0f));  // #73756A far carpet
+        geom->setColorArray(ca.get(), osg::Array::BIND_OVERALL);
+        osgUtil::SmoothingVisitor::smooth(*geom);
+        return geom.release();
+    }
+
     osg::Geode* buildGeode(const Tile& tile)
     {
         osg::ref_ptr<osg::Geode> geode = new osg::Geode;
         std::stringstream sstream;
-        sstream << "valdrada_ctl1_tile_" << tile.tx << "_" << tile.tz;
+        if (tile.isMacro)
+            sstream << "valdrada_macro_tile_" << tile.mx << "_" << tile.mz;
+        else
+            sstream << "valdrada_ctl1_tile_" << tile.tx << "_" << tile.tz;
         geode->setName(sstream.str());
+        if (tile.isMacro)
+        {
+            osg::Geometry* city = makeFarCity(tile);
+            if (city) { city->setName("far_city"); geode->addDrawable(city); }
+            osg::Geometry* ground = makeFarTerrain(tile);
+            if (ground) { ground->setName("far_ground"); geode->addDrawable(ground); }
+            return geode.release();
+        }
 
         osg::Geometry* terr = makeTerrain(tile);
         if (terr) geode->addDrawable(terr);
@@ -457,5 +624,6 @@ namespace osgVerseCtl1
         return geode.release();
     }
 
-    osg::Geometry* buildTerrainGeometry(const Tile& tile) { return makeTerrain(tile); }
+    osg::Geometry* buildTerrainGeometry(const Tile& tile)
+    { return tile.isMacro ? makeFarTerrain(tile) : makeTerrain(tile); }
 }

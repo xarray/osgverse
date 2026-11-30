@@ -364,11 +364,22 @@ public:
                 return ReadResult::FILE_NOT_HANDLED;  // a .bin of some other format
             }
             size_t meta = 0;
-            tile.data<unsigned char>("bldg", meta);
-            OSG_INFO << "[ReaderWriterTerrain] CTL1 tile t_" << tile.tx << "_" << tile.tz
-                     << " origin=(" << tile.origin[0] << ", " << tile.origin[1] << ")"
-                     << " res=" << tile.res << " sections=" << tile.sections.size()
-                     << " buildings=" << (meta / 44) << std::endl;
+            if (tile.isMacro)
+            {
+                tile.data<short>("pos", meta);
+                OSG_INFO << "[ReaderWriterTerrain] CTL1 macro tile m_" << tile.mx << "_" << tile.mz
+                         << " origin=(" << tile.origin[0] << ", " << tile.origin[1] << ")"
+                         << " scale=" << tile.scale << " sections=" << tile.sections.size()
+                         << " farVerts=" << (meta / 3) << std::endl;
+            }
+            else
+            {
+                tile.data<unsigned char>("bldg", meta);
+                OSG_INFO << "[ReaderWriterTerrain] CTL1 tile t_" << tile.tx << "_" << tile.tz
+                         << " origin=(" << tile.origin[0] << ", " << tile.origin[1] << ")"
+                         << " res=" << tile.res << " sections=" << tile.sections.size()
+                         << " buildings=" << (meta / 44) << std::endl;
+            }
             return osgVerseCtl1::buildGeode(tile);
         }
 

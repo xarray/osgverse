@@ -12,13 +12,16 @@
 
 namespace osgVerseCtl1
 {
-    // The valdrada compiled city tile format (magic 'CTL1'): a tiny container of
-    //   magic u32 LE | headerLen u32 LE | header JSON (UTF-8, padded to 4) | sections
-    // written by client/tools/pipeline/binio.mjs and read by the WebGL client in
-    // client/src/world/tiledata.js (parseTile). A 512m tile holds a carved terrain
-    // heightfield (res+1)^2, unindexed triangle soups of ground material sections
-    // (asphalt, sidewalk, ...), and procedural building records (2D footprint rings
-    // + parameters; the client extrudes them at runtime, so do we here).
+    // The valdrada compiled city tile format (container magic '1LTC', i.e. "CTL1"
+    // written reversed): magic u32 LE | headerLen u32 LE | header JSON (UTF-8,
+    // padded to 4) | sections. Two header schemas share the container:
+    //   near tile (512m, written by client/tools/pipeline/compile.mjs): v/tx/tz/res/
+    //     origin + terrain heightfield (res+1)^2, unindexed triangle soups of ground
+    //     material sections, procedural building records; read by tiledata.js
+    //   macro tile (2048m far LoD, header has mx/mz/scale instead): pos (Int16 x3,
+    //     quantized by 'scale' metres), col (Uint8 x4 sRGB) triangle soup of the far
+    //     city and terr (Float32 (33)^2 ground relief); read by world/streamer.js
+    //     _fetchMacro (metres = raw * scale, drawn with position * uScale = 1/scale)
     struct Section
     {
         std::string name, type;
@@ -35,8 +38,12 @@ namespace osgVerseCtl1
         std::vector<unsigned char> buffer;
         std::map<std::string, Section> sections;
         unsigned int headerBase;  // offset of the sections area within buffer
+        // Macro (far LoD) schema fields; isMacro is set when the header has mx/mz/scale
+        bool isMacro;
+        int mx, mz;
+        double scale;  // metres per pos Int16 unit (always 0.125 in current data)
 
-        Tile() : v(0), tx(0), tz(0), res(32), headerBase(0)
+        Tile() : v(0), tx(0), tz(0), res(32), headerBase(0), isMacro(false), mx(0), mz(0), scale(1.0)
         { origin[0] = origin[1] = 0.0; }
 
         template<typename T> const T* data(const std::string& name, size_t& count) const;
@@ -45,11 +52,12 @@ namespace osgVerseCtl1
     bool load(std::istream& in, Tile& tile);
 
     // Builds the whole tile as a Geode of separate geometries: terrain grid,
-    // ground material sections, extruded buildings. Vertices use osgVerse
-    // Z-up coordinates: X = ox + x, Y = -(oz + z), Z = elevation.
+    // ground material sections, extruded buildings (near schema), or the far
+    // city triangle soup + ground relief grid (macro schema). Vertices use
+    // osgVerse Z-up coordinates: X = ox + x, Y = -(oz + z), Z = elevation.
     osg::Geode* buildGeode(const Tile& tile);
 
-    // Terrain heightfield only, for the TileManager handler path
+    // Terrain heightfield only, for the TileManager handler path (both schemas)
     osg::Geometry* buildTerrainGeometry(const Tile& tile);
 }
 
