@@ -221,6 +221,15 @@ namespace osgVerse
         static unsigned int getPipelineMask(osg::Object& node);
         static unsigned int getPipelineMaskFlags(osg::Object& node);
 
+        /** EXT_mesh_gpu_instancing support, disabled by default as it takes 3 vertex attribute
+            slots. Enable it before loading models, then model readers can query the slots with
+            getInstancingAttributeSlot() and bind their per-instance arrays to them. The slots are
+            allocated right after the aliased arrays of the compact attribute layout, so they
+            never conflict with the built-in ones (13/14/15 with the standard 8 texcoord units) */
+        static void setInstancingEnabled(bool b);
+        static bool isInstancingEnabled();
+        static int getInstancingAttributeSlot(int index);  // 0=translation, 1=rotation, 2=scale
+
         void addStage(Stage* s) { _stages.push_back(s); }
         void removeStage(unsigned int index) { _stages.erase(_stages.begin() + index); }
 
@@ -558,6 +567,11 @@ namespace osgVerse
         double depthPartitionNearValue;
         bool withEmbeddedViewer, debugShadowModule, debugShadowCombination, enableVSync, enableMRT;
         bool enableAO, enablePostEffects, enableUserInput, enableDepthPartition, enableVR, enable3DGS;
+        /** EXT_mesh_gpu_instancing, forwarded to Pipeline::setInstancingEnabled() when the
+            standard pipeline is set up. Readers decide whether to create the per-instance arrays
+            when a model is read, so applications that load their scene before calling
+            setupStandardPipeline() should call Pipeline::setInstancingEnabled(true) by themselves */
+        bool enableInstancing;
         /** Sub-pixel projection jitter of the TAA (--taa-jitter): smoother geometric edges, but
             the 3x3 neighborhood clamp of the resolve shimmers on 1-texel texture detail (brick
             joints, cloth weave), so it is off by default (see PipelineStandard.cpp) */

@@ -137,7 +137,7 @@ void OsgFramebufferObjectRenderer::render()
         qWarning() << "[qml_viewer] Offscreen context makeCurrent failed, skipping frame";
         return;
     }
-    if (wglGetCurrentContext() == NULL) { qWarning() << "[qml_viewer] No current GL context after makeCurrent!"; return; }
+    if (QOpenGLContext::currentContext() == NULL) { qWarning() << "[qml_viewer] No current GL context after makeCurrent!"; return; }
     ensureOsgFbo(fboItem);
     if (getenv("VERSE_QML_STD_FRAME") != NULL)
         parentViewer->frame();              // standard CompositeViewer path

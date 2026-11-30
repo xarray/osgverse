@@ -15,7 +15,11 @@ ENDIF(VERSE_STATIC_BUILD)
 
 SET(WASM_FLAGS_EX "-s GL_PREINITIALIZED_CONTEXT=1 -s GL_POOL_TEMP_BUFFERS=0 -s OFFSCREEN_FRAMEBUFFER=1")
 IF(VERSE_WASM_USE_PTHREAD)
-    STRING(APPEND WASM_FLAGS_EX " -pthread -s PTHREAD_POOL_SIZE=15 -s WASM_BIGINT -s ASYNCIFY_STACK_SIZE=24576")
+    # The pool is started before main() by default, so its size directly delays the startup.
+    # Using the reported core count avoids creating useless idle workers on small machines.
+    # PTHREAD_POOL_DELAY_LOAD is not used here: osgVerse blocks on created threads (pthread_join),
+    # which may deadlock if the pool is still being set up in background
+    STRING(APPEND WASM_FLAGS_EX " -pthread -s PTHREAD_POOL_SIZE=navigator.hardwareConcurrency -s WASM_BIGINT -s ASYNCIFY_STACK_SIZE=24576")
 ENDIF(VERSE_WASM_USE_PTHREAD)
 
 # https://emscripten.org/docs/optimizing/Optimizing-WebGL.html
@@ -50,20 +54,26 @@ IF(EMSCRIPTEN_VERSION VERSION_GREATER_EQUAL "4")
 ENDIF()
 
 # https://developer.chrome.com/blog/faster-wasm-debugging
+# Memory: the engine loads and unloads data dynamically, so keep a small initial heap and let it
+# grow. Note MAXIMUM_MEMORY is only meaningful together with ALLOW_MEMORY_GROWTH
+SET(WASM_FLAGS2 "")
 IF(BUILD_WASM_64)
-    SET(WASM_FLAGS2 "-fsanitize=undefined -s MEMORY64=1 -s INITIAL_MEMORY=8GB -s MAXIMUM_MEMORY=16GB")
-    IF(VERSE_WASM_OPTIMIZE_SIZE)
-        STRING(APPEND WASM_FLAGS2 " -Oz")
-    ELSE(VERSE_WASM_OPTIMIZE_SIZE)
-        STRING(APPEND WASM_FLAGS2 " -s ASSERTIONS=2 -g -gsource-map -O0")
-    ENDIF(VERSE_WASM_OPTIMIZE_SIZE)
+    STRING(APPEND WASM_FLAGS2 " -s MEMORY64=1")
+ENDIF()
+STRING(APPEND WASM_FLAGS2 " -s INITIAL_MEMORY=${VERSE_WASM_INITIAL_MEMORY} -s MAXIMUM_MEMORY=${VERSE_WASM_MAX_MEMORY}")
+IF(VERSE_WASM_MEMORY_GROWTH)
+    STRING(APPEND WASM_FLAGS2 " -s ALLOW_MEMORY_GROWTH=1 -Wno-pthreads-mem-growth")
+ENDIF()
+
+# The optimization level of the link step must follow CMAKE_BUILD_TYPE, which already drives the
+# compile flags of all libraries. Otherwise wasm-opt / binaryen passes are skipped (at -O0), and
+# the whole program stays unoptimized while debug info and assertions still cost a lot
+IF(VERSE_WASM_OPTIMIZE_SIZE)
+    STRING(APPEND WASM_FLAGS2 " -Oz -s ASSERTIONS=0")
+ELSEIF(CMAKE_BUILD_TYPE MATCHES "Debug")
+    STRING(APPEND WASM_FLAGS2 " -O0 -g -gsource-map -s ASSERTIONS=2 ${VERSE_WASM_SANITIZE_FLAGS}")
 ELSE()
-    SET(WASM_FLAGS2 "-s INITIAL_MEMORY=2GB -s MAXIMUM_MEMORY=4GB")
-    IF(VERSE_WASM_OPTIMIZE_SIZE)
-        STRING(APPEND WASM_FLAGS2 " -Oz")
-    ELSE(VERSE_WASM_OPTIMIZE_SIZE)
-        STRING(APPEND WASM_FLAGS2 " -s ASSERTIONS=2 -fsanitize=address -g -gsource-map -O0")
-    ENDIF(VERSE_WASM_OPTIMIZE_SIZE)
+    STRING(APPEND WASM_FLAGS2 " -O3 -s ASSERTIONS=0")
 ENDIF()
 
 # Compress the generated WASM outputs (xxx.html / .js / .wasm / .data), so that a web server can

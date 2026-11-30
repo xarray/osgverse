@@ -15,6 +15,7 @@
 #include "animation/TweenAnimation.h"
 #include "animation/BlendShapeAnimation.h"
 #include "pipeline/Utilities.h"
+#include "pipeline/Pipeline.h"
 #include "MaterialGraph.h"
 #include "LoadTextureKTX.h"
 
@@ -956,12 +957,16 @@ namespace osgVerse
         std::vector<std::string> keys = attrs.Keys();
         if (keys.empty()) return 0;
 
-        // Keys: TRANSLATION(vec3) -> 4, ROTATION(vec4 quat) -> 5, SCALE(vec3) -> 7.
-        // Slot 1 is reserved for future skeletal weights; compat profile aliases:
-        // 4=gl_SecondaryColor, 5=gl_FogCoord (float!), 7=generic. All are overridden
-        // with custom names via Program::addBindAttribLocation in ShaderLibrary.
+        // Instancing is optional and off by default. The attribute channels are reported by the
+        // pipeline and follow the aliased arrays of the compact layout; -1 means it is disabled,
+        // in which case only the prototype is kept
+        int slots[3] = { Pipeline::getInstancingAttributeSlot(0),
+                         Pipeline::getInstancingAttributeSlot(1),
+                         Pipeline::getInstancingAttributeSlot(2) };
+        if (slots[0] < 0) return 0;
+
         const char* names[3] = { "TRANSLATION", "ROTATION", "SCALE" };
-        const int slots[3] = { 4, 5, 7 }; int instanceCount = -1;
+        int instanceCount = -1;
         osg::ref_ptr<osg::Vec3Array> transArr, scaleArr;  // for bounding box below
         for (int k = 0; k < 3; ++k)
         {

@@ -9,6 +9,7 @@
 #include <osgViewer/Renderer>
 #include <iostream>
 #include <sstream>
+#include <algorithm>
 #include <stdarg.h>
 #include "ShaderLibrary.h"
 #include "Pipeline.h"
@@ -849,6 +850,12 @@ struct MyResizedCallback : public osg::GraphicsContext::ResizedCallback
 
 namespace osgVerse
 {
+    // Vertex attribute slots of EXT_mesh_gpu_instancing: they follow the aliased arrays of the
+    // compact layout (13/14/15 with the standard 8 texcoord units) and are recomputed from the
+    // real state in Pipeline::startStages()
+    static bool g_instancingEnabled = false;
+    static int g_instancingSlots[3] = { 13, 14, 15 };
+
     Pipeline::Pipeline(int glContextVer, int glslVer)
     {
         _deferredCallback = new osgVerse::DeferredRenderCallback(true);
@@ -1080,13 +1087,35 @@ namespace osgVerse
 #if defined(OSG_GL3_AVAILABLE) || defined(OSG_GLES3_AVAILABLE)
         if (_glContextVersion >= 300 || _glslTargetVersion >= 140)
         {
-            _stageContext->getState()->setUseModelViewAndProjectionUniforms(true);
-            _stageContext->getState()->setUseVertexAttributeAliasing(true);
-            // Use the non-compact layout (same as the compatibility profile: slot 4 =
-            // SecondaryColor, 5 = FogCoord, 7 free, texcoords at 8+), otherwise the compact
-            // layout assigns osg_MultiTexCoord1/2/4 to slots 4/5/7, conflicting with the
-            // EXT_mesh_gpu_instancing attributes bound there
-            _stageContext->getState()->resetVertexAttributeAlias(false);
+            osg::State* state = _stageContext->getState();
+            state->setUseModelViewAndProjectionUniforms(true);
+            state->setUseVertexAttributeAliasing(true);
+
+            // EXT_mesh_gpu_instancing takes 3 more vertex attributes. Append them right after the
+            // aliased arrays of the compact layout, so they never conflict with the built-in ones
+            if (g_instancingEnabled)
+            {
+                int base = 0;
+                base = std::max(base, (int)state->getVertexAlias()._location + 1);
+                base = std::max(base, (int)state->getNormalAlias()._location + 1);
+                base = std::max(base, (int)state->getColorAlias()._location + 1);
+                base = std::max(base, (int)state->getSecondaryColorAlias()._location + 1);
+                base = std::max(base, (int)state->getFogCoordAlias()._location + 1);
+
+                const osg::State::VertexAttribAliasList& tcList = state->getTexCoordAliasList();
+                for (size_t i = 0; i < tcList.size(); ++i)
+                    base = std::max(base, (int)tcList[i]._location + 1);
+
+                g_instancingSlots[0] = base;
+                g_instancingSlots[1] = base + 1;
+                g_instancingSlots[2] = base + 2;
+
+                // The compact layout leaves the attribute dispatcher list shorter than the
+                // highest aliased slot, so grow it here to keep setArray() of the instanced
+                // geometry in range
+                if (state->getCurrentVertexArrayState())
+                    state->getCurrentVertexArrayState()->assignVertexAttribArrayDispatcher(base + 3);
+            }
         }
 #endif
     }
@@ -1513,11 +1542,14 @@ namespace osgVerse
         {
             osg::ref_ptr<ScriptableProgram> prog = new ScriptableProgram;
             prog->setName(name + "_PROGRAM");
-            // EXT_mesh_gpu_instancing aliases (slots 4/5/7). Harmless for programs
-            // whose shaders do not declare these attributes.
-            prog->addBindAttribLocation("osg_InstanceTranslation", 4);
-            prog->addBindAttribLocation("osg_InstanceRotation", 5);
-            prog->addBindAttribLocation("osg_InstanceScale", 7);
+            // EXT_mesh_gpu_instancing uses the slots following the aliased arrays of the
+            // compact layout (see Pipeline::getInstancingAttributeSlot())
+            if (g_instancingEnabled)
+            {
+                prog->addBindAttribLocation("osg_InstanceTranslation", g_instancingSlots[0]);
+                prog->addBindAttribLocation("osg_InstanceRotation", g_instancingSlots[1]);
+                prog->addBindAttribLocation("osg_InstanceScale", g_instancingSlots[2]);
+            }
             if (vs)
             {
                 vs->setName(name + "_SHADER_VS"); prog->addShader(vs);
@@ -1619,9 +1651,12 @@ namespace osgVerse
     {
         osg::ref_ptr<ScriptableProgram> program = new ScriptableProgram;
         program->setName("Forward_PROGRAM");
-        program->addBindAttribLocation("osg_InstanceTranslation", 4);
-        program->addBindAttribLocation("osg_InstanceRotation", 5);
-        program->addBindAttribLocation("osg_InstanceScale", 7);
+        if (g_instancingEnabled)
+        {
+            program->addBindAttribLocation("osg_InstanceTranslation", g_instancingSlots[0]);
+            program->addBindAttribLocation("osg_InstanceRotation", g_instancingSlots[1]);
+            program->addBindAttribLocation("osg_InstanceScale", g_instancingSlots[2]);
+        }
         if (vs)
         {
             vs->setName("Forward_SHADER_VS"); program->addShader(vs);
@@ -1680,6 +1715,15 @@ namespace osgVerse
         unsigned int flags = 0xffffffff;
         if (node.getUserDataContainer() != NULL)
             node.getUserValue("PipelineFlags", flags); return flags;
+    }
+
+    void Pipeline::setInstancingEnabled(bool b) { g_instancingEnabled = b; }
+    bool Pipeline::isInstancingEnabled() { return g_instancingEnabled; }
+
+    int Pipeline::getInstancingAttributeSlot(int index)
+    {
+        if (!g_instancingEnabled || index < 0 || index > 2) return -1;
+        return g_instancingSlots[index];
     }
 
     osg::Texture* Pipeline::createTexture(BufferType type, int w, int h, int glVer)

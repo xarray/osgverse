@@ -7,6 +7,7 @@
 #include <sstream>
 #include "../modeling/Utilities.h"
 #include "Utilities.h"
+#include "Pipeline.h"
 #include "ShaderLibrary.h"
 #include "ShadowModule.h"
 
@@ -347,9 +348,15 @@ namespace osgVerse
             std::vector<Pipeline::Stage*> stages;
             osg::ref_ptr<ScriptableProgram> prog = new ScriptableProgram;
             prog->setName("ShadowCaster_PROGRAM");
-            prog->addBindAttribLocation("osg_InstanceTranslation", 4);
-            prog->addBindAttribLocation("osg_InstanceRotation", 5);
-            prog->addBindAttribLocation("osg_InstanceScale", 7);
+            if (Pipeline::isInstancingEnabled())
+            {
+                prog->addBindAttribLocation("osg_InstanceTranslation",
+                                            Pipeline::getInstancingAttributeSlot(0));
+                prog->addBindAttribLocation("osg_InstanceRotation",
+                                            Pipeline::getInstancingAttributeSlot(1));
+                prog->addBindAttribLocation("osg_InstanceScale",
+                                            Pipeline::getInstancingAttributeSlot(2));
+            }
 
             int cxtVer = 0, glslVer = 0; guessOpenGLVersions(cxtVer, glslVer);
             if (_pipeline.valid())

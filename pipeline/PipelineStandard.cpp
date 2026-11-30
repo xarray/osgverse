@@ -599,7 +599,7 @@ namespace osgVerse
         enableVSync(true), enableMRT(true), enableAO(true), enablePostEffects(true),
         enableUserInput(false), enableDepthPartition(false), enableVR(false), enable3DGS(true),
         enableTAA(false), enableBloom(true), enableExposure(true), useDeferredSky(false),
-        upscaling(0), enableGI(true), taaJitter(false)
+        enableInstancing(false), upscaling(0), enableGI(true), taaJitter(false)
     {
         obtainScreenResolution(originWidth, originHeight);
         if (!originWidth) originWidth = 1920; if (!originHeight) originHeight = 1080;
@@ -624,7 +624,7 @@ namespace osgVerse
         enableVSync(true), enableMRT(true), enableAO(true), enablePostEffects(true),
         enableUserInput(false), enableDepthPartition(false), enableVR(false), enable3DGS(true),
         enableTAA(false), enableBloom(true), enableExposure(true), useDeferredSky(false),
-        upscaling(0), enableGI(true), taaJitter(false)
+        enableInstancing(false), upscaling(0), enableGI(true), taaJitter(false)
     {
         obtainScreenResolution(originWidth, originHeight);
         if (!originWidth) originWidth = 1920; if (!originHeight) originHeight = 1080;
@@ -879,6 +879,9 @@ namespace osgVerse
                        << "setUpViewInWindow() or setUpViewAcrossAllScreens() AFTER you called "
                        << "setupStandardPipeline(). It may cause problems!!" << std::endl;
         }
+
+        // EXT_mesh_gpu_instancing affects the attribute bindings of all programs created below
+        Pipeline::setInstancingEnabled(spp.enableInstancing);
 
         GLVersionData* data = p->getVersionData();
         if (!data) data = queryOpenGLVersion(p, spp.withEmbeddedViewer, mainCam->getGraphicsContext());
