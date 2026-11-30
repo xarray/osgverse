@@ -52,6 +52,7 @@ IF(NOT VERSE_USE_EXTERNAL_GLES)
 ENDIF()
 ADD_SUBDIRECTORY(scene_editor)
 ADD_SUBDIRECTORY(earth_explorer)
+ADD_SUBDIRECTORY(valdrada)
 # EnTT-based sample game: C++17 only
 IF(VERSE_SUPPORT_CPP17)
     ADD_SUBDIRECTORY(game_tetris)
