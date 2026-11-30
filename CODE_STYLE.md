@@ -75,3 +75,10 @@ private:
 
 ### Misc
 - When using STL, always include the `std::` qualifier to disambiguate it from others.
+- **Avoid `std::min` / `std::max`** (and other STL helpers that behave differently across
+  MSVC versions): they frequently break on older Visual Studio versions (`windows.h` macro
+  clashes, missing `<algorithm>` pulls, ADL pitfalls). Use the OSG equivalents instead:
+  `osg::minimum()`, `osg::maximum()`, `osg::clampBetween()` — they are already used
+  throughout `modeling/Math.h` and the pipeline code.
+- Prefer OSG math helpers (`osg::Vec2::length()`, `osg::Matrix`, `osg::Math` functions)
+  over hand-rolled or STL versions to keep behavior identical on all platforms.

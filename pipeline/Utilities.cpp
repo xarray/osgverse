@@ -353,6 +353,8 @@ namespace osgVerse
         regObject->addFileExtensionAlias("s3c", "verse_tiles");
         regObject->addFileExtensionAlias("stl", "verse_mesh");
         regObject->addFileExtensionAlias("terrain", "verse_terrain");
+        regObject->addFileExtensionAlias("ctl1", "verse_terrain");
+        regObject->addFileExtensionAlias("bin", "verse_terrain");
         regObject->addFileExtensionAlias("tms", "verse_tms");
         regObject->addFileExtensionAlias("ply", "verse_3dgs");
         regObject->addFileExtensionAlias("splat", "verse_3dgs");

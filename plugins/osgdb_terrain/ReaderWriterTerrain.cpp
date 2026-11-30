@@ -8,6 +8,20 @@
 #include <osgUtil/SmoothingVisitor>
 #include <modeling/Math.h>
 #include <readerwriter/TileCallback.h>
+#include "Ctl1Tile.h"
+
+// valdrada CTL1 city tiles: expose the tile through the TileGeometryHandler
+// contract (terrain heightfield) and build the full tile (ground sections +
+// extruded buildings) in readNode directly
+struct Ctl1GeometryHandler : public osgVerse::TileGeometryHandler
+{
+    virtual osg::Geometry* create(const osgVerse::TileCallback* cb, const osg::Matrix& localToWorld,
+                                  const osg::Vec3d& tileMin, const osg::Vec3d& tileMax,
+                                  double width, double height) const
+    { return osgVerseCtl1::buildTerrainGeometry(tileData); }
+
+    osgVerseCtl1::Tile tileData;
+};
 
 struct QuantizedMesh
 {
@@ -282,6 +296,8 @@ public:
         supportsExtension("verse_terrain", "osgVerse pseudo-loader");
         supportsExtension("terrain", "Quantized-mesh terrain format");
         supportsExtension("terrarium", "Terrarium PNG elevation tiles (AWS/Mapzen)");
+        supportsExtension("ctl1", "valdrada CTL1 city tile format");
+        supportsExtension("bin", "valdrada CTL1 city tile (.bin, checked by magic)");
     }
 
     virtual const char* className() const
@@ -336,6 +352,26 @@ public:
 
     virtual ReadResult readNode(std::istream& fin, const Options* opt) const
     {
+        // CTL1 city tiles build a whole Geode (terrain + ground sections + buildings)
+        // in tile-local/absolute planar coordinates; the LLA-based tile extent of the
+        // other formats does not apply to them
+        if (isCtl1Extension(getStreamExtension(opt)))
+        {
+            osgVerseCtl1::Tile tile;
+            if (!osgVerseCtl1::load(fin, tile))
+            {
+                if (getStreamExtension(opt) == "ctl1") return ReadResult::ERROR_IN_READING_FILE;
+                return ReadResult::FILE_NOT_HANDLED;  // a .bin of some other format
+            }
+            size_t meta = 0;
+            tile.data<unsigned char>("bldg", meta);
+            OSG_INFO << "[ReaderWriterTerrain] CTL1 tile t_" << tile.tx << "_" << tile.tz
+                     << " origin=(" << tile.origin[0] << ", " << tile.origin[1] << ")"
+                     << " res=" << tile.res << " sections=" << tile.sections.size()
+                     << " buildings=" << (meta / 44) << std::endl;
+            return osgVerseCtl1::buildGeode(tile);
+        }
+
         osg::ref_ptr<osgVerse::TileGeometryHandler> tile = readGeometryHandler(fin, opt);
         if (!tile.valid()) return ReadResult::FILE_NOT_HANDLED;
 
@@ -365,6 +401,17 @@ protected:
     // Create the tile geometry handler of the format selected by the (inner) file extension
     osgVerse::TileGeometryHandler* readGeometryHandler(std::istream& fin, const Options* options) const
     {
+        if (isCtl1Extension(getStreamExtension(options)))
+        {
+            osg::ref_ptr<Ctl1GeometryHandler> tile = new Ctl1GeometryHandler;
+            if (!osgVerseCtl1::load(fin, tile->tileData))
+            {
+                if (getStreamExtension(options) == "ctl1") return NULL;
+                return NULL;  // a .bin of some other format
+            }
+            return tile.release();
+        }
+
         if (isTerrariumExtension(getStreamExtension(options)))
         {
             osg::ref_ptr<osg::Image> heights = readTerrariumImage(fin, options);
@@ -397,6 +444,11 @@ protected:
     // pseudo path like "xxx.png.verse_terrain" routes a plain PNG to this plugin
     static bool isTerrariumExtension(const std::string& ext)
     { return (ext == "terrarium" || ext == "png"); }
+
+    // CTL1 city tiles come as .ctl1 or plain .bin; a .bin is only accepted when
+    // its magic really is 'CTL1' (checked when parsing)
+    static bool isCtl1Extension(const std::string& ext)
+    { return (ext == "ctl1" || ext == "bin"); }
 
     osg::Image* readTerrariumImage(std::istream& fin, const Options* options) const
     {
