@@ -3,6 +3,7 @@ SET(LIBRARY_FILES
     ReaderWriter3DGS.cpp
     SplatReaderLCC.cpp
     SplatReaderLCC2.cpp
+    SplatReaderRAD.cpp
     SplatReaderSOG.cpp
 )
 
@@ -18,6 +19,14 @@ SET_PROPERTY(TARGET ${LIB_NAME} PROPERTY FOLDER "PLUGINS")
 TARGET_COMPILE_OPTIONS(${LIB_NAME} PUBLIC -D_SCL_SECURE_NO_WARNINGS)
 TARGET_LINK_LIBRARIES(${LIB_NAME} osgVerseDependency osgVerseReaderWriter)
 LINK_OSG_LIBRARY(${LIB_NAME} OpenThreads osg osgDB osgUtil)
+
+# Spark RAD stores each chunk property as raw-deflate data
+FIND_PACKAGE(ZLIB QUIET)
+IF(ZLIB_FOUND)
+    TARGET_LINK_LIBRARIES(${LIB_NAME} ZLIB::ZLIB)
+ELSE()
+    TARGET_LINK_LIBRARIES(${LIB_NAME} zlib)
+ENDIF()
 
 INSTALL(TARGETS ${LIB_NAME} EXPORT ${LIB_NAME}
         RUNTIME DESTINATION ${INSTALL_PLUGINDIR} COMPONENT libosgverse

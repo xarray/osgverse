@@ -1,4 +1,5 @@
 #include <osg/io_utils>
+#include <osg/ValueObject>
 #include <osgDB/ReadFile>
 #include <osgUtil/UpdateVisitor>
 #include <iostream>
@@ -181,6 +182,18 @@ namespace osgVerse
                 osg::Vec4f(pos0[0], pos0[1], pos0[2], ld.light->getRange());
             *(paramPtr + 1024 * 2 + i)/*eye-space direction, spot cutoff*/ =
                 osg::Vec4f(dir[0], dir[1], dir[2], spotCosine);
+
+            // row3: virtual shadow map parameters of this light, supplied by VirtualShadowModule
+            // through user values on the LightDrawable (0 / 0 when the light does not use VSM):
+            //   .x layer (page-table index), .y flags (bit0 = VSM enabled),
+            //   .z max level, .w PCSS softness
+            int vsmLayer = 0, vsmFlags = 0, vsmMaxLevel = 0; float vsmSoftness = 0.0f;
+            ld.light->getUserValue("VsmLayer", vsmLayer);
+            ld.light->getUserValue("VsmFlags", vsmFlags);
+            ld.light->getUserValue("VsmMaxLevel", vsmMaxLevel);
+            ld.light->getUserValue("VsmSoftness", vsmSoftness);
+            *(paramPtr + 1024 * 3 + i)/*VSM layer, flags, max level, softness*/ =
+                osg::Vec4f((float)vsmLayer, (float)vsmFlags, (float)vsmMaxLevel, vsmSoftness);
         }
         _lightNumber->set(osg::Vec2((float)numData, (float)_maxLightsInPass));
         _parameterImage->dirty();

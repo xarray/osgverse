@@ -54,6 +54,7 @@ namespace osgVerse
     class LightModule;
     class ShadowModule;
     class UserInputModule;
+    class VirtualShadowModule;
     class ScriptableProgram;
     class RenderCallbackXR;
     class ExposureController;
@@ -102,6 +103,7 @@ namespace osgVerse
         virtual LightModule* asLightModule() { return NULL; }
         virtual ShadowModule* asShadowModule() { return NULL; }
         virtual UserInputModule* asUserInputModule() { return NULL; }
+        virtual VirtualShadowModule* asVirtualShadowModule() { return NULL; }
     };
 
     /** Effect pipeline using a list of slave cameras, without invading main scene graph
@@ -606,6 +608,14 @@ namespace osgVerse
             post effects (tone mapping) stages; it is ignored on the GLES/WebGL builds or
             without them */
         int upscaling;
+        /** Virtual shadow map (VSM) component. When enabled, setupStandardPipeline() creates a
+            VirtualShadowModule next to the cascade ShadowModule: it rasterises the pages of a
+            world-anchored page table and the per-light loop of the PBR lighting shader samples
+            them. The cascade ShadowModule is kept (opt-in VSM never replaces it) and the
+            "Shadowing" combine stage skips its cascade lookup while VSM is active. It needs
+            samplerBuffer / sampler2DArray (desktop GL3 / GLES3.1); the GLES2/WebGL1 builds
+            ignore it and keep the cascade path */
+        bool enableVirtualShadowMap;
 
         StandardPipelineParameters();
         StandardPipelineParameters(const std::string& shaderDir, const std::string& skyboxFile);
