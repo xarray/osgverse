@@ -42,6 +42,11 @@ namespace osgVerse
         void setItemClickAction(ActionCallback act) { _clickAction = act; }
         void setItemDoubleClickAction(ActionCallback act) { _dbClickAction = act; }
 
+        // Called after an item's visibility checkbox toggles the object mask,
+        // so that external editors (e.g. a properties panel) can re-sync
+        typedef std::function<void(TreeView*, TreeView::TreeData*, bool)> VisibilityCallback;
+        void setItemVisibilityAction(VisibilityCallback act) { _visAction = act; }
+
         TreeView::TreeData* addItem(TreeView::TreeData* parent, osg::Object* obj,
                                     bool asSubGraph = true, unsigned int parentMask = 0xffffffff);
         bool removeItem(TreeView::TreeData* parent, osg::Object* obj, bool asSubGraph = true);
@@ -73,6 +78,12 @@ namespace osgVerse
         void updateStateInformation(TreeView::TreeData* item, osg::Object* obj, unsigned int parentMask);
         void removeUnusedItem(TreeView::TreeData* parent, bool recursively);
 
+        // Toggle a node/drawable's visibility through its node mask. The mask
+        // bits also carry pipeline classification in osgVerse, so the original
+        // mask is saved on hide, and restored on show only if the mask was not
+        // modified elsewhere in the meantime
+        void setObjectVisible(osg::Object* obj, bool visible);
+
         osg::Object* getObject(TreeView::TreeData* item) const;
         TreeView::TreeData* getParentItem(TreeView::TreeData* item) const;
 
@@ -88,9 +99,11 @@ namespace osgVerse
         EntryMapper _entries;
 
         ActionCallback _clickAction, _dbClickAction;
+        VisibilityCallback _visAction;
         std::string _postfix;
         int _stateFlags;  // small button display: 0: ss, 1: cb, 2: refcount
         bool _selectedItemPopupTriggered;
+        std::map<osg::Object*, unsigned int> _hiddenMasks;  // saved node masks of hidden items
     };
 }
 

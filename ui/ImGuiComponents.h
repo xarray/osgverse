@@ -54,6 +54,8 @@ namespace osgVerse
         typedef std::function<void (ImGuiManager*, ImGuiContentHandler*, ImGuiComponentBase*)> ActionCallback;
         typedef std::function<void (ImGuiManager*, ImGuiContentHandler*,
                                     ImGuiComponentBase*, const std::string&)> ActionCallback2;
+        typedef std::function<void (ImGuiManager*, ImGuiContentHandler*, ImGuiComponentBase*,
+                                    const std::string&, bool)> ActionCallback3;
         typedef std::function<void (const std::string&)> FileDialogCallback;
         typedef std::function<void (bool)> ConfirmDialogCallback;
         
@@ -305,14 +307,17 @@ namespace osgVerse
             std::string id, name, state, tooltip;
             std::vector<osg::ref_ptr<TreeData>> children;
             osg::ref_ptr<osg::Referenced> userData;
+            bool showVisCheck, visState;  // per-item visibility checkbox (checked = visible)
             TreeData() : flags(ImGuiTreeNodeFlags_DefaultOpen | /*ImGuiTreeNodeFlags_Framed |*/
-                               ImGuiTreeNodeFlags_OpenOnArrow), color(0xffffffff) {}
+                               ImGuiTreeNodeFlags_OpenOnArrow), color(0xffffffff),
+                         showVisCheck(false), visState(true) {}
         };
         std::vector<osg::ref_ptr<TreeData>> treeDataList;
         std::string selectedItemID;
         std::string pendingScrollItemID;
         std::vector<std::string> pendingOpenItemIDs;
         ActionCallback2 callback, callbackR, callbackSB;
+        ActionCallback3 callbackCB;  // visibility checkbox: item id + new visible state
 
         std::vector<TreeData*> findParents(TreeData* child) const;
         std::vector<TreeData*> findByName(const std::string& name) const;

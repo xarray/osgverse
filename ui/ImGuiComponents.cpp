@@ -675,13 +675,26 @@ void TreeView::showRecursively(TreeData& td, ImGuiManager* mgr, ImGuiContentHand
     if (td.children.empty()) td.flags |= ImGuiTreeNodeFlags_Leaf;
     else td.flags &= ~ImGuiTreeNodeFlags_Leaf;
 
-    // Open ancestors of a pending "show in view" item so that its row is generated during this frame
+    ImGui::PushStyleColor(ImGuiCol_Text, td.color);
+    if (td.showVisCheck)
+    {
+        bool vis = td.visState;
+        ImGui::PushID(td.id.c_str());
+        if (ImGui::Checkbox("##vis", &vis) && callbackCB)
+        {
+            td.visState = vis;
+            callbackCB(mgr, content, this, td.id, vis);
+        }
+        ImGui::PopID();
+        ImGui::SameLine();
+    }
+
+    // Open ancestors of a pending "show in view" item so that its row is generated
+    // during this frame (must precede the tree node itself, not the checkbox above)
     for (size_t i = 0; i < pendingOpenItemIDs.size(); ++i)
     {
         if (pendingOpenItemIDs[i] == td.id) { ImGui::SetNextItemOpen(true); break; }
     }
-
-    ImGui::PushStyleColor(ImGuiCol_Text, td.color);
     bool opened = ImGui::TreeNodeEx(td.name.c_str(), td.flags);
 
     // Scroll right after drawing the target row (before its children change ImGui's last item)
