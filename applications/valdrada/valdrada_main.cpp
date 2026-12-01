@@ -2,10 +2,13 @@
 #include <osg/io_utils>
 #include <osg/ComputeBoundsVisitor>
 #include <osg/MatrixTransform>
+#include <osg/PagedLOD>
 #include <osgDB/ReadFile>
 #include <osgDB/FileUtils>
+#include <osgDB/DatabasePager>
 #include <osgGA/StateSetManipulator>
 #include <osgGA/TrackballManipulator>
+#include <osgGA/GUIEventHandler>
 #include <osgViewer/Viewer>
 #include <osgViewer/ViewerEventHandlers>
 
@@ -27,14 +30,15 @@ USE_VERSE_PLUGINS()
 USE_VERSE_WRAPPERS()
 #endif
 
-// valdrada city viewer: assembles the compiled city tiles of the valdrada dataset
-// (D:/Projects/osgVerse/TODO/valdrada/client/public/tiles) into a static scene.
-// Near tiles (t_<tx>_<tz>.bin, 512m, CTL1 near schema) are loaded around a center
-// tile within --near-r metres; macro tiles (far_<mx>_<mz>.bin, 2048m far LoD)
-// within --macro-r metres fill in the rest of the skyline. All tiles are in one
-// absolute planar coordinate system (origin in each tile header), so a plain
-// osg::Group is enough to align them; osgDB routes .bin to the verse_terrain
-// plugin via the extension alias set up by globalInitialize().
+// valdrada city viewer: streams the compiled city tiles of the valdrada dataset
+// (D:/Projects/osgVerse/TODO/valdrada/client/public/tiles). Every tile is a
+// self-contained file (t_<tx>_<tz>.bin near tiles, 512m; far_<mx>_<mz>.bin
+// macro tiles, 2048m far LoD) routed to the verse_terrain plugin by the
+// extension alias set up in globalInitialize(), so the assembly is a flat set
+// of osg::PagedLOD stubs: the DatabasePager loads each file when the eye comes
+// within range and expires it again when out of range, like the WebGL client's
+// streamer. --eager falls back to the synchronous whole-assembly path (with a
+// CPU-side far/near overlap filter) for debugging and A/B comparison.
 
 class MyViewer : public osgViewer::Viewer
 {
@@ -90,6 +94,64 @@ static void loadTile(osg::Group* group, const std::string& path, const std::stri
     group->addChild(node.get());
     s_loadedCount++;
     OSG_NOTICE << "[Valdrada] Loaded " << key << " (" << s_loadedCount << " tiles so far)" << std::endl;
+}
+
+// ---- Paged assembly ----------------------------------------------------------
+// One PagedLOD stub per tile. The stub carries a user-defined bounding sphere
+// (correct culling and eye-distance before anything is loaded) and points the
+// DatabasePager at the tile file through its pseudo-extension; the file itself
+// is only read when the eye enters the stub's range, and expires when it leaves.
+// Half-diagonal radii: 512m tile = 362m, 2048m tile = 1448m; the range max gets
+// the same margin so a tile stays resident while the eye is anywhere over it.
+static const double NEAR_TILE_SIZE = 512.0, MACRO_TILE_SIZE = 2048.0;
+
+// LOD ranges are 3D eye-to-center distances, but the client streams in the XZ
+// plane: from a drone 900 m up, a 1024 m near radius would only reach ~1000 m
+// horizontally. A FRAME event handler expands each stub's range by the current
+// eye altitude so the horizontal reach stays near-r / macro-r at any height.
+// (A scene update callback is not reliable here: the standard pipeline drives
+// its own cull/update graph and may bypass the scene's update traversal.)
+struct RangeStub { osg::ref_ptr<osg::PagedLOD> pl; double base; };
+
+class TileRangeHandler : public osgGA::GUIEventHandler
+{
+public:
+    TileRangeHandler(osg::Camera* cam, const std::vector<RangeStub>& stubs)
+        : _camera(cam), _stubs(stubs) {}
+
+    virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
+    {
+        if (ea.getEventType() != osgGA::GUIEventAdapter::FRAME) return false;
+        osg::Vec3d eye, center, up;
+        if (_camera.valid()) _camera->getViewMatrixAsLookAt(eye, center, up);
+        double dz2 = eye.z() * eye.z();
+        for (size_t i = 0; i < _stubs.size(); ++i)
+            _stubs[i].pl->setRange(0, 0.0f, (float)sqrt(_stubs[i].base * _stubs[i].base + dz2));
+        return false;
+    }
+
+private:
+    osg::observer_ptr<osg::Camera> _camera;
+    std::vector<RangeStub> _stubs;
+};
+
+static osg::ref_ptr<osg::PagedLOD> makeTileStub(const std::string& file,
+    double cx, double cy, double radius, double maxRange, const std::string& key)
+{
+    osg::ref_ptr<osg::PagedLOD> pl = new osg::PagedLOD;
+    pl->setName(key);
+    pl->setCenterMode(osg::LOD::USER_DEFINED_CENTER);
+    pl->setCenter(osg::Vec3((float)cx, (float)cy, 0.0f));
+    pl->setRadius((float)radius);
+    pl->setRangeMode(osg::LOD::DISTANCE_FROM_EYE_POINT);
+    pl->setFileName(0, file);
+    pl->setRange(0, 0.0f, (float)maxRange);
+    // OVERRIDE so every node the DatabasePager grafts under this stub inherits
+    // the mask: without it the loaded geometry keeps 0xffffffff and is drawn
+    // into every pipeline stage (rendered dark instead of deferred-lit).
+    osgVerse::Pipeline::setPipelineMask(*pl, DEFERRED_SCENE_MASK | SHADOW_CASTER_MASK,
+        osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+    return pl.release();
 }
 
 // ---- Far/near overlap handling ----------------------------------------------
@@ -200,9 +262,12 @@ int main(int argc, char** argv)
     OSG_NOTICE << "[Valdrada] Center = (" << cx << ", " << cy << "), near-r = " << nearR
                << " m, macro-r = " << macroR << " m, data = " << dataDir << std::endl;
 
-    // Assemble the city
+    // Assemble the city: paged stubs by default, synchronous load with --eager
+    bool eagerMode = arguments.read("--eager");
     osg::ref_ptr<osg::Group> city = new osg::Group;
     city->setName("ValdradaCity");
+    unsigned int nearStubs = 0, macroStubs = 0;
+    std::vector<RangeStub> rangeStubs;
     osgDB::DirectoryContents files = osgDB::getDirectoryContents(dataDir);
     for (size_t i = 0; i < files.size(); ++i)
     {
@@ -210,27 +275,54 @@ int main(int argc, char** argv)
         int tx = 0, tz = 0, mx = 0, mz = 0;
         if (parseTileKey(name, "t_", tx, tz))
         {
-            double x0 = tx * 512.0, y0 = -(tz + 1) * 512.0;
-            if (distToRect(cx, cy, x0, y0, x0 + 512.0, y0 + 512.0) > nearR) continue;
-            loadTile(city.get(), dataDir + "/" + name, name);
-            CoverRect r = { x0, y0, x0 + 512.0, y0 + 512.0 };
-            s_coveredRects.push_back(r);
+            if (eagerMode)
+            {
+                double x0 = tx * 512.0, y0 = -(tz + 1) * 512.0;
+                if (distToRect(cx, cy, x0, y0, x0 + 512.0, y0 + 512.0) > nearR) continue;
+                loadTile(city.get(), dataDir + "/" + name, name);
+                CoverRect r = { x0, y0, x0 + 512.0, y0 + 512.0 };
+                s_coveredRects.push_back(r);
+            }
+            else
+            {
+                double base = nearR + NEAR_TILE_SIZE * 0.707;
+                osg::ref_ptr<osg::PagedLOD> pl = makeTileStub(
+                    dataDir + "/" + name + ".verse_terrain",
+                    tx * 512.0 + 256.0, -(tz * 512.0 + 256.0),
+                    NEAR_TILE_SIZE * 0.707, base, name);
+                RangeStub rs = { pl, base }; rangeStubs.push_back(rs);
+                city->addChild(pl.get()); nearStubs++;
+            }
         }
         else if (parseTileKey(name, "far_", mx, mz))
         {
             double mx0 = mx * 2048.0 + 1024.0, my0 = -(mz * 2048.0 + 1024.0);
-            double dx = mx0 - cx, dy = my0 - cy;
-            if (sqrt(dx * dx + dy * dy) > macroR) continue;
-            loadTile(city.get(), dataDir + "/" + name, name);
+            if (eagerMode)
+            {
+                double dx = mx0 - cx, dy = my0 - cy;
+                if (sqrt(dx * dx + dy * dy) > macroR) continue;
+                loadTile(city.get(), dataDir + "/" + name, name);
+            }
+            else
+            {
+                double base = macroR + MACRO_TILE_SIZE * 0.707;
+                osg::ref_ptr<osg::PagedLOD> pl = makeTileStub(
+                    dataDir + "/" + name + ".verse_terrain",
+                    mx0, my0, MACRO_TILE_SIZE * 0.707, base, name);
+                RangeStub rs = { pl, base }; rangeStubs.push_back(rs);
+                city->addChild(pl.get()); macroStubs++;
+            }
         }
     }
-    if (s_loadedCount == 0)
-    { OSG_FATAL << "[Valdrada] No tile loaded, check --data/--tile/--near-r/--macro-r" << std::endl; return 1; }
-    OSG_NOTICE << "[Valdrada] Assembly done: " << s_loadedCount << " tiles loaded, "
-               << s_failedCount << " failed" << std::endl;
-
-    // Drop far geometry inside loaded near tiles (the NM24 shader equivalent)
+    if (eagerMode)
     {
+        if (s_loadedCount == 0)
+        { OSG_FATAL << "[Valdrada] No tile loaded, check --data/--tile/--near-r/--macro-r" << std::endl; return 1; }
+        OSG_NOTICE << "[Valdrada] Assembly done: " << s_loadedCount << " tiles loaded, "
+                   << s_failedCount << " failed" << std::endl;
+
+        // Drop far geometry inside loaded near tiles (the NM24 shader equivalent;
+        // only valid in eager mode, the paged near set changes with the eye)
         unsigned int macroCount = 0;
         for (unsigned int i = 0; i < city->getNumChildren(); ++i)
         {
@@ -240,6 +332,13 @@ int main(int argc, char** argv)
         }
         OSG_NOTICE << "[Valdrada] Far/near overlap filtered on " << macroCount
                    << " macro tiles using " << s_coveredRects.size() << " near rects" << std::endl;
+    }
+    else
+    {
+        if (nearStubs + macroStubs == 0)
+        { OSG_FATAL << "[Valdrada] No tile stubs built, check --data" << std::endl; return 1; }
+        OSG_NOTICE << "[Valdrada] Paged assembly: " << nearStubs << " near stubs, "
+                   << macroStubs << " macro stubs; the DatabasePager loads by eye distance" << std::endl;
     }
 
     // The scene graph
@@ -276,6 +375,9 @@ int main(int argc, char** argv)
     }
 
     MyViewer viewer(pipeline.get());
+    osgDB::DatabasePager* pager = viewer.getDatabasePager();
+    if (pager) pager->setTargetMaximumNumberOfPageLOD(600);  // resident tile cap
+    if (!eagerMode) viewer.addEventHandler(new TileRangeHandler(viewer.getCamera(), rangeStubs));
     viewer.addEventHandler(new osgViewer::StatsHandler);
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getOrCreateStateSet()));
@@ -283,20 +385,28 @@ int main(int argc, char** argv)
     viewer.setSceneData(root.get());
     viewer.setThreadingModel(osgViewer::Viewer::SingleThreaded);
 
-    // Home the camera on the loaded city bounding box: an oblique 35-degree view
+    // Home the camera on the requested center. In paged mode the stub bound
+    // covers the whole dataset, so home on the center directly and keep the eye
+    // inside the macro streaming radius; in eager mode use the assembly bound.
     {
-        const osg::BoundingSphere& bs = city->getBound();
-        osg::Vec3d center = bs.center();
+        osg::Vec3d center(cx, cy, 0.0);
+        double radius = macroR * 0.75;
+        if (eagerMode)
+        {
+            const osg::BoundingSphere& bs = city->getBound();
+            center = bs.center();
+            radius = osg::maximum((double)bs.radius(), 400.0);
+        }
         osg::Vec3d dir(1.0, -1.0, 0.9); dir.normalize();
-        double radius = osg::maximum((double)bs.radius(), 400.0);
-        osg::Vec3d eye = center + dir * radius * 2.2;
+        osg::Vec3d eye = center + dir * radius;
         osgGA::CameraManipulator* cm = viewer.getCameraManipulator();
         if (cm)
         {
             cm->setHomePosition(eye, center, osg::Vec3d(0.0, 0.0, 1.0), false);
             cm->setByInverseMatrix(osg::Matrixd::lookAt(eye, center, osg::Vec3d(0.0, 0.0, 1.0)));
         }
-        OSG_NOTICE << "[Valdrada] Scene bound: center = " << center << ", radius = " << radius << std::endl;
+        OSG_NOTICE << "[Valdrada] Home: center = " << center << ", eye = " << eye
+                   << ", radius = " << radius << std::endl;
     }
 
     int screenNo = 0; arguments.read("--screen", screenNo);

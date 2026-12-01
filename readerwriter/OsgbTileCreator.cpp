@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -62,6 +63,7 @@ struct TileNode
     int depth;
     std::vector<TileTri> tris;
     osg::BoundingBox bbox;
+    osg::ref_ptr<osg::Geode> proxy;  // internal node: budgeted far-view content, tris freed
     std::vector<std::shared_ptr<TileNode>> children;
     TileNode() : depth(0) {}
 };
@@ -638,6 +640,15 @@ struct SplitBucket
     SplitBucket() : cx(0), cy(0), cz(0) {}
 };
 
+static osg::Geode* buildTileGeode(const std::vector<PartMesh>& parts,
+                                  const std::vector<std::shared_ptr<SourceObject>>& objects,
+                                  bool withDraco);
+static void buildParentParts(const TileNode& node,
+                             const std::vector<std::shared_ptr<SourceObject>>& objects,
+                             const OsgbTileCreator::Parameters& p,
+                             std::vector<PartMesh>& outParts,
+                             std::vector<std::shared_ptr<SourceObject>>& outSources);
+
 static void splitTileRecursively(TileNode& node,
                                  const std::vector<std::shared_ptr<SourceObject>>& objects,
                                  const OsgbTileCreator::Parameters& p,
@@ -696,6 +707,24 @@ static void splitTileRecursively(TileNode& node,
         buckets.swap(next);
     }
 
+    // Safety net: when planes duplicate much more geometry than they partition,
+    // continuing deeper would exhaust memory without reducing tile size.
+    size_t childTris = 0;
+    for (size_t b = 0; b < buckets.size(); ++b) childTris += buckets[b].tris.size();
+    if (childTris > node.tris.size() * 3 / 2)
+    {
+        static bool warned = false;
+        if (!warned)
+        {
+            OSG_WARN << "[OsgbTileCreator] Split plane duplicates too much geometry ("
+                     << node.tris.size() << " -> " << childTris
+                     << "); stopping subdivision at depth " << node.depth
+                     << " to avoid memory exhaustion" << std::endl;
+            warned = true;
+        }
+        return;
+    }
+
     // Build child tiles from final buckets
     int childIndex = 0;
     std::vector<std::shared_ptr<TileNode>> children;
@@ -717,6 +746,14 @@ static void splitTileRecursively(TileNode& node,
     }
     if (children.size() <= 1) return;  // ineffective split: keep as leaf
     node.children = children;
+
+    // Build the bounded far-view proxy now and release the full triangle list:
+    // retaining it at every level makes memory grow as depth x scene size.
+    std::vector<PartMesh> parts;
+    std::vector<std::shared_ptr<SourceObject>> sources;
+    buildParentParts(node, objects, p, parts, sources);
+    if (!parts.empty()) node.proxy = buildTileGeode(parts, sources, p.withDraco);
+    std::vector<TileTri>().swap(node.tris);
 }
 
 /* ----------------------------- part & geometry ---------------------------- */
@@ -984,14 +1021,34 @@ static void buildParentParts(const TileNode& node,
                              std::vector<PartMesh>& outParts,
                              std::vector<std::shared_ptr<SourceObject>>& outSources)
 {
-    std::vector<PartMesh> parts;
-    buildTileParts(node, objects, parts);
-    outParts.clear(); outSources.clear();
-    if (parts.empty()) return;
-
     const size_t budget = (p.parentTriangleBudget > 0) ? (size_t)p.parentTriangleBudget
                                                        : (size_t)-1;
-    const size_t sourceTriangles = countPartTriangles(parts);
+    const size_t sourceTriangles = node.tris.size();
+
+    // Select whole objects within the proxy budget BEFORE materialising any geometry.
+    // Building parts for a 34M-triangle node and then dropping most of them would
+    // itself exhaust memory on BIM datasets.
+    std::map<int, size_t> triCounts;
+    for (size_t i = 0; i < node.tris.size(); ++i) triCounts[node.tris[i].obj]++;
+    std::vector<std::pair<size_t, int>> bySize;
+    for (std::map<int, size_t>::const_iterator itr = triCounts.begin();
+         itr != triCounts.end(); ++itr) bySize.push_back(std::make_pair(itr->second, itr->first));
+    std::sort(bySize.begin(), bySize.end(), std::greater<std::pair<size_t, int> >());
+    std::set<int> keptObjects;
+    size_t selectedTris = 0;
+    for (size_t i = 0; i < bySize.size(); ++i)
+    {
+        if (selectedTris != 0 && selectedTris + bySize[i].first > budget) continue;
+        keptObjects.insert(bySize[i].second); selectedTris += bySize[i].first;
+    }
+    TileNode selected; selected.depth = node.depth;
+    selected.tris.reserve(selectedTris);
+    for (size_t i = 0; i < node.tris.size(); ++i)
+        if (keptObjects.count(node.tris[i].obj)) selected.tris.push_back(node.tris[i]);
+    std::vector<PartMesh> parts;
+    buildTileParts(selected, objects, parts);
+    outParts.clear(); outSources.clear();
+    if (parts.empty()) return;
     // 1. Keep the largest objects first. BIM tiles consist of thousands of tiny,
     //    disconnected shells that meshopt cannot merge (no shared edges), so a pure
     //    simplification leaves almost the whole subtree in the proxy. Dropping the
@@ -1132,6 +1189,11 @@ static TileGeodes buildTileLods(const TileNode& node,
     TileGeodes result;
     if (!node.children.empty())
     {   // Internal node: one far-view proxy instead of the whole subtree
+        if (node.proxy.valid())
+        {
+            result.levels.push_back(node.proxy.get());
+            return result;
+        }
         std::vector<PartMesh> parts;
         std::vector<std::shared_ptr<SourceObject>> sources;
         buildParentParts(node, objects, p, parts, sources);
@@ -1350,6 +1412,22 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
     {
         snappable[i] = isSnappableObject(*objects[i], _params) ? 1 : 0;
         numSnappable += snappable[i];
+    }
+    if (_params.autoSnapObjects && _params.maxObjectTrianglesToCut <= 0 &&
+        _params.maxObjectExtentToCut <= 0.0f && objects.size() >= 10000)
+    {
+        size_t totalTris = 0;
+        for (size_t i = 0; i < objects.size(); ++i) totalTris += objects[i]->numTriangles;
+        double avg = (double)totalTris / (double)objects.size();
+        if (avg <= 2000.0)
+        {   // BIM-style cloud: cut planes would duplicate most triangles (4x per octree
+            // level on NWD). Keep each independent object whole instead.
+            for (size_t i = 0; i < objects.size(); ++i) snappable[i] = 1;
+            numSnappable = objects.size();
+            std::cerr << "[OsgbTileCreator] Auto-snapping " << numSnappable
+                      << " objects (avg " << avg << " tris/object): planes will not cut geometry"
+                      << std::endl;
+        }
     }
     std::set<int> snappedObjects;
     if (_params.maxObjectTrianglesToCut > 0 || _params.maxObjectExtentToCut > 0.0f)

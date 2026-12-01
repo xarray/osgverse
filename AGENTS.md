@@ -1190,6 +1190,30 @@ geometricError = max(子GE)*2）；单根保持原有 tileset 结构不变。测
   gltf 读取器按默认 Y-up 旋转模型（世界坐标变成 (x, -z, y)）；看 3D Tiles 请始终打开
   `tileset.json.verse_tiles`，此时 `UpAxis=1` 传入、保持 Z-up。
 
+### 超大 BIM 场景切分内存爆炸（20200109_test.nwd 案例）
+
+现象：3400 万三角形 / 6080 万顶点 / 18.7 万独立对象的 NWD，用八叉树
+`--max-level 12` 切分时内存一路涨到 12GB+ 崩溃（4 层上限也爆）。日志显示
+第一层切分的近中值平面（`median≈1e-10`，大量顶点重合）使三角形总量从
+3400 万膨胀到 1.42 亿（**4.2×/层**），4 层就是百亿级条目。
+
+两个根因与修复（`OsgbTileCreator.cpp`）：
+1. 切割平面把跨面三角形复制到两侧 → BIM 海量小对象场景每层净增数倍。
+   修复：`Parameters::autoSnapObjects`（默认 true）；当场景对象数 ≥1 万且
+   平均每对象 ≤2000 三角形、且未设置显式 `--object-snap-tris/size` 时，
+   全部对象整块归属（按 bbox 中心分侧），不产生切点也不复制三角形。
+   另加膨胀保护：若一层切分后三角形总量 > 父节点 1.5×，停止继续细分。
+2. 每个内部节点都保留完整 `node.tris`，内存随 深度×场景总量 增长。
+   修复：切分完成时即用 `parentTriangleBudget` 预算内的对象构建父节点代理
+   `TileNode::proxy`（先按对象三角形数选对象，再构建几何），随后
+   `swap` 释放 `node.tris`；`buildTileLods` 内部节点直接用该代理。
+
+验证：朋友原参数（tri-per-tile 10000 / min 500 / max-level 12 / lod 4 / octree /
+weld）跑通，7042 瓦片、5.44GB、峰值 8.86GB、约 1.5 小时。
+**整对象吸附模式没有跨瓦片切割顶点**，verify 的边界顶点检查会大量误报 lost，
+要加 `--no-border-check`（该开关原本就为此场景准备）；引用完整性 verify PASSED。
+调试时可用 `--no-auto-snap` 关掉自动吸附复现旧行为。
+
 ### 已知限制
 
 - Gaussian creator 的 `--lcc2` 索引只支持单根模式（多根时告警跳过）；

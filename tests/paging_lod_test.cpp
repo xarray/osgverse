@@ -931,6 +931,7 @@ static int runCreate(osg::ArgumentParser& arguments)
     if (arguments.read("--object-properties")) params.keepObjectMetadata = true;
     if (arguments.read("--object-snap-tris", tmp) && tmp > 0) params.maxObjectTrianglesToCut = tmp;
     if (arguments.read("--object-snap-size", tmpf) && tmpf > 0.0f) params.maxObjectExtentToCut = tmpf;
+    if (arguments.read("--no-auto-snap")) params.autoSnapObjects = false;
     if (arguments.read("--max-roots", tmp) && tmp > 0) params.maxRootTiles = tmp;
     if (arguments.read("--parent-tris", tmp)) params.parentTriangleBudget = tmp;
     bool bimMetadata = arguments.read("--bim-metadata");
@@ -1347,6 +1348,9 @@ static void setupUsage(osg::ArgumentParser& arguments)
         "--tri-per-tile N (default 10000) --min-tris N (500) --max-level N (8) "
         "--lod-levels N (4) --min-lod-tris N (64) --lod-ratio R (0.5) "
         "--lod-max-error E (1.0) --pixel P (512) --no-weld --draco --octree --no-view. "
+        "--no-auto-snap disables automatic whole-object assignment for BIM-like scenes "
+        "(many small independent objects); --object-snap-tris/--object-snap-size set "
+        "explicit snapping limits. "
         "Object-preserving mode (BIM/RVT): --object-properties copies ancestor UserData, "
         "element name and the MetadataJSON user value onto every tile Drawable; "
         "--object-snap-tris N keeps objects with <= N triangles whole (not cut by a plane); "

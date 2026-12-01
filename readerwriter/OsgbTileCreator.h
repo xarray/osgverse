@@ -51,7 +51,8 @@ namespace osgVerse
                   lodSimplifyMaxError(1.0f), pixelSizeThreshold(512.f), useOctree(false),
                   weldVertices(true), withDraco(false), writeImagesEmbedded(true),
                   keepObjectMetadata(false), maxObjectTrianglesToCut(0),
-                  maxObjectExtentToCut(0.0f), maxRootTiles(0), parentTriangleBudget(10000)
+                  maxObjectExtentToCut(0.0f), autoSnapObjects(true),
+                  maxRootTiles(0), parentTriangleBudget(10000)
             {}
             int maxTrianglesPerTile;    // tile triangle threshold for further splitting
             int minTrianglesToSplit;    // buckets smaller than this won't be split
@@ -76,6 +77,11 @@ namespace osgVerse
                 (metres) are assigned wholly to one side of a split plane instead of
                 being cut (0 = disabled). Combined with maxObjectTrianglesToCut by OR. */
             float maxObjectExtentToCut;
+            /** Automatically keep whole objects on one side of split planes for
+                BIM-like scenes (very many small independent objects): no cut vertices,
+                no triangle duplication. Disabled when either explicit snapping limit
+                above is set. */
+            bool autoSnapObjects;
             /** Stop after writing this many top-level root pyramids (0 = all). Useful
                 for incremental generation or for testing a huge model on one region. */
             int maxRootTiles;
