@@ -46,7 +46,13 @@ namespace osgVerseCtl1
         Tile() : v(0), tx(0), tz(0), res(32), headerBase(0), isMacro(false), mx(0), mz(0), scale(1.0)
         { origin[0] = origin[1] = 0.0; }
 
-        template<typename T> const T* data(const std::string& name, size_t& count) const;
+        template<typename T> const T* data(const std::string& name, size_t& count) const
+        {
+            std::map<std::string, Section>::const_iterator itr = sections.find(name);
+            if (itr == sections.end() || itr->second.bytes == 0) { count = 0; return NULL; }
+            count = itr->second.length;
+            return reinterpret_cast<const T*>(&(buffer[0]) + headerBase + itr->second.offset);
+        }
     };
 
     bool load(std::istream& in, Tile& tile);

@@ -55,7 +55,6 @@
 | 渲染      | pipeline     | 除虫     | 75%     | GLSL 1.2 / Core Profile / WebGL 的 shader 兼容层 | P2；原 100% 降级；ShaderLibrary 的 VERSE_* 宏覆盖主体，poi_symbols 两个 shader 已于 2026-11-17 改用 VERSE_TEX2D 与 VERSE_INSTANCE_ID 适配（含 GLSL120 的 gl_InstanceIDARB 回退）；`particles.vert.glsl:33` 仍裸用 gl_InstanceID，同类低端卡/WebGL1 风险待处理 |
 | 编译      |              | 新增     | 80%     | backward-cpp 自动打印崩溃堆栈 | P2；原 100% 降级；头文件已引入且部分测试启用，但 viewer/editor 等主程序未见统一接入，不是"自动全局" |
 | 数据读写  | readerwriter | 优化     | 60%     | 自动检查输入几何体正确性并优化 | P2；原 100% 降级；有 `MeshInternalOptimizer` 与固定功能优化，但无统一自动入口，Web 插件中相关调用被注释 |
-| 插件      | osgdb_gpkg   | 新增     |         | GeoPackage 要素数据读取插件 | P2；复用内置 sqlite3，解析 `gpkg_contents`/`geometry_columns` 与 GPKG geometry BLOB（WKB），按 SRS（EPSG:4326/3857）转换；测试数据可用 BBBike 的 `Beijing.osm.geopackage.zip` |
 | 辅助工具  | helpers      | 优化     | 80%     | Unity 导出插件第一版 | P2；原 100% 降级；几何/PBR 已实现，但 `SceneExporter.cs:113` 坐标手性 FIXME，camera/collider 仍 TODO |
 | 插件      | osgdb_pbrlayout | 除虫   | 80%     | 伪插件自动替换 PBR 贴图顺序 | P2；原 100% 降级；ORM 分量只取其一有 FIXME（ReaderWriterPBRLayout.cpp:169），奇数参数串可能越界读 p[j+1]（:194） |
 | 渲染      | pipeline     | 除虫     |         | HBAO 法线花斑、小物件 AO 噪声、简单几何光照异常边界线 | P2；三条均未见修复代码，当前 AO 是 SSAO（`std_ssao.frag.glsl`），Bloom 也仍沿用旧模糊方案 |
@@ -131,6 +130,23 @@
 | 渲染 | pipeline | 新增 | | 感知通道：semantic 37 类 id-color pass、instance id buffer、metric depth、labels（3D 盒/遮挡比）、amodal 盒测量（GPU 回读 + CPU 遮挡计算）；逐传感器组 capture（每相机独立 cull 切换 + RGB 相机 TAA 历史槽交换） | P2；类别表由 render.hello 下发（client/src/perception/segRender.js CLASS_ROWS）；结果按 rgba8/class_u8/depth blob 顺序回传 |
 | 例程 | tests | 新增 | | valdrada_test：连无头核心跑通 hello→load→state→capture 回环，PythonAPI 示例脚本对照 three.js 输出验证位姿/类别一致 | P1（依赖协议客户端完成）；验证素材：PythonAPI/examples/tutorials/ |
 | 数据读写 | readerwriter | 新增 | | USD take 读取插件（TinyUSDZ）：解析 tools/ar34/export 导出的 <shot>.usda（含 dyn_<shot>_f<frame>.json 动态 draw set 与相机轨迹），离线回放验证外观后再接实时协议 | P3；可选路径（实时协议不需要 USD）；TinyUSDZ 无外部依赖、MIT，读 usda 足够，注意验证 sublayer/reference 支持度 |
+| —— | —— | —— | —— | **数据连接器能力补齐（2026-12-02 评估）** | —— |
+| 插件      | osgdb_gpkg   | 新增 | | GeoPackage 要素读取 | P1；复用内置 sqlite3，解析 `gpkg_contents`/`geometry_columns` 与 GPKG geometry BLOB（WKB），先支持 EPSG:4326/3857；无新依赖，测试数据 `Beijing.osm.geopackage.zip` |
+| 插件      | osgdb_ept    | 除虫 | | LAS/LAZ 直接扩展名读取 | P1；当前仅 `xxx.las.verse_ept` 伪扩展名会进入 `readNodeFromLaz`，直接 `.las/.laz` 返回 FILE_NOT_HANDLED；补扩展名分支即可，laszip 已内置 |
+| 插件      | osgdb_bim    | 除虫 | | 打通 MicroStation DGN 读取 | P1；`bim_reader` 已有 `DgnReader.cpp`，但 `ReaderWriterBIM::acceptsExtension` 未含 `dgn`；补注册与格式分派即可，无新依赖 |
+| 插件      | osgdb_tiff   | 优化 | | GeoTIFF 地理参考 | P2；libtiff 已内置，补 `ModelPixelScale`/`ModelTiepoint`/`GeoKeyDirectory` 解析，输出 GeoTransform 与 CRS；先支持 EPSG:4326/3857，不引入 PROJ |
+| 插件      | osgdb_bil    | 新增 | | BIL 栅格读取 | P2；自写 mini 解析器读 `.hdr` + band-sequential 数据并生成 `osg::Image`，无新依赖 |
+| 插件      | osgdb_mif    | 新增 | | MapInfo MIF 文本读取 | P2；MIF 是文本交换格式，可解析为 FeatureCollection；无新依赖 |
+| 插件      | osgdb_mapinfo | 新增 | | MapInfo TAB/MAP 二进制读取 | P3；MAP 二进制需参考 MITAB/逆向，工作量大；建议先交付 MIF 文本格式 |
+| 插件      | osgdb_gml    | 新增 | | GML 要素读取 | P2；复用 rapidxml/现有 XML 扫描，先覆盖 Point/LineString/Polygon 与 srsName，输出 FeatureCollection；不引入 GDAL，CityGML 语义另议 |
+| 插件      | osgdb_wms    | 新增 | | WMS 客户端 | P2；GetCapabilities 用 rapidxml，GetMap 按 bbox 取图并复用 libhv/loadFileData；无新依赖，可与 WMTS 合并为 `osgdb_ogc` |
+| 插件      | osgdb_wmts   | 新增 | | WMTS 标准客户端 | P2；解析 KVP/REST Capabilities，复用 tms 的瓦片调度与 URL 模板；无新依赖 |
+| 插件      | osgdb_odbc   | 优化 | | 空间数据库连接器（PostGIS/Oracle Spatial/DB2/SAP HANA/SQL Server） | P2；扩展现有 ODBC 插件，通过各库 `ST_AsBinary`/`SDO_UTIL.TO_WKBGEOMETRY` 等取 WKB/EWKB 并转 FeatureCollection，运行时用各家 ODBC 驱动；不引入各数据库 SDK，PostGIS 可选 libpq（小） |
+| 插件      | osgdb_e57    | 新增 | | E57 点云读取 | P2；写 mini_e57：XML 头 + CompressedVector 位流，先支持 XYZ/强度/颜色，不做全景图；避免 libE57Format（依赖 Xerces-C 等较重组件） |
+| 插件      | osgdb_tms    | 优化 | | BingMaps 连接器 | P3；tms 增加 quadkey 模式与元数据请求（picojson 解析），复用 libhv；无新依赖 |
+| 插件      | osgdb_grib   | 新增 | | GRIB V1/V2 气象数据读取 | P3；先做 GRIB1/2 simple packing 的 mini 解码；JPEG2000 打包需 openjpeg（较大），PNG 打包可用已有 libpng，暂列外部可选 |
+| 插件      | osgdb_ecw    | 新增 | | ECW 影像读取 | P3；ECW 需商业 ERDAS ECW SDK，无法自研；只能作为可选外部依赖或走 GDAL ECW 插件 |
+| 插件      | osgdb_kml    | 优化 | | KML 剩余能力补齐 | P3；FeatureCollection/Feature 已接入 `readObject`/`readImage`（不是仅 OSG 原生节点）；剩余 Model 外链加载、gx:Track、NetworkLink 未做 |
 | —— | —— | —— | —— | **以下为复核后未见明显缺漏的历史完成项（未做运行时回归）** | —— |
 | 编译      |              | 新增     | 100%     | 支持 Static 编译流程 | 优先级：-；选项联动与静态插件注册机制齐全 |
 | 编译      |              | 新增     | 100%     | 支持 MinGW 编译流程 | 优先级：-；CMake 与 Setup.sh 分支齐备 |

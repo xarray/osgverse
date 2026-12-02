@@ -19,14 +19,6 @@ namespace osgVerseCtl1
     static osg::Vec4 srgbToLinear(const osg::Vec4& c)
     { return osg::Vec4(srgbToLinear(c.r()), srgbToLinear(c.g()), srgbToLinear(c.b()), c.a()); }
 
-    template<typename T> const T* Tile::data(const std::string& name, size_t& count) const
-    {
-        std::map<std::string, Section>::const_iterator itr = sections.find(name);
-        if (itr == sections.end() || itr->second.bytes == 0) { count = 0; return NULL; }
-        count = itr->second.length;
-        return reinterpret_cast<const T*>(&(buffer[0]) + headerBase + itr->second.offset);
-    }
-
     static unsigned int readU32LE(const unsigned char* p)
     {
         return (unsigned int)p[0] | ((unsigned int)p[1] << 8) | ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
