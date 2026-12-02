@@ -26,9 +26,11 @@ osg::ref_ptr<osg::Node> loadSubSplatFromXGrids2(const std::string& in, const osg
 osg::ref_ptr<osg::Node> loadSplatFromSOG(std::istream& in, const std::string& path, const std::string& ext,
                                          int vOffset, int vCount, osgVerse::GaussianGeometry::RenderMethod method, bool);
 
-// Spark RAD / RADC reader (SplatReaderRAD.cpp)
+// Spark RAD / RADC reader (SplatReaderRAD.cpp, requires zlib)
+#ifdef VERSE_3DGS_WITH_ZLIB
 bool readRadGaussians(std::istream& in, const std::string& prefix, bool includeLOD, size_t maxSplats,
                       gf::GaussianCloudIR& ir, std::string& error);
+#endif
 
 namespace
 {
@@ -149,6 +151,7 @@ public:
             }
             else if (ext == "rad" || ext == "radc")
             {
+#ifdef VERSE_3DGS_WITH_ZLIB
                 bool includeLOD = atoi(options->getPluginStringData("RADIncludeLOD").c_str()) > 0;
                 size_t maxSplats = (size_t)atoll(options->getPluginStringData("RADMaxSplats").c_str());
                 gf::GaussianCloudIR ir; std::string error;
@@ -162,6 +165,11 @@ public:
                     OSG_WARN << "[osgdb_3dgs] Failed to load Spark RAD data: " << error << std::endl;
                 if (geode->getNumDrawables() > 0) return geode.get();
                 return ReadResult::ERROR_IN_READING_FILE;
+#else
+                OSG_WARN << "[osgdb_3dgs] Spark RAD support requires zlib, which was not "
+                         << "available when this plugin was built." << std::endl;
+                return ReadResult::FILE_NOT_HANDLED;
+#endif
             }
 
 #if true

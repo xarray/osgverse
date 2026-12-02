@@ -39,8 +39,17 @@ FILE(GLOB_RECURSE BIM_READER_SOURCES CONFIGURE_DEPENDS
     "${BIM_READER_DIR}/src/rvt/*.cpp"
     "${BIM_READER_DIR}/src/dwg/*.cpp"
     "${BIM_READER_DIR}/src/dxf/*.cpp"
+    "${BIM_READER_DIR}/src/dgn/*.cpp"
+    "${BIM_READER_DIR}/src/sld/*.cpp"
+    "${BIM_READER_DIR}/src/catia/*.cpp"
     "${BIM_READER_DIR}/src/svf/*.cpp"
-    "${BIM_READER_DIR}/src/write/*.cpp")
+    "${BIM_READER_DIR}/src/write/*.cpp"
+    # Optional OpenCASCADE backend (STEP / IGES / booleans). We build the
+    # zero-dependency stubs (mirroring bim_reader's default BIM_WITH_OCCT=OFF);
+    # never GLOB the whole src/occt folder as it holds both real and stub
+    # implementations of the same symbols.
+    "${BIM_READER_DIR}/src/occt/OcctStub.cpp"
+    "${BIM_READER_DIR}/src/occt/OcctGeometryStub.cpp")
 
 # Applied to each plugin that compiles the bim_reader sources directly.
 # Keep the plain (non-keyword) TARGET_LINK_LIBRARIES signature because
