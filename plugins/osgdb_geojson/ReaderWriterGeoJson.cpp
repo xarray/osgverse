@@ -7,9 +7,11 @@
 #include <osgDB/FileUtils>
 #include <osgDB/Registry>
 #include <osgUtil/Tessellator>
+#include <sstream>
 
 #include <pipeline/Drawer2D.h>
 #include <readerwriter/FeatureDefinition.h>
+#include <readerwriter/Utilities.h>
 #include <mapbox/geojson.hpp>
 #include <mapbox/geojson/rapidjson.hpp>
 #include <mapbox/geometry.hpp>
@@ -143,46 +145,13 @@ public:
     }
 
     virtual ReadResult readObject(const std::string& path, const Options* options) const
-    {
-        std::string ext; std::string fileName = getRealFileName(path, ext);
-        if (fileName.empty()) return ReadResult::FILE_NOT_HANDLED;
-
-        osg::ref_ptr<Options> lOptions = options ?
-            static_cast<Options*>(options->clone(osg::CopyOp::SHALLOW_COPY)) : new Options;
-        lOptions->setPluginStringData("STREAM_FILENAME", osgDB::getSimpleFileName(fileName));
-
-        std::ifstream in(fileName, std::ios::in | std::ios::binary);
-        if (!in) return ReadResult::FILE_NOT_HANDLED;;
-        return readObject(in, lOptions.get());
-    }
+    { return readFileByMode(path, options, 0); }
 
     virtual ReadResult readNode(const std::string& path, const Options* options) const
-    {
-        std::string ext; std::string fileName = getRealFileName(path, ext);
-        if (fileName.empty()) return ReadResult::FILE_NOT_HANDLED;
-
-        osg::ref_ptr<Options> lOptions = options ?
-            static_cast<Options*>(options->clone(osg::CopyOp::SHALLOW_COPY)) : new Options;
-        lOptions->setPluginStringData("STREAM_FILENAME", osgDB::getSimpleFileName(fileName));
-
-        std::ifstream in(fileName, std::ios::in | std::ios::binary);
-        if (!in) return ReadResult::FILE_NOT_HANDLED;;
-        return readNode(in, lOptions.get());
-    }
+    { return readFileByMode(path, options, 1); }
 
     virtual ReadResult readImage(const std::string& path, const Options* options) const
-    {
-        std::string ext; std::string fileName = getRealFileName(path, ext);
-        if (fileName.empty()) return ReadResult::FILE_NOT_HANDLED;
-
-        osg::ref_ptr<Options> lOptions = options ?
-            static_cast<Options*>(options->clone(osg::CopyOp::SHALLOW_COPY)) : new Options;
-        lOptions->setPluginStringData("STREAM_FILENAME", osgDB::getSimpleFileName(fileName));
-
-        std::ifstream in(fileName, std::ios::in | std::ios::binary);
-        if (!in) return ReadResult::FILE_NOT_HANDLED;
-        return readImage(in, lOptions.get());
-    }
+    { return readFileByMode(path, options, 2); }
 
     virtual ReadResult readObject(std::istream& fin, const Options* options) const
     {
@@ -313,17 +282,51 @@ public:
     }
 
 protected:
+    ReadResult readFileByMode(const std::string& path, const Options* options, int mode) const
+    {
+        std::string ext; std::string fileName = getRealFileName(path, ext);
+        if (fileName.empty()) return ReadResult::FILE_NOT_HANDLED;
+
+        osg::ref_ptr<Options> lOptions = options ?
+            static_cast<Options*>(options->clone(osg::CopyOp::SHALLOW_COPY)) : new Options;
+        std::string streamName = fileName;
+        if (ext == "gz" || ext == "xz") streamName = osgDB::getNameLessExtension(streamName);
+        lOptions->setPluginStringData("STREAM_FILENAME", osgDB::getSimpleFileName(streamName));
+
+        // Read the whole file so gzip/xz containers can be decompressed transparently
+        std::vector<unsigned char> rawData = osgVerse::loadFileData(fileName);
+        std::vector<unsigned char> data;
+        if (rawData.empty() || !osgVerse::decompressData(rawData.data(), rawData.size(), data))
+            return ReadResult::FILE_NOT_HANDLED;
+
+        std::istringstream in(std::string(reinterpret_cast<const char*>(data.data()), data.size()));
+        switch (mode)
+        {
+        case 0: return readObject(in, lOptions.get());
+        case 2: return readImage(in, lOptions.get());
+        default: return readNode(in, lOptions.get());
+        }
+    }
+
     std::string getRealFileName(const std::string& path, std::string& ext) const
     {
         std::string fileName(path); ext = osgDB::getLowerCaseFileExtension(path);
-        if (!acceptsExtension(ext)) return "";
 
+        // Pseudo path example: Beijing.osm.geojson.xz.verse_geojson
         bool usePseudo = (ext == "verse_geojson");
         if (usePseudo)
         {
             fileName = osgDB::getNameLessExtension(path);
-            ext = osgDB::getFileExtension(fileName);
+            ext = osgDB::getLowerCaseFileExtension(fileName);
         }
+
+        if (ext == "gz" || ext == "xz")
+        {
+            std::string baseExt = osgDB::getLowerCaseFileExtension(osgDB::getNameLessExtension(fileName));
+            if (baseExt != "geojson" && baseExt != "json" && baseExt != "fgb") return "";
+            return fileName;
+        }
+        if (!acceptsExtension(ext)) return "";
         return fileName;
     }
 };

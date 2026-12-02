@@ -1,3 +1,9 @@
+# Test data (BBBike publishes OSM extracts as zipped Shapefile layers):
+#   https://download.bbbike.org/osm/bbbike/Beijing/
+# Download Beijing.osm.shp.zip, unzip it, then load one layer:
+#   osgviewer roads.shp.verse_shp
+#   osgviewer --image roads.shp.verse_shp
+
 SET(LIB_NAME osgdb_verse_shp)
 SET(LIBRARY_FILES
     ReaderWriterSHP.cpp

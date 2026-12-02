@@ -15,7 +15,9 @@ SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES}
     OrbitObjectManipulator.cpp MeshInternalOptimizer.cpp TextureReprojector.cpp
     OsgbTileCreator.cpp GaussianTileCreator.cpp VectorTileCreator.cpp
     SaveScene3dtiles.cpp
-    MimeTypes.cpp GLEnums.cpp Utilities.cpp UtilitiesEx.cpp
+    MimeTypes.cpp GLEnums.cpp Utilities.cpp UtilitiesEx.cpp XzDecode.cpp
+    # LZMA SDK decoder (public domain) used by decompressXz() for .xz containers
+    ../3rdparty/lzma/LzmaDec.c ../3rdparty/lzma/Lzma2Dec.c
 )
 
 IF(VERSE_USE_OHOS)
@@ -62,7 +64,7 @@ IF(VERSE_USE_WEBGPU)
     SET(LIBRARY_FILES ${LIBRARY_FILES} GraphicsWindowWGPU.cpp)
 ENDIF(VERSE_USE_WEBGPU)
 
-INCLUDE_DIRECTORIES(../3rdparty/libhv ../3rdparty/libhv/all
+INCLUDE_DIRECTORIES(../3rdparty ../3rdparty/libhv ../3rdparty/libhv/all
                     ../3rdparty/stb ../3rdparty/rapidjson ../helpers/toolchain_builder)
 ADD_DEFINITIONS(-DVERSE_RW_LIBRARY -DKHRONOS_STATIC -DHV_STATICLIB
                 -DIDXTYPEWIDTH=32 -DREALTYPEWIDTH=32)  # METIS

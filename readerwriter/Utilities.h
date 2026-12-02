@@ -371,6 +371,15 @@ namespace osgVerse
                                                    const std::vector<unsigned char>& raw);
     };
 
+    /** Decompress an .xz stream composed of LZMA2-filtered blocks */
+    OSGVERSE_RW_EXPORT bool decompressXz(const unsigned char* data, size_t size,
+                                         std::vector<unsigned char>& output);
+
+    /** Decompress gzip (RFC1952) or xz data based on magic bytes. Uncompressed
+        input is copied to output unchanged. Returns false on corrupt data. */
+    OSGVERSE_RW_EXPORT bool decompressData(const void* data, size_t size,
+                                           std::vector<unsigned char>& output);
+
     /** Client wrapper working with osgVerse Python server (multimodel_server.py) */
     class OSGVERSE_RW_EXPORT MultiModelClient : public osg::Referenced
     {

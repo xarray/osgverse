@@ -632,7 +632,27 @@ static bool gzipInflateRaw(const std::vector<unsigned char>& in, std::vector<uns
     return ok;
 }
 
-static std::vector<unsigned char> gzipDeflateRaw(const std::vector<unsigned char>& raw)
+bool osgVerse::decompressData(const void* data, size_t size, std::vector<unsigned char>& output)
+    {
+        output.clear();
+        const unsigned char* bytes = static_cast<const unsigned char*>(data);
+        if (!bytes || size == 0) return false;
+
+        if (size >= 6 && bytes[0] == 0xfd && bytes[1] == 0x37 && bytes[2] == 0x7a &&
+            bytes[3] == 0x58 && bytes[4] == 0x5a && bytes[5] == 0x00)
+            return decompressXz(bytes, size, output);
+
+        if (size >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b)
+        {
+            std::vector<unsigned char> input(bytes, bytes + size);
+            return gzipInflateRaw(input, output);
+        }
+
+        output.assign(bytes, bytes + size);
+        return true;
+    }
+
+    static std::vector<unsigned char> gzipDeflateRaw(const std::vector<unsigned char>& raw)
 {
     std::vector<unsigned char> out;
     mz_stream s; memset(&s, 0, sizeof(s));

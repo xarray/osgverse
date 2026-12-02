@@ -1,3 +1,10 @@
+# Test data (BBBike publishes Shortbread PMTiles with MVT tiles):
+#   https://download.bbbike.org/osm/bbbike/Beijing/
+# Download Beijing.osm.pmtiles-shortbread.zip, unzip it, then read a tile
+# (path order is z-x-y with XYZ row numbers):
+#   osgviewer pmtiles:///path/Beijing.pmtiles/14-13506-6191.mvt
+#   osgviewer --image pmtiles:///path/Beijing.pmtiles/14-13506-6191.mvt
+
 SET(LIB_NAME osgdb_verse_pmtiles)
 SET(LIBRARY_FILES
     ReaderWriterPmTiles.cpp

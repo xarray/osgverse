@@ -350,6 +350,52 @@ Note: `osgVerse_Test_Physics_Basic` etc. only build when their optional deps
 (Bullet/FFmpeg/Draco) are found; missing targets usually mean a dep was not
 detected, not a build failure.
 
+### Real-world Geodata Test Files (BBBike)
+
+BBBike publishes ready-to-use OSM extracts in many formats and is the preferred
+source for exercising the geodata plugins:
+
+```
+https://download.bbbike.org/                       # index of all extracts
+https://download.bbbike.org/osm/bbbike/Beijing/    # one city, every format
+```
+
+Useful files and the plugin each one targets:
+
+| File | Plugin / notes |
+| --- | --- |
+| `Beijing.osm.pbf` | `osgdb_osm`, read directly |
+| `Beijing.osm.gz` | `osgdb_osm`; gzip is decompressed internally |
+| `Beijing.osm.geojson.xz` | `osgdb_geojson`; xz is decompressed internally |
+| `Beijing.osm.shp.zip` | `osgdb_shp`; unzip and load an individual `.shp` layer |
+| `Beijing.osm.mbtiles-shortbread.zip` | `osgdb_mbtiles` + `osgdb_mvt`, tile protocol |
+| `Beijing.osm.pmtiles-shortbread.zip` | `osgdb_pmtiles` + `osgdb_mvt`, tile protocol |
+| `Beijing.osm.csv.xz` | plain TSV dump, no plugin (useful for custom parsing tests) |
+
+Compressed inputs are read through the pseudo extension so OSG selects the right
+plugin first (`osgviewer Beijing.osm.gz.verse_osm`,
+`osgviewer Beijing.osm.geojson.xz.verse_geojson`). `osgVerse::decompressData()`
+in `readerwriter/Utilities.h` handles gzip and xz transparently.
+
+Tile access uses a `z-x-y` suffix with XYZ (slippy-map) row numbers, e.g.
+`mbtiles:///data/Beijing.mbtiles/14-13506-6191.mvt` or
+`pmtiles:///data/Beijing.pmtiles/14-13506-6191.mvt`. MBTiles stores the row as
+TMS internally; the plugin converts it automatically (`TileRowOrder=XYZ` reads
+files written by old osgVerse versions).
+
+**Hidden pitfall:** OSG picks a plugin from the file extension (`.pbf` maps to
+`osgdb_pbf`, not to this repo's `osgdb_verse_osm`). Before calling
+`osgDB::readNodeFile`/`readImageFile` on `Beijing.osm.pbf`, either load the
+library explicitly:
+
+```cpp
+osgDB::Registry::instance()->loadLibrary("/path/to/osgdb_verse_osm.so");
+osgDB::readImageFile("Beijing.osm.pbf");
+```
+
+or use the pseudo-extension registered by the plugin, `verse_osm` (same trick
+applies to the other `verse_*` plugins).
+
 ### Verifying Rendering Changes (Agent Workflow)
 
 Rendering work must be **run and inspected**, not only compiled: the pipeline is

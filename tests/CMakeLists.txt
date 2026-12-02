@@ -60,6 +60,13 @@ ENDIF()
 
 IF(NOT VERSE_USE_EXTERNAL_GLES)
     NEW_TEST(osgVerse_Test_Compressing compressing_test.cpp)
+    NEW_TEST(osgVerse_Test_OSM_Parser osm_parser_test.cpp)
+    TARGET_INCLUDE_DIRECTORIES(osgVerse_Test_OSM_Parser PRIVATE ${CMAKE_SOURCE_DIR}/plugins/osgdb_osm)
+    TARGET_SOURCES(osgVerse_Test_OSM_Parser PRIVATE
+        ${CMAKE_SOURCE_DIR}/plugins/osgdb_osm/mini_osm/osm_reader.cpp
+        ${CMAKE_SOURCE_DIR}/plugins/osgdb_osm/mini_osm/osm_xml.cpp
+        ${CMAKE_SOURCE_DIR}/plugins/osgdb_osm/mini_osm/osm_pbf.cpp
+        ${CMAKE_SOURCE_DIR}/plugins/osgdb_osm/mini_osm/miniz_impl.cpp)
     NEW_TEST(osgVerse_Test_Thread hybrid_thread_test.cpp)
     NEW_TEST(osgVerse_Test_Volume_Rendering volume_rendering_test.cpp)
     NEW_TEST(osgVerse_Test_Auto_LOD auto_lod_test.cpp)

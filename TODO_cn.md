@@ -55,6 +55,7 @@
 | 渲染      | pipeline     | 除虫     | 75%     | GLSL 1.2 / Core Profile / WebGL 的 shader 兼容层 | P2；原 100% 降级；ShaderLibrary 的 VERSE_* 宏覆盖主体，poi_symbols 两个 shader 已于 2026-11-17 改用 VERSE_TEX2D 与 VERSE_INSTANCE_ID 适配（含 GLSL120 的 gl_InstanceIDARB 回退）；`particles.vert.glsl:33` 仍裸用 gl_InstanceID，同类低端卡/WebGL1 风险待处理 |
 | 编译      |              | 新增     | 80%     | backward-cpp 自动打印崩溃堆栈 | P2；原 100% 降级；头文件已引入且部分测试启用，但 viewer/editor 等主程序未见统一接入，不是"自动全局" |
 | 数据读写  | readerwriter | 优化     | 60%     | 自动检查输入几何体正确性并优化 | P2；原 100% 降级；有 `MeshInternalOptimizer` 与固定功能优化，但无统一自动入口，Web 插件中相关调用被注释 |
+| 插件      | osgdb_gpkg   | 新增     |         | GeoPackage 要素数据读取插件 | P2；复用内置 sqlite3，解析 `gpkg_contents`/`geometry_columns` 与 GPKG geometry BLOB（WKB），按 SRS（EPSG:4326/3857）转换；测试数据可用 BBBike 的 `Beijing.osm.geopackage.zip` |
 | 辅助工具  | helpers      | 优化     | 80%     | Unity 导出插件第一版 | P2；原 100% 降级；几何/PBR 已实现，但 `SceneExporter.cs:113` 坐标手性 FIXME，camera/collider 仍 TODO |
 | 插件      | osgdb_pbrlayout | 除虫   | 80%     | 伪插件自动替换 PBR 贴图顺序 | P2；原 100% 降级；ORM 分量只取其一有 FIXME（ReaderWriterPBRLayout.cpp:169），奇数参数串可能越界读 p[j+1]（:194） |
 | 渲染      | pipeline     | 除虫     |         | HBAO 法线花斑、小物件 AO 噪声、简单几何光照异常边界线 | P2；三条均未见修复代码，当前 AO 是 SSAO（`std_ssao.frag.glsl`），Bloom 也仍沿用旧模糊方案 |

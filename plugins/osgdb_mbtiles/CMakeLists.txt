@@ -1,3 +1,12 @@
+# Test data (BBBike publishes Shortbread MBTiles with MVT tiles):
+#   https://download.bbbike.org/osm/bbbike/Beijing/
+# Download Beijing.osm.mbtiles-shortbread.zip, unzip it, then read a tile
+# (path order is z-x-y with XYZ row numbers):
+#   osgviewer mbtiles:///path/Beijing.mbtiles/14-13506-6191.mvt
+#   osgviewer --image mbtiles:///path/Beijing.mbtiles/14-13506-6191.mvt
+# For MBTiles written by old osgVerse versions (XYZ rows stored directly),
+# append -O "TileRowOrder=XYZ".
+
 SET(LIB_NAME osgdb_verse_mbtiles)
 SET(LIBRARY_FILES
     ReaderWriterMBTiles.cpp

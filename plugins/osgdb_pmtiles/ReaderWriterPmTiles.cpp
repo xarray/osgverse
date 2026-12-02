@@ -784,6 +784,7 @@ public:
         supportsOption("PrintMetaData", "Print header and JSON metadata when reading: default 0");
         supportsOption("PrintTileList", "Print all addressed tiles when reading: default 0");
 
+        // Tile paths use z-x-y with XYZ (slippy-map) rows, e.g. 14-13506-6191.
         // Examples:
         // - Reading: osgviewer pmtiles://D:/x.pmtiles/0-0-x   (or D:/x.pmtiles/0-0-x.verse_pmtiles)
         // - Reading one tile: osgconv pmtiles://D:/x.pmtiles/3-5-2.png out.png

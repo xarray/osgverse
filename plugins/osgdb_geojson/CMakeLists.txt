@@ -1,3 +1,9 @@
+# Test data (BBBike publishes OSM extracts as GeoJSON):
+#   https://download.bbbike.org/osm/bbbike/Beijing/
+# Download Beijing.osm.geojson.xz (xz is decompressed internally) and run:
+#   osgviewer Beijing.osm.geojson.xz.verse_geojson
+#   osgviewer --image Beijing.osm.geojson.xz.verse_geojson
+
 SET(LIB_NAME osgdb_verse_geojson)
 SET(LIBRARY_FILES
     ReaderWriterGeoJson.cpp

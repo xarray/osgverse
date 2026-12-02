@@ -73,7 +73,8 @@ public:
     ReaderWriterMb()
     {
         supportsProtocol("mbtiles", "Read from Sqlite database with mbtiles support.");
-        supportsOption("Separator", "Separator of XYZ tile numbers. Default: '-' (x-y-z)");
+        supportsOption("Separator", "Separator of tile numbers. Default: '-' (z-x-y)");
+        supportsOption("TileRowOrder", "Row order of the stored tile_row: TMS (default, MBTiles spec) or XYZ (legacy osgVerse output)");
         supportsOption("TileSetName", "Set tile set name");
         supportsOption("TileDataType", "Set tile set data type. Default: Image");
         supportsOption("TileSetDescription", "Set tile set description");
@@ -259,8 +260,17 @@ public:
 
         std::vector<std::string> tileNums; osgDB::split(keyName, tileNums, sep);
         if (tileNums.size() < 3) return ReadResult::ERROR_IN_READING_FILE;
-        else if (!readTile(db, tileNums[0], tileNums[1], tileNums[2], value)) return ReadResult::FILE_NOT_FOUND;
-        else buffer.write(value.data(), value.length());
+
+        // The public path always uses XYZ rows; the file may store them as TMS (spec)
+        std::string row = toStorageRow(tileNums[2], atoi(tileNums[0].c_str()), storageRowIsTms(options));
+        if (!readTile(db, tileNums[0], tileNums[1], row, value)) return ReadResult::FILE_NOT_FOUND;
+
+        // Vector tiles are often stored gzip-compressed (Shortbread, etc.)
+        std::vector<unsigned char> tileData;
+        if (osgVerse::decompressData(value.data(), value.size(), tileData) && !tileData.empty())
+            buffer.write(reinterpret_cast<const char*>(tileData.data()), tileData.size());
+        else
+            buffer.write(value.data(), value.length());
 
         // Load by other readerwriter
         osg::ref_ptr<Options> lOptions = options ?
@@ -320,7 +330,9 @@ public:
 
         std::vector<std::string> tileNums; osgDB::split(keyName, tileNums, sep);
         if (tileNums.size() < 3) return WriteResult::ERROR_IN_WRITING_FILE;
-        return writeTile(db, tileNums[0], tileNums[1], tileNums[2], requestBuffer.str());
+
+        std::string row = toStorageRow(tileNums[2], atoi(tileNums[0].c_str()), storageRowIsTms(options));
+        return writeTile(db, tileNums[0], tileNums[1], row, requestBuffer.str());
     }
 
     sqlite3* getOrCreateDatabase(const std::string& name, const osgDB::Options* opt, bool createdIfMissing) const
@@ -350,7 +362,7 @@ public:
                     std::string printedStr2 = opt->getPluginStringData("PrintTileList");
                     if (printedStr2 == "true" || atoi(printedStr2.c_str()) > 0)
                     {
-                        std::vector<std::string> tiles = listTiles(db);
+                        std::vector<std::string> tiles = listTiles(db, storageRowIsTms(opt));
                         for (size_t i = 0; i < tiles.size(); ++i)
                             std::cout << "Mbtiles tile " << (i + 1) << "/" << tiles.size()
                                       << ": " << tiles[i] << "\n";
@@ -408,6 +420,20 @@ public:
     {
         DatabaseMap::iterator itr = _dbMap.find(name);
         if (itr != _dbMap.end()) { sqlite3_close(itr->second); _dbMap.erase(itr); }
+    }
+
+    static bool storageRowIsTms(const osgDB::Options* options)
+    {
+        if (!options) return true;
+        std::string order = osgDB::convertToLowerCase(options->getPluginStringData("TileRowOrder"));
+        return order != "xyz";
+    }
+
+    static std::string toStorageRow(const std::string& xyzRow, int z, bool storageIsTms)
+    {
+        if (!storageIsTms) return xyzRow;
+        long long flipped = (1LL << z) - 1 - atoi(xyzRow.c_str());
+        return std::to_string(flipped);
     }
 
     static bool findTile(sqlite3* db, const std::string& x,
@@ -468,20 +494,24 @@ public:
         return WriteResult::FILE_SAVED;
     }
 
+    struct TileListData { std::vector<std::string>* result; bool storageIsTms; };
     static int listTilesCallback(void* rawPtr, int argc, char** argv, char** colName)
     {
-        std::vector<std::string>* result = (std::vector<std::string>*)rawPtr;
+        TileListData* data = (TileListData*)rawPtr;
         std::string sep("-"); if (argc < 3) return 0;
         if (argv[0] == NULL || argv[1] == NULL || argv[2] == NULL) return 0;
-        result->push_back(argv[0] + sep + argv[1] + sep + argv[2]); return 0;
+        int z = atoi(argv[0]), row = atoi(argv[2]);
+        if (data->storageIsTms) row = (int)((1LL << z) - 1 - row);  // report XYZ rows
+        data->result->push_back(std::string(argv[0]) + sep + argv[1] + sep + std::to_string(row));
+        return 0;
     }
 
-    static std::vector<std::string> listTiles(sqlite3* db)
+    static std::vector<std::string> listTiles(sqlite3* db, bool storageIsTms)
     {
-        std::vector<std::string> result;
+        std::vector<std::string> result; TileListData data = { &result, storageIsTms };
         int rc = sqlite3_exec(
             db, "SELECT zoom_level, tile_column, tile_row FROM tiles;",
-            ReaderWriterMb::listTilesCallback, &result, NULL);
+            ReaderWriterMb::listTilesCallback, &data, NULL);
         return result;
     }
 
