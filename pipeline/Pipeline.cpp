@@ -1083,9 +1083,11 @@ namespace osgVerse
         // Enable the osg_* uniforms that the shaders will use in GL3/GL4 and GLES2/3. On a
         // compatibility profile the fixed-function inputs (gl_Vertex, gl_ModelViewMatrix...) are
         // kept instead, which keeps the rendering identical to the legacy GLSL 120 path even when
-        // the shaders are compiled with a higher #version (see ShaderLibrary::createShaderDefinitions)
-#if defined(OSG_GL3_AVAILABLE) || defined(OSG_GLES3_AVAILABLE)
-        if (_glContextVersion >= 300 || _glslTargetVersion >= 140)
+        // the shaders are compiled with a higher #version (see ShaderLibrary::createShaderDefinitions).
+        // isAliasedVertexIO() is shared with ShaderLibrary so the state setup and the injected
+        // shader declarations can never disagree; set g_forceAliasedVertexIO to override it on
+        // compatibility builds
+        if (osgVerse::isAliasedVertexIO(_glContextVersion, _glslTargetVersion))
         {
             osg::State* state = _stageContext->getState();
             state->setUseModelViewAndProjectionUniforms(true);
@@ -1117,7 +1119,6 @@ namespace osgVerse
                     state->getCurrentVertexArrayState()->assignVertexAttribArrayDispatcher(base + 3);
             }
         }
-#endif
     }
 
     void Pipeline::clearStagesFromView(osgViewer::View* view, osg::Camera* mainCam)

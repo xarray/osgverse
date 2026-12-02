@@ -12,6 +12,23 @@ namespace osgVerse
 {
     class Pipeline;
 
+    /** Global switch controlling whether vertex shaders use the osg_* aliased vertex inputs and
+        matrix uniforms instead of the fixed-function gl_Vertex/gl_ModelViewMatrix ones.
+        - GL3 / GLES3 builds ignore it and always use osg_* whenever the runtime versions allow it.
+        - Compatibility (GL1/GL2) builds default to false (fixed-function gl_*). Set it to true
+          before creating the Pipeline / shader programs so legacy shaders that use
+          osg_ModelViewProjectionMatrix and friends keep working on a modern driver.
+        Both the Pipeline state setup and ShaderLibrary's injected declarations read it through
+        isAliasedVertexIO(), so setting this one variable keeps the two in sync.
+    */
+    extern bool g_forceAliasedVertexIO;
+
+    /** Returns true when vertex shaders should use the osg_* aliased vertex inputs and matrix
+        uniforms. On GL3/GLES3 builds this is true whenever the runtime GL/GLSL versions allow it;
+        on compatibility builds it follows g_forceAliasedVertexIO.
+    */
+    bool isAliasedVertexIO(int glVer, int glslVer);
+
     class ShaderLibrary : public osg::Referenced
     {
     public:

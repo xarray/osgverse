@@ -9,6 +9,21 @@
 #include <sstream>
 using namespace osgVerse;
 
+bool osgVerse::g_forceAliasedVertexIO = false;
+
+bool osgVerse::isAliasedVertexIO(int glVer, int glslVer)
+{
+    if (glVer < 300 || glslVer < 140) return false;
+#if defined(OSG_GL3_AVAILABLE) || defined(OSG_GLES3_AVAILABLE)
+    return true;
+#else
+    // Compatibility (GL1/GL2) builds normally use the fixed-function gl_* inputs. Setting the
+    // global switch restores the legacy behaviour, where a modern driver allowed osg_* aliasing
+    // even on such a build, so old shaders written against osg_ModelViewProjectionMatrix keep working
+    return osgVerse::g_forceAliasedVertexIO;
+#endif
+}
+
 static std::string trimString(const std::string& str)
 {
     if (!str.size()) return str;
@@ -195,12 +210,10 @@ void ShaderLibrary::createShaderDefinitions(osg::Shader& shader, int glVer, int 
         // driver is compiled with a modern #version (which is what the light module needs for its
         // texture buffers, see isTextureBufferSupported()), while still using gl_Vertex,
         // gl_ModelViewMatrix and friends, so that the rendering stays identical to the legacy
-        // GLSL 120 path
-#if defined(OSG_GL3_AVAILABLE) || defined(OSG_GLES3_AVAILABLE)
-        const bool aliasedVertexIO = (glVer >= 300 && glslVer >= 140);
-#else
-        const bool aliasedVertexIO = false;
-#endif
+        // GLSL 120 path. On compatibility builds set the global g_forceAliasedVertexIO to true to
+        // opt back into the osg_* path for legacy shaders; keep this in sync with the Pipeline
+        // state setup through isAliasedVertexIO()
+        const bool aliasedVertexIO = isAliasedVertexIO(glVer, glslVer);
         if (aliasedVertexIO)
         {
             m_mvp = "osg_ModelViewProjectionMatrix"; m_mv = "osg_ModelViewMatrix";
