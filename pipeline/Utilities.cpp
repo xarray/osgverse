@@ -390,6 +390,18 @@ namespace osgVerse
         regObject->addFileExtensionAlias("dwg", "verse_bim");
         regObject->addFileExtensionAlias("dxf", "verse_bim");
         regObject->addFileExtensionAlias("svf", "verse_bim");
+        regObject->addFileExtensionAlias("dgn", "verse_bim");
+        regObject->addFileExtensionAlias("sldprt", "verse_bim");
+        regObject->addFileExtensionAlias("sldasm", "verse_bim");
+        regObject->addFileExtensionAlias("slddrw", "verse_bim");
+        regObject->addFileExtensionAlias("catpart", "verse_bim");
+        regObject->addFileExtensionAlias("catproduct", "verse_bim");
+        regObject->addFileExtensionAlias("catdrawing", "verse_bim");
+        regObject->addFileExtensionAlias("step", "verse_bim");
+        regObject->addFileExtensionAlias("stp", "verse_bim");
+        regObject->addFileExtensionAlias("p21", "verse_bim");
+        regObject->addFileExtensionAlias("iges", "verse_bim");
+        regObject->addFileExtensionAlias("igs", "verse_bim");
 #if defined(VERSE_WASM) || defined(VERSE_ANDROID) || defined(VERSE_IOS)
         regObject->addFileExtensionAlias("png", "verse_image");
         regObject->addFileExtensionAlias("psd", "verse_image");

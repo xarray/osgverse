@@ -798,6 +798,18 @@ public:
         supportsExtension("dwg", "AutoCAD drawing format");
         supportsExtension("dxf", "AutoCAD interchange format");
         supportsExtension("svf", "Autodesk SVF (LMV) scene package");
+        supportsExtension("dgn", "MicroStation DGN (V8 compound file / legacy V7 ISFF)");
+        supportsExtension("sldprt", "SolidWorks part (container/properties; B-rep not decoded)");
+        supportsExtension("sldasm", "SolidWorks assembly (container/properties; B-rep not decoded)");
+        supportsExtension("slddrw", "SolidWorks drawing (container/properties; B-rep not decoded)");
+        supportsExtension("catpart", "CATIA V5 part (container/properties; B-rep not decoded)");
+        supportsExtension("catproduct", "CATIA V5 product (container/properties; B-rep not decoded)");
+        supportsExtension("catdrawing", "CATIA V5 drawing (container/properties; B-rep not decoded)");
+        supportsExtension("step", "STEP Part 21 (requires the OpenCASCADE backend)");
+        supportsExtension("stp", "STEP Part 21 (requires the OpenCASCADE backend)");
+        supportsExtension("p21", "STEP Part 21 exchange file (requires the OpenCASCADE backend)");
+        supportsExtension("iges", "IGES (requires the OpenCASCADE backend)");
+        supportsExtension("igs", "IGES (requires the OpenCASCADE backend)");
         supportsExtension("glb", "glTF 2.0 binary (write)");
         supportsOption("NoGeometry", "Skip geometry on read. Default: 0");
         supportsOption("NoProperties", "Skip property sets on read/write. Default: 0");
@@ -1094,7 +1106,11 @@ protected:
     {
         return ext == "ifc" || ext == "ifczip" || ext == "nwc" || ext == "nwd" ||
                ext == "nwf" || ext == "rvt" || ext == "rfa" || ext == "dwg" ||
-               ext == "dxf" || ext == "svf" || ext == "verse_bim";
+               ext == "dxf" || ext == "svf" || ext == "verse_bim" ||
+               ext == "dgn" || ext == "sldprt" || ext == "sldasm" || ext == "slddrw" ||
+               ext == "catpart" || ext == "catproduct" || ext == "catdrawing" ||
+               ext == "step" || ext == "stp" || ext == "p21" ||
+               ext == "iges" || ext == "igs";
     }
 };
 

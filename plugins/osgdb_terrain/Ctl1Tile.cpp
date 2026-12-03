@@ -3,8 +3,10 @@
 #include <osg/Math>
 #include <osg/Geometry>
 #include <osg/Geode>
+#include <osg/Texture2D>
 #include <osgUtil/SmoothingVisitor>
 #include "Ctl1Tile.h"
+#include <cfloat>
 #include <cstring>
 #include <sstream>
 #include <algorithm>
@@ -231,6 +233,196 @@ namespace osgVerseCtl1
         return geom;
     }
 
+    // ---- procedural ground materials (the client's GND_GLSL / GT13 / GM28) -----
+    // The client ground is a fully procedural fragment shader; we reproduce its
+    // visual content in two layers that need NO shader changes, because the
+    // standard gbuffer already computes diffuse = tex(uv0) * color:
+    //  - a low-frequency "mill-and-pave lot" field modulating the vertex colours:
+    //    80 m block faces laid on the Manhattan grid axes (MG_A/MG_B), log-uniform
+    //    in [1/amp, amp] so the calibrated mean tone is held exactly (GT13);
+    //  - tileable grain textures generated on the CPU and normalized per channel
+    //    to a mean of 1.0 (GM28's mean-preserving detail), bound to the standard
+    //    DiffuseMap/ShininessMap units with planar world-space UVs, which makes
+    //    them seamless across tiles and lets the mip chain average the grain away
+    //    so the far field keeps its calibrated tone.
+    // POM / normal-map relief is deliberately not ported yet.
+
+    static unsigned int procHash(unsigned int x)
+    {
+        x += 0x9E3779B9u; x ^= x >> 16;
+        x *= 0x85EBCA6Bu; x ^= x >> 13;
+        x *= 0xC2B2AE35u; x ^= x >> 16;
+        return x;
+    }
+    static unsigned int procHash2(unsigned int a, unsigned int b, unsigned int seed)
+    { return procHash(a ^ procHash(b + seed)); }
+    static float procRand(unsigned int a, unsigned int b, unsigned int seed)
+    { return (procHash2(a, b, seed) & 0xFFFFFFu) / 16777215.0f; }
+
+    // Negative lattice coordinates wrap consistently through the unsigned cast
+    static float procNoise(float x, float y, unsigned int seed)
+    {
+        float fx = floorf(x), fy = floorf(y);
+        float u = (x - fx) * (x - fx) * (3.0f - 2.0f * (x - fx));
+        float w = (y - fy) * (y - fy) * (3.0f - 2.0f * (y - fy));
+        float n00 = procRand((unsigned int)(int)fx, (unsigned int)(int)fy, seed);
+        float n10 = procRand((unsigned int)(int)fx + 1u, (unsigned int)(int)fy, seed);
+        float n01 = procRand((unsigned int)(int)fx, (unsigned int)(int)fy + 1u, seed);
+        float n11 = procRand((unsigned int)(int)fx + 1u, (unsigned int)(int)fy + 1u, seed);
+        return (n00 * (1.0f - u) + n10 * u) * (1.0f - w) + (n01 * (1.0f - u) + n11 * u) * w;
+    }
+    static float procFbm(float x, float y, unsigned int seed, int oct)
+    {
+        float sum = 0.0f, amp = 1.0f, norm = 0.0f;
+        for (int i = 0; i < oct; ++i)
+        {
+            sum += procNoise(x, y, seed + (unsigned int)i * 37u) * amp;
+            norm += amp; x = x * 2.03f + 11.3f; y = y * 2.03f + 7.7f; amp *= 0.55f;
+        }
+        return sum / norm;
+    }
+
+    // The lot field: 80 m block faces on the street grid, mean-preserving
+    static double lotScale(double wx, double wy, double pitch, unsigned int seed, double amp)
+    {
+        if (amp <= 1.0001) return 1.0;
+        const double AX = 0.8744, AY = 0.4853;  // MG_A; MG_B is (-AY, AX)
+        double gA = wx * AX + wy * AY;
+        double gB = wx * (-AY) + wy * AX;
+        long long cA = (long long)floor(gA / pitch), cB = (long long)floor(gB / pitch);
+        double u = procRand((unsigned int)cA, (unsigned int)cB, seed);
+        return exp((u * 2.0 - 1.0) * log(amp));
+    }
+
+    // Grain textures: kind 1 asphalt (2 m), 2 concrete + joint (4 m),
+    // 3 lawn clumps (2.5 m), 4 urban soil (2 m); and their roughness maps
+    // (ShininessMap: r occlusion, g roughness, b metallic)
+    static osg::Image* makeGrainImage(int kind)
+    {
+        const int N = 512;
+        osg::ref_ptr<osg::Image> img = new osg::Image;
+        img->allocateImage(N, N, 1, GL_RGB, GL_UNSIGNED_BYTE);
+        std::vector<double> mean(3, 0.0);
+        unsigned char* data = img->data();
+        for (int y = 0; y < N; ++y)
+            for (int x = 0; x < N; ++x)
+            {
+                float px = (float)x, py = (float)y;
+                float r = 1.0f, g = 1.0f, b = 1.0f;
+                switch (kind)
+                {
+                case 1:  // asphalt: aggregate chips over a fbm weathering base
+                    {
+                        float mid = procFbm(px * 0.018f, py * 0.018f, 31u, 4);
+                        float v = 0.86f + 0.28f * mid;
+                        v *= 0.92f + 0.16f * procRand((unsigned int)x, (unsigned int)y, 57u);
+                        unsigned int hc = procHash2((unsigned int)x, (unsigned int)y, 91u) % 1000u;
+                        if (hc < 28u) v *= 1.30f + 0.35f * procRand((unsigned int)x, (unsigned int)y, 93u);
+                        else if (hc > 962u) v *= 0.55f + 0.22f * procRand((unsigned int)x, (unsigned int)y, 95u);
+                        r = g = b = v;
+                    }
+                    break;
+                case 2:  // concrete: broom finish + one control joint every repeat
+                    {
+                        float mid = procFbm(px * 0.010f, py * 0.010f, 47u, 4);
+                        float v = 0.90f + 0.20f * mid;
+                        v *= 0.96f + 0.08f * procNoise(px * 0.22f, py * 2.6f, 61u);
+                        v *= 0.94f + 0.12f * procRand((unsigned int)x, (unsigned int)y, 67u);
+                        if (y < 3) v *= 0.50f;        // the joint's dark floor (7.8 mm/texel -> ~2.3 cm)
+                        else if (y < 6) v *= 1.18f;   // its proud lip
+                        r = g = b = v;
+                    }
+                    break;
+                case 3:  // lawn: blade streaks and coarse clumps, dry-tinted patches
+                    {
+                        float clump = procFbm(px * 0.020f, py * 0.020f, 71u, 4);
+                        float blade = procNoise(px * 2.4f, py * 0.35f, 73u);
+                        float v = 0.78f + 0.44f * clump;
+                        v *= 0.86f + 0.28f * blade;
+                        float dry = procFbm(px * 0.006f, py * 0.006f, 79u, 3);
+                        dry = osg::clampBetween((dry - 0.55f) / 0.35f, 0.0f, 1.0f);
+                        r = v * (1.0f + 0.18f * dry);
+                        g = v * (1.0f - 0.02f * dry);
+                        b = v * (1.0f - 0.25f * dry);
+                    }
+                    break;
+                default:  // 4: urban soil, fbm clods with sparse rubble specks
+                    {
+                        float mid = procFbm(px * 0.016f, py * 0.016f, 83u, 4);
+                        float v = 0.82f + 0.36f * mid;
+                        v *= 0.92f + 0.16f * procRand((unsigned int)x, (unsigned int)y, 87u);
+                        unsigned int hc = procHash2((unsigned int)x, (unsigned int)y, 89u) % 1000u;
+                        if (hc < 10u) v *= 1.45f;
+                        r = v * 1.04f; g = v; b = v * 0.88f;
+                    }
+                    break;
+                }
+                size_t k = ((size_t)y * N + x) * 3;
+                mean[0] += r; mean[1] += g; mean[2] += b;
+                data[k] = (unsigned char)osg::clampBetween(r * 127.5f, 0.0f, 255.0f);
+                data[k + 1] = (unsigned char)osg::clampBetween(g * 127.5f, 0.0f, 255.0f);
+                data[k + 2] = (unsigned char)osg::clampBetween(b * 127.5f, 0.0f, 255.0f);
+            }
+        // Per-channel normalization to an exact mean of 1.0 keeps the calibrated
+        // style colour untouched by the detail layer at every mip level
+        double inv[3] = { 255.0 / (mean[0] / (N * N)), 255.0 / (mean[1] / (N * N)), 255.0 / (mean[2] / (N * N)) };
+        for (size_t i = 0; i < (size_t)N * N * 3; i += 3)
+            for (int c = 0; c < 3; ++c)
+                data[i + c] = (unsigned char)osg::clampBetween(data[i + c] * inv[c], 0.0, 255.0);
+        return img.release();
+    }
+
+    static osg::Image* makeRoughnessImage(int kind)
+    {
+        // Asphalt is rougher in the wheel-worn mid field, concrete smoother on
+        // its broom ridges; both keep a mean so the authored look does not drift
+        const int N = 256;
+        osg::ref_ptr<osg::Image> img = new osg::Image;
+        img->allocateImage(N, N, 1, GL_RGB, GL_UNSIGNED_BYTE);
+        double sum = 0.0;
+        unsigned char* data = img->data();
+        for (int y = 0; y < N; ++y)
+            for (int x = 0; x < N; ++x)
+            {
+                float px = (float)x, py = (float)y;
+                float mid = procFbm(px * 0.02f, py * 0.02f, 101u, 3);
+                float rough;
+                if (kind == 1) rough = 0.52f + 0.22f * (mid - 0.5f) + 0.10f * (procRand((unsigned int)x, (unsigned int)y, 103u) - 0.5f);
+                else rough = 0.62f + 0.16f * (mid - 0.5f) + 0.08f * (procRand((unsigned int)x, (unsigned int)y, 103u) - 0.5f);
+                rough = osg::clampBetween(rough, 0.25f, 1.0f);
+                sum += rough;
+                size_t k = ((size_t)y * N + x) * 3;
+                data[k] = (unsigned char)(235u);            // occlusion ~0.92
+                data[k + 1] = (unsigned char)(rough * 255.0f);
+                data[k + 2] = 0;                            // metallic 0
+            }
+        double invG = 255.0 / (sum / (N * N));
+        double g0 = (kind == 1 ? 0.52f : 0.62f);
+        double scale = invG * g0 / 255.0;  // re-center the mean on the authored value
+        for (size_t i = 0; i < (size_t)N * N * 3; i += 3)
+            data[i + 1] = (unsigned char)osg::clampBetween(data[i + 1] * scale, 0.0, 255.0);
+        return img.release();
+    }
+
+    static osg::Texture2D* getGroundTexture(int kind, bool roughness)
+    {
+        static osg::ref_ptr<osg::Texture2D> s_albedo[5], s_rough[5];
+        if (kind <= 0 || kind > 4) return NULL;
+        osg::ref_ptr<osg::Texture2D>& slot = roughness ? s_rough[kind] : s_albedo[kind];
+        if (!slot.valid())
+        {
+            slot = new osg::Texture2D(roughness ? makeRoughnessImage(kind) : makeGrainImage(kind));
+            slot->setWrap(osg::Texture::WRAP_S, osg::Texture::REPEAT);
+            slot->setWrap(osg::Texture::WRAP_T, osg::Texture::REPEAT);
+            slot->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR_MIPMAP_LINEAR);
+            slot->setFilter(osg::Texture::MAG_FILTER, osg::Texture::LINEAR);
+            slot->setMaxAnisotropy(8);
+            slot->setUnRefImageDataAfterApply(true);
+        }
+        return slot.get();
+    }
+
+
     // Carved terrain heightfield: (res+1)^2 grid over the 512m tile
     // TL26 lowering helper (defined after GROUND_STYLES below)
     static void lowerTerrainUnderSections(const Tile& tile, const float* grid,
@@ -268,9 +460,24 @@ namespace osgVerseCtl1
             }
         osg::ref_ptr<osg::Geometry> geom = newGeometry();
         geom->setVertexArray(va.get()); geom->addPrimitiveSet(de.get());
-        osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(1);
-        (*ca)[0] = srgbToLinear(osg::Vec4(0.431f, 0.447f, 0.376f, 1.0f));  // #6E7260 urban soil
-        geom->setColorArray(ca.get(), osg::Array::BIND_OVERALL);
+        osg::Vec4 base = srgbToLinear(osg::Vec4(0.431f, 0.447f, 0.376f, 1.0f));  // #6E7260 urban soil
+        osg::ref_ptr<osg::Vec2Array> ua = new osg::Vec2Array(n * n);
+        osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(n * n);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i)
+            {
+                double wx = ox + i * cell, wy = -(oz + j * cell);
+                size_t k = (size_t)j * n + i;
+                (*ua)[k] = osg::Vec2((float)(wx / 2.0), (float)(wy / 2.0));
+                double lt = lotScale(wx, wy, 80.0, 17u, 1.12);   // mild lot on the soil
+                (*ca)[k] = osg::Vec4((float)(base.r() * lt), (float)(base.g() * lt),
+                                     (float)(base.b() * lt), 1.0f);
+            }
+        geom->setTexCoordArray(0, ua.get(), osg::Array::BIND_PER_VERTEX);
+        geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
+        osg::StateSet* ss = geom->getOrCreateStateSet();
+        ss->setTextureAttributeAndModes(0, getGroundTexture(4, false), osg::StateAttribute::ON);
+        ss->setTextureAttributeAndModes(3, getGroundTexture(4, true), osg::StateAttribute::ON);
         osgUtil::SmoothingVisitor::smooth(*geom);
         return geom.release();
     }
@@ -281,31 +488,38 @@ namespace osgVerseCtl1
     // Colors are sRGB references (converted to linear at use): textured ones use
     // the mean of the client's own <name>_col.jpg texture; painted/rail families
     // are eyeballed against Street View. Stored as linear-1 sRGB floats.
-    struct GroundStyle { const char* name; osg::Vec4 color; };
+    // texKind -> procedural grain texture (0 none, 1 asphalt, 2 concrete,
+    // 3 lawn, 4 soil); repeat = metres per texture tile; lotAmp = the GT13
+    // block-face lot amplitude (1.0 = off). Paints and rail sections stay flat.
+    struct GroundStyle
+    {
+        const char* name; osg::Vec4 color;
+        int texKind; float repeat; double lotAmp;
+    };
     static const GroundStyle GROUND_STYLES[] =
     {
-        { "asphalt",  osg::Vec4(0.169f, 0.169f, 0.157f, 1.0f) },  // #2B2B28 asphalt_col mean
-        { "sidewalk", osg::Vec4(0.294f, 0.250f, 0.211f, 1.0f) },  // #4B4036 paving_col mean
-        { "curb",     osg::Vec4(0.470f, 0.450f, 0.409f, 1.0f) },  // #787368 concrete_col mean
-        { "paintW",   osg::Vec4(0.847f, 0.839f, 0.816f, 1.0f) },  // #D8D6D0 aged thermoplastic
-        { "paintY",   osg::Vec4(0.824f, 0.643f, 0.133f, 1.0f) },  // #D2A422
-        { "paintG",   osg::Vec4(0.243f, 0.557f, 0.306f, 1.0f) },  // #3E8E4E
-        { "grass",    osg::Vec4(0.353f, 0.478f, 0.227f, 1.0f) },  // #5A7A3A lawn
-        { "grassU",   osg::Vec4(0.384f, 0.502f, 0.290f, 1.0f) },  // #62804A campus lawn
-        { "path",     osg::Vec4(0.541f, 0.478f, 0.361f, 1.0f) },  // #8A7A5C soil trail
-        { "brick",    osg::Vec4(0.710f, 0.573f, 0.455f, 1.0f) },  // #B59274 brick_col mean
-        { "gutter",   osg::Vec4(0.137f, 0.137f, 0.122f, 1.0f) },  // #23231F tar seam
-        { "busred",   osg::Vec4(0.659f, 0.196f, 0.149f, 1.0f) },  // #A83226 bus lane
-        { "warn",     osg::Vec4(0.784f, 0.604f, 0.157f, 1.0f) },  // #C89A28
-        { "warnIron", osg::Vec4(0.431f, 0.439f, 0.463f, 1.0f) },  // #6E7076
-        { "plaza",    osg::Vec4(0.337f, 0.340f, 0.330f, 1.0f) },  // #565754 cpave_col mean
-        { "gravel",   osg::Vec4(0.643f, 0.578f, 0.439f, 1.0f) },  // #A49370 cgranite_col mean
-        { "apron",    osg::Vec4(0.431f, 0.459f, 0.439f, 1.0f) },  // #6E7570 shore apron
-        { "rsteel",   osg::Vec4(0.557f, 0.565f, 0.580f, 1.0f) },  // #8E9094 rail steel
-        { "rbal",     osg::Vec4(0.502f, 0.494f, 0.463f, 1.0f) },  // #807E76 ballast
-        { "rtop",     osg::Vec4(0.420f, 0.408f, 0.369f, 1.0f) },  // #6B685E sleeper bed
-        { "rtopA",    osg::Vec4(0.651f, 0.620f, 0.557f, 1.0f) },  // #A69E8E bearing section
-        { "rwall",    osg::Vec4(0.549f, 0.541f, 0.510f, 1.0f) },  // #8C8A82 cut wall
+        { "asphalt",  osg::Vec4(0.169f, 0.169f, 0.157f, 1.0f), 1, 2.0f, 1.38 },  // #2B2B28 asphalt_col mean
+        { "sidewalk", osg::Vec4(0.294f, 0.250f, 0.211f, 1.0f), 2, 4.0f, 1.12 },  // #4B4036 paving_col mean
+        { "curb",     osg::Vec4(0.470f, 0.450f, 0.409f, 1.0f), 0, 4.0f, 1.0 },   // #787368 concrete_col mean
+        { "paintW",   osg::Vec4(0.847f, 0.839f, 0.816f, 1.0f), 0, 1.0f, 1.0 },   // #D8D6D0 aged thermoplastic
+        { "paintY",   osg::Vec4(0.824f, 0.643f, 0.133f, 1.0f), 0, 1.0f, 1.0 },   // #D2A422
+        { "paintG",   osg::Vec4(0.243f, 0.557f, 0.306f, 1.0f), 0, 1.0f, 1.0 },   // #3E8E4E
+        { "grass",    osg::Vec4(0.353f, 0.478f, 0.227f, 1.0f), 3, 2.5f, 1.12 },  // #5A7A3A lawn
+        { "grassU",   osg::Vec4(0.384f, 0.502f, 0.290f, 1.0f), 3, 2.5f, 1.12 },  // #62804A campus lawn
+        { "path",     osg::Vec4(0.541f, 0.478f, 0.361f, 1.0f), 4, 2.0f, 1.0 },   // #8A7A5C soil trail
+        { "brick",    osg::Vec4(0.710f, 0.573f, 0.455f, 1.0f), 2, 2.0f, 1.0 },   // #B59274 brick_col mean
+        { "gutter",   osg::Vec4(0.137f, 0.137f, 0.122f, 1.0f), 0, 1.0f, 1.0 },   // #23231F tar seam
+        { "busred",   osg::Vec4(0.659f, 0.196f, 0.149f, 1.0f), 0, 1.0f, 1.0 },   // #A83226 bus lane
+        { "warn",     osg::Vec4(0.784f, 0.604f, 0.157f, 1.0f), 0, 1.0f, 1.0 },   // #C89A28
+        { "warnIron", osg::Vec4(0.431f, 0.439f, 0.463f, 1.0f), 0, 1.0f, 1.0 },   // #6E7076
+        { "plaza",    osg::Vec4(0.337f, 0.340f, 0.330f, 1.0f), 2, 4.0f, 1.10 },  // #565754 cpave_col mean
+        { "gravel",   osg::Vec4(0.643f, 0.578f, 0.439f, 1.0f), 2, 2.0f, 1.0 },   // #A49370 cgranite_col mean
+        { "apron",    osg::Vec4(0.431f, 0.459f, 0.439f, 1.0f), 0, 1.0f, 1.0 },   // #6E7570 shore apron
+        { "rsteel",   osg::Vec4(0.557f, 0.565f, 0.580f, 1.0f), 0, 1.0f, 1.0 },   // #8E9094 rail steel
+        { "rbal",     osg::Vec4(0.502f, 0.494f, 0.463f, 1.0f), 0, 1.0f, 1.0 },   // #807E76 ballast
+        { "rtop",     osg::Vec4(0.420f, 0.408f, 0.369f, 1.0f), 0, 1.0f, 1.0 },   // #6B685E sleeper bed
+        { "rtopA",    osg::Vec4(0.651f, 0.620f, 0.557f, 1.0f), 0, 1.0f, 1.0 },   // #A69E8E bearing section
+        { "rwall",    osg::Vec4(0.549f, 0.541f, 0.510f, 1.0f), 0, 1.0f, 1.0 },   // #8C8A82 cut wall
     };
 
     // TL26 (assemble.js:2908-2948): each drawn grid vertex also stays 0.12 m
@@ -346,7 +560,9 @@ namespace osgVerseCtl1
         }
     }
 
-    static osg::Geometry* makeTriSoup(const float* v, size_t count, const osg::Vec4& color, double ox, double oz)
+    static osg::Geometry* makeTriSoup(const float* v, size_t count, const osg::Vec4& color,
+                                      double ox, double oz, int texKind = 0,
+                                      float repeat = 2.0f, double lotAmp = 1.0)
     {
         size_t n = count / 3;
         if (n < 3) return NULL;
@@ -367,10 +583,47 @@ namespace osgVerseCtl1
         }
         osg::ref_ptr<osg::Geometry> geom = newGeometry();
         geom->setVertexArray(va.get()); geom->setNormalArray(na.get(), osg::Array::BIND_PER_VERTEX);
-        osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(1);
-        (*ca)[0] = srgbToLinear(color);
-        geom->setColorArray(ca.get(), osg::Array::BIND_OVERALL);
+
+        // Planar world-space UVs: one texture address space for the whole city,
+        // so the grain never repeats with the tile grid
+        if (texKind > 0)
+        {
+            osg::ref_ptr<osg::Vec2Array> ua = new osg::Vec2Array(n);
+            for (size_t i = 0; i < n; ++i)
+                (*ua)[i] = osg::Vec2((float)((ox + v[i * 3]) / repeat), (float)(-(oz + v[i * 3 + 2]) / repeat));
+            geom->setTexCoordArray(0, ua.get(), osg::Array::BIND_PER_VERTEX);
+        }
+
+        osg::Vec4 base = srgbToLinear(color);
+        if (lotAmp > 1.0001)
+        {
+            // GT13 lot: flat per triangle (sampled at its centroid), so a block
+            // face keeps one pour tone and the joints stay crisp
+            osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(n);
+            for (size_t i = 0; i + 2 < n; i += 3)
+            {
+                double cx = ((ox + v[i * 3]) + (ox + v[i * 3 + 3]) + (ox + v[i * 3 + 6])) / 3.0;
+                double cy = (-(oz + v[i * 3 + 2]) + -(oz + v[i * 3 + 5]) + -(oz + v[i * 3 + 8])) / 3.0;
+                double k = lotScale(cx, cy, 80.0, 11u, lotAmp);
+                osg::Vec4 c((float)(base.r() * k), (float)(base.g() * k), (float)(base.b() * k), base.a());
+                (*ca)[i] = c; (*ca)[i + 1] = c; (*ca)[i + 2] = c;
+            }
+            geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
+        }
+        else
+        {
+            osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(1);
+            (*ca)[0] = base;
+            geom->setColorArray(ca.get(), osg::Array::BIND_OVERALL);
+        }
         geom->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, (GLsizei)n));
+
+        if (texKind > 0)
+        {
+            osg::StateSet* ss = geom->getOrCreateStateSet();
+            ss->setTextureAttributeAndModes(0, getGroundTexture(texKind, false), osg::StateAttribute::ON);
+            ss->setTextureAttributeAndModes(3, getGroundTexture(texKind, true), osg::StateAttribute::ON);
+        }
         return geom.release();
     }
 
@@ -422,6 +675,73 @@ namespace osgVerseCtl1
         return out;
     }
 
+    // ---- courtyard holes (bholes) helpers --------------------------------------
+    // Ray-crossing point-in-polygon (works for either winding)
+    static bool pointInRing(const osg::Vec2& p, const std::vector<osg::Vec2>& ring)
+    {
+        bool inside = false;
+        for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++)
+        {
+            const osg::Vec2& a = ring[i]; const osg::Vec2& b = ring[j];
+            if ((a.y() > p.y()) != (b.y() > p.y()) &&
+                p.x() < (b.x() - a.x()) * (p.y() - a.y()) / (b.y() - a.y()) + a.x())
+                inside = !inside;
+        }
+        return inside;
+    }
+
+    // Emit a roof triangle, recursing into four sub-triangles when it touches a
+    // courtyard (small holes: 48-468 m2, 4-13 vertices). A leaf is dropped when
+    // its centroid lies inside a court; depth 3 gives ~2 m boundary precision.
+    static void emitRoofTri(std::vector<osg::Vec3>& verts, std::vector<osg::Vec3>& norms,
+                            std::vector<osg::Vec4>& cols, float topY, const osg::Vec4& roof,
+                            const osg::Vec2& a, const osg::Vec2& b, const osg::Vec2& c,
+                            const std::vector<std::vector<osg::Vec2> >& holes, int depth)
+    {
+        if (holes.empty())
+        {
+            osg::Vec3 n(0, 0, 1);
+            osg::Vec3 v[3] = { osg::Vec3(a.x(),a.y(),topY), osg::Vec3(b.x(),b.y(),topY), osg::Vec3(c.x(),c.y(),topY) };
+            for (int q = 0; q < 3; ++q) { verts.push_back(v[q]); norms.push_back(n); cols.push_back(roof); }
+            return;
+        }
+        float x0 = osg::minimum(a.x(), osg::minimum(b.x(), c.x()));
+        float x1 = osg::maximum(a.x(), osg::maximum(b.x(), c.x()));
+        float y0 = osg::minimum(a.y(), osg::minimum(b.y(), c.y()));
+        float y1 = osg::maximum(a.y(), osg::maximum(b.y(), c.y()));
+        bool near = false;
+        for (size_t h = 0; h < holes.size() && !near; ++h)
+        {
+            const std::vector<osg::Vec2>& hr = holes[h];
+            float hx0 = FLT_MAX, hx1 = -FLT_MAX, hy0 = FLT_MAX, hy1 = -FLT_MAX;
+            for (size_t k = 0; k < hr.size(); ++k)
+            {
+                hx0 = osg::minimum(hx0, hr[k].x()); hx1 = osg::maximum(hx1, hr[k].x());
+                hy0 = osg::minimum(hy0, hr[k].y()); hy1 = osg::maximum(hy1, hr[k].y());
+            }
+            if (x0 < hx1 && x1 > hx0 && y0 < hy1 && y1 > hy0) near = true;
+        }
+        osg::Vec2 mid((a.x()+b.x()+c.x())/3.0f, (a.y()+b.y()+c.y())/3.0f);
+        bool inside = false;
+        for (size_t h = 0; h < holes.size() && !inside; ++h)
+            inside = pointInRing(mid, holes[h]);
+        osg::Vec3 n(0, 0, 1);
+        osg::Vec3 v[3] = { osg::Vec3(a.x(),a.y(),topY), osg::Vec3(b.x(),b.y(),topY), osg::Vec3(c.x(),c.y(),topY) };
+        if (inside) return;
+        if (!near || depth <= 0)
+        {
+            for (int q = 0; q < 3; ++q) { verts.push_back(v[q]); norms.push_back(n); cols.push_back(roof); }
+            return;
+        }
+        osg::Vec2 ab((a.x()+b.x())*0.5f, (a.y()+b.y())*0.5f);
+        osg::Vec2 bc((b.x()+c.x())*0.5f, (b.y()+c.y())*0.5f);
+        osg::Vec2 ca((c.x()+a.x())*0.5f, (c.y()+a.y())*0.5f);
+        emitRoofTri(verts, norms, cols, topY, roof, a, ab, ca, holes, depth-1);
+        emitRoofTri(verts, norms, cols, topY, roof, ab, b, bc, holes, depth-1);
+        emitRoofTri(verts, norms, cols, topY, roof, ca, bc, c, holes, depth-1);
+        emitRoofTri(verts, norms, cols, topY, roof, ab, bc, ca, holes, depth-1);
+    }
+
     // Extruded buildings from bldg (44B) records over bldgXZ footprint rings.
     // Record layout (tiledata.js buildingsOf): u32 start | u16 len | i16 landmarkId |
     // f32 baseY, height | u8 floors, style, r, g, b, roofKind, flags, lit |
@@ -433,6 +753,25 @@ namespace osgVerseCtl1
         if (!xz || !meta) return NULL;
         const size_t bldgCount = metaCount / 44;
         const double ox = tile.origin[0], oz = tile.origin[1];
+
+        // CY12 bholes: 12B {parentBldg:u32, start:u32, len:u16, flags:u8, area:u8}
+        // The court rings live in bldgXZ right after the parent's outer ring.
+        // Rings arrive CW (opposite the outer ring) so their walls face inward.
+        size_t bhCount = 0; const unsigned char* bh = tile.data<unsigned char>("bholes", bhCount);
+        std::map<size_t, std::vector<std::vector<osg::Vec2> > > courtMap;
+        if (bh && bhCount >= 12)
+            for (size_t i = 0; i < bhCount / 12; ++i)
+            {
+                const unsigned char* h = bh + i * 12;
+                size_t parent = readU32LE(h), start = readU32LE(h + 4);
+                unsigned int hlen = (unsigned int)h[8] | ((unsigned int)h[9] << 8);
+                if (parent >= bldgCount || hlen < 3 || start * 2 + (size_t)hlen * 2 > xzCount) continue;
+                std::vector<osg::Vec2> hr(hlen);
+                for (unsigned int k = 0; k < hlen; ++k)
+                    hr[k] = osg::Vec2((float)ox + xz[((size_t)start + k) * 2],
+                                      (float)(-(oz + xz[((size_t)start + k) * 2 + 1])));
+                courtMap[parent].push_back(hr);
+            }
 
         std::vector<osg::Vec3> verts; std::vector<osg::Vec3> norms; std::vector<osg::Vec4> cols;
         verts.reserve(256); norms.reserve(256); cols.reserve(256);
@@ -478,18 +817,54 @@ namespace osgVerseCtl1
                 for (int q = 0; q < 6; ++q) { verts.push_back(v[q]); norms.push_back(nrm); cols.push_back(col); }
             }
 
-            // top face (roof), slightly darker
+            // top face (roof), slightly darker; subdivided around courtyards
             std::vector<unsigned int> tris = triangulateRing(ring);
             osg::Vec4 roof(r * 0.5f, g * 0.5f, bb * 0.5f, 1.0f);
+            std::vector<std::vector<osg::Vec2> > holes;
+            std::map<size_t, std::vector<std::vector<osg::Vec2> > >::iterator hit = courtMap.find(b);
+            if (hit != courtMap.end()) holes = hit->second;
             for (size_t k = 0; k + 2 < tris.size(); k += 3)
             {
-                const osg::Vec2& a = ring[tris[k]], &bq = ring[tris[k + 1]], &c = ring[tris[k + 2]];
-                osg::Vec3 va(a.x(), a.y(), topY), vb(bq.x(), bq.y(), topY), vc(c.x(), c.y(), topY);
-                osg::Vec3 nrm(0.0f, 0.0f, 1.0f);
-                osg::Vec3 v[3] = { va, vb, vc };
-                for (int q = 0; q < 3; ++q) { verts.push_back(v[q]); norms.push_back(nrm); cols.push_back(roof); }
+                const osg::Vec2& a = ring[tris[k]];
+                const osg::Vec2& bq = ring[tris[k + 1]];
+                const osg::Vec2& c = ring[tris[k + 2]];
+                emitRoofTri(verts, norms, cols, topY, roof, a, bq, c, holes, 3);
             }
-            // base face omitted (invisible from above); courtyard holes (bholes) TODO
+
+            // Courtyard walls: the ring is CW, so (e.y, -e.x) points INTO the
+            // court; the court floor sits just above the building's base so a
+            // bird's-eye view sees a real sunken light well, not a hole to sky.
+            for (size_t h = 0; h < holes.size(); ++h)
+            {
+                const std::vector<osg::Vec2>& hr = holes[h];
+                for (size_t k = 0; k < hr.size(); ++k)
+                {
+                    const osg::Vec2& a = hr[k]; const osg::Vec2& bq = hr[(k + 1) % hr.size()];
+                    osg::Vec2 e = bq - a; float el = e.length(); if (el < 1e-6f) continue;
+                    osg::Vec3 nrm(e.y() / el, -e.x() / el, 0.0f);
+                    float shade = 0.45f + 0.18f * osg::maximum(0.0f, nrm.x()*0.7f - nrm.y()*0.3f);
+                    osg::Vec4 col(r * shade, g * shade, bb * shade, 1.0f);
+                    osg::Vec3 v[6] = { osg::Vec3(a.x(),a.y(),baseY), osg::Vec3(bq.x(),bq.y(),baseY),
+                                       osg::Vec3(bq.x(),bq.y(),topY), osg::Vec3(a.x(),a.y(),baseY),
+                                       osg::Vec3(bq.x(),bq.y(),topY), osg::Vec3(a.x(),a.y(),topY) };
+                    for (int q = 0; q < 6; ++q) { verts.push_back(v[q]); norms.push_back(nrm); cols.push_back(col); }
+                }
+                // floor: reverse the CW ring so the triangulated face points up
+                std::vector<osg::Vec2> floorRing(hr.rbegin(), hr.rend());
+                std::vector<unsigned int> fl = triangulateRing(floorRing);
+                osg::Vec4 floorCol = srgbToLinear(osg::Vec4(0.30f, 0.30f, 0.27f, 1.0f));
+                for (size_t k = 0; k + 2 < fl.size(); k += 3)
+                {
+                    const osg::Vec2& a = floorRing[fl[k]];
+                    const osg::Vec2& bq = floorRing[fl[k + 1]];
+                    const osg::Vec2& c = floorRing[fl[k + 2]];
+                    osg::Vec3 nrm(0, 0, 1), v[3] = { osg::Vec3(a.x(),a.y(),baseY + 0.15f),
+                                                   osg::Vec3(bq.x(),bq.y(),baseY + 0.15f),
+                                                   osg::Vec3(c.x(),c.y(),baseY + 0.15f) };
+                    for (int q = 0; q < 3; ++q) { verts.push_back(v[q]); norms.push_back(nrm); cols.push_back(floorCol); }
+                }
+            }
+            // base face omitted (invisible from above)
         }
 
         if (verts.empty()) return NULL;
@@ -501,6 +876,205 @@ namespace osgVerseCtl1
         geom->setNormalArray(na.get(), osg::Array::BIND_PER_VERTEX);
         geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
         geom->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, (GLsizei)verts.size()));
+        return geom.release();
+    }
+
+    // ---- street furniture (furn: 20B records) ----------------------------------
+    // The client instanced these from elaborate pools (a 1250-card tree etc.).
+    // We bake a compact low-poly prototype of each common kind into one merged
+    // Geometry per tile: ~500 records * ~60 vertices stays far below the cost
+    // of the buildings, needs no Pipeline instancing switch and no shader work.
+    // Record: u8 kind, u8 p0/p1/p2, f32 x/y/z (tile-local, y absolute), f32 rot.
+    struct FurnVertex { osg::Vec3 p, n; osg::Vec4 c; };
+    static void furnBox(std::vector<FurnVertex>& v, float cx, float cy, float cz,
+                        float sx, float sy, float sz, const osg::Vec4& col)
+    {
+        // CCW seen from outside (cross of the first three points faces out)
+        static const int faces[6][4] =
+        { {3,2,1,0}, {6,7,4,5}, {7,3,0,4}, {2,6,5,1}, {7,6,2,3}, {0,1,5,4} };
+        static const osg::Vec3 corners[8] =
+        { osg::Vec3(-1,-1,-1), osg::Vec3(1,-1,-1), osg::Vec3(1,1,-1), osg::Vec3(-1,1,-1),
+          osg::Vec3(-1,-1,1), osg::Vec3(1,-1,1), osg::Vec3(1,1,1), osg::Vec3(-1,1,1) };
+        for (int f = 0; f < 6; ++f)
+        {
+            osg::Vec3 a = corners[faces[f][0]], b = corners[faces[f][1]], c = corners[faces[f][2]];
+            osg::Vec3 n = (b - a) ^ (c - a); n.normalize();
+            float shade = 0.78f + 0.22f * fabsf(n.x() * 0.6f + n.y() * 0.8f);
+            static const int tri[6] = { 0, 1, 2, 0, 2, 3 };
+            for (int q = 0; q < 6; ++q)
+            {
+                const osg::Vec3& p = corners[faces[f][tri[q]]];
+                v.push_back({ osg::Vec3(cx + p.x()*sx*0.5f, cy + p.y()*sy*0.5f, cz + p.z()*sz*0.5f), n,
+                              osg::Vec4(col.r()*shade, col.g()*shade, col.b()*shade, 1.0f) });
+            }
+        }
+    }
+
+    static void furnCyl(std::vector<FurnVertex>& v, float cx, float cy, float cz,
+                        float radius, float height, const osg::Vec4& col, int seg = 8)
+    {
+        for (int i = 0; i < seg; ++i)
+        {
+            float a0 = 2.0f * (float)osg::PI * i / seg, a1 = 2.0f * (float)osg::PI * (i+1) / seg;
+            float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
+            osg::Vec3 p[4] = {
+                osg::Vec3(cx+c0*radius, cy+s0*radius, cz), osg::Vec3(cx+c1*radius, cy+s1*radius, cz),
+                osg::Vec3(cx+c1*radius, cy+s1*radius, cz+height), osg::Vec3(cx+c0*radius, cy+s0*radius, cz+height) };
+            osg::Vec3 n(c0+c1, s0+s1, 0.0f); if (n.length() > 1e-6f) n.normalize(); else n.set(1,0,0);
+            int idx[6] = {0,1,2,0,2,3};
+            for (int q = 0; q < 6; ++q)
+                v.push_back({ p[idx[q]], n, col });
+        }
+    }
+
+    static void furnCone(std::vector<FurnVertex>& v, float cx, float cy, float cz,
+                         float r0, float r1, float height, const osg::Vec4& col, int seg = 8)
+    {
+        for (int i = 0; i < seg; ++i)
+        {
+            float a0 = 2.0f * (float)osg::PI * i / seg, a1 = 2.0f * (float)osg::PI * (i+1) / seg;
+            float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
+            osg::Vec3 p[6] = {
+                osg::Vec3(cx+c0*r0, cy+s0*r0, cz), osg::Vec3(cx+c1*r0, cy+s1*r0, cz),
+                osg::Vec3(cx+c1*r1, cy+s1*r1, cz+height),
+                osg::Vec3(cx+c0*r0, cy+s0*r0, cz), osg::Vec3(cx+c1*r1, cy+s1*r1, cz+height),
+                osg::Vec3(cx+c0*r1, cy+s0*r1, cz+height) };
+            osg::Vec3 n(c0+c1, s0+s1, (r0-r1)/height); if (n.length() > 1e-6f) n.normalize(); else n.set(1,0,0);
+            for (int q = 0; q < 6; ++q) v.push_back({ p[q], n, col });
+        }
+    }
+
+    // Build one prototype into local space (metres, base at Z=0). p0/p1/p2
+    // are the compiled style/dbh/flags, used for the tree's species height.
+    static void furnPrototype(int kind, unsigned char p0, unsigned char p1, unsigned char p2,
+                              std::vector<FurnVertex>& p)
+    {
+        const osg::Vec4 bark = srgbToLinear(osg::Vec4(0.34f, 0.28f, 0.20f, 1.0f));
+        const osg::Vec4 leaf = srgbToLinear(osg::Vec4(0.24f + (p0 % 5) * 0.015f,
+                                                     0.35f + (p0 % 3) * 0.015f, 0.16f, 1.0f));
+        const osg::Vec4 metal = srgbToLinear(osg::Vec4(0.45f, 0.47f, 0.48f, 1.0f));
+        const osg::Vec4 dark = srgbToLinear(osg::Vec4(0.16f, 0.17f, 0.17f, 1.0f));
+        const osg::Vec4 red = srgbToLinear(osg::Vec4(0.62f, 0.13f, 0.10f, 1.0f));
+        const osg::Vec4 yellow = srgbToLinear(osg::Vec4(0.78f, 0.63f, 0.16f, 1.0f));
+        switch (kind)
+        {
+        case 1: // TREE: trunk + two tapered crown tiers; species/flags set height
+            {
+                float h = 9.0f + (p0 % 6) * 0.7f + (p1 > 20 ? 1.2f : 0.0f);
+                if (p2 & 2) h *= 0.78f;  // backyard volunteers are smaller
+                float crown = h * 0.40f;
+                furnCyl(p, 0, 0, 0, 0.22f, h * 0.72f, bark, 7);
+                furnCone(p, 0, 0, h*0.22f, crown*0.45f, crown*0.95f, h*0.26f, leaf, 9);
+                furnCone(p, 0, 0, h*0.44f, crown*0.95f, crown*0.78f, h*0.22f, leaf, 9);
+                furnCone(p, 0, 0, h*0.62f, crown*0.78f, crown*0.20f, h*0.25f, leaf, 9);
+            }
+            break;
+        case 2: case 3: // LAMP_COBRA / CROOK: pole + arm + head
+            furnCyl(p, 0, 0, 0, 0.10f, 7.5f, metal, 8);
+            furnBox(p, 0.65f, 0, 7.5f, 1.3f, 0.14f, 0.12f, metal);
+            furnBox(p, 1.25f, 0, 7.36f, 0.65f, 0.30f, 0.16f, yellow);
+            break;
+        case 4: // HYDRANT
+            furnCyl(p, 0, 0, 0, 0.16f, 0.75f, red, 8);
+            furnCyl(p, 0, 0, 0.62f, 0.19f, 0.12f, red, 8);
+            furnBox(p, 0.22f, 0, 0.55f, 0.28f, 0.10f, 0.10f, metal);
+            break;
+        case 5: case 6: // SIGNAL_MAST / PED: mast + signal head
+            furnCyl(p, 0, 0, 0, 0.09f, 6.0f, dark, 7);
+            furnBox(p, 0.5f, 0, 5.6f, 1.0f, 0.10f, 0.10f, dark);
+            furnBox(p, 1.0f, 0, 4.7f, 0.36f, 0.30f, 1.0f, dark);
+            furnCyl(p, 1.0f, 0.16f, 5.1f, 0.08f, 0.02f, red, 6);
+            furnCyl(p, 1.0f, 0.16f, 4.7f, 0.08f, 0.02f, yellow, 6);
+            break;
+        case 16: // AWNING: a shop canopy slab
+            furnBox(p, 0.55f, 0, 3.0f, 1.5f, 0.9f, 0.10f, red);
+            furnBox(p, 1.25f, 0, 2.85f, 0.10f, 0.9f, 0.30f, metal);
+            break;
+        case 17: // BIKE_RACK: U-shaped hoop (two posts + bar)
+            furnCyl(p, -0.4f, 0, 0, 0.04f, 0.9f, metal, 6);
+            furnCyl(p, 0.4f, 0, 0, 0.04f, 0.9f, metal, 6);
+            furnBox(p, 0, 0, 0.9f, 0.8f, 0.08f, 0.08f, metal);
+            break;
+        case 20: // STOOP: brownstone steps + rail
+            for (int s = 0; s < 4; ++s)
+                furnBox(p, 0.45f*s, 0, 0.16f*s, 0.45f, 1.6f, 0.16f, srgbToLinear(osg::Vec4(0.55f,0.51f,0.46f,1.0f)));
+            furnCyl(p, 0.9f, -0.7f, 0.65f, 0.035f, 0.8f, dark, 6);
+            furnCyl(p, 0.9f, 0.7f, 0.65f, 0.035f, 0.8f, dark, 6);
+            break;
+        case 21: // FIRE_ESCAPE: thin landing stack against a facade
+            for (int f = 0; f < 4; ++f)
+            {
+                furnBox(p, 0.55f, 0, 3.0f + f*3.1f, 1.1f, 0.65f, 0.07f, dark);
+                furnCyl(p, 1.05f, -0.3f, 3.4f + f*3.1f, 0.025f, 0.85f, dark, 5);
+                furnCyl(p, 1.05f, 0.3f, 3.4f + f*3.1f, 0.025f, 0.85f, dark, 5);
+            }
+            break;
+        case 26: // STANDPIPE
+            furnCyl(p, 0, 0, 0, 0.10f, 7.0f, red, 7);
+            furnBox(p, 0.35f, 0, 6.6f, 0.7f, 0.10f, 0.10f, red);
+            break;
+        case 33: // viaduct pier: a stout concrete column
+            furnCyl(p, 0, 0, 0, 0.75f, 8.5f, srgbToLinear(osg::Vec4(0.55f,0.54f,0.50f,1.0f)), 10);
+            break;
+        case 34: // sign pole + a rectangular blade
+            furnCyl(p, 0, 0, 0, 0.055f, 3.6f, metal, 7);
+            furnBox(p, 0.38f, 0, 3.3f, 0.75f, 0.08f, 0.55f, srgbToLinear(osg::Vec4(0.10f,0.30f,0.55f,1.0f)));
+            break;
+        case 7: // STREET_SIGN
+            furnCyl(p, 0, 0, 0, 0.045f, 3.2f, metal, 6);
+            furnBox(p, 0.35f, 0, 3.0f, 0.7f, 0.06f, 0.45f, srgbToLinear(osg::Vec4(0.10f,0.32f,0.58f,1.0f)));
+            break;
+        case 8: case 9: case 36: // LITTER / MAILBOX / newsbox
+            furnBox(p, 0, 0, 0.55f, 0.5f, 0.4f, 1.1f, (kind == 8) ? dark : srgbToLinear(osg::Vec4(0.20f,0.35f,0.22f,1.0f)));
+            break;
+        default: // small props: a generic knee-high box
+            furnBox(p, 0, 0, 0.4f, 0.5f, 0.5f, 0.8f, metal);
+            break;
+        }
+    }
+
+    static osg::Geometry* makeFurniture(const Tile& tile)
+    {
+        size_t count = 0; const unsigned char* rec = tile.data<unsigned char>("furn", count);
+        if (!rec || count < 20) return NULL;
+        const size_t n = count / 20;
+        const double ox = tile.origin[0], oz = tile.origin[1];
+        std::vector<FurnVertex> all;
+        all.reserve(n * 48);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const unsigned char* p = rec + i * 20;
+            int kind = p[0];
+            float x = *(const float*)(p + 4), y = *(const float*)(p + 8), z = *(const float*)(p + 12);
+            float rot = *(const float*)(p + 16);
+            std::vector<FurnVertex> proto;
+            furnPrototype(kind, p[1], p[2], p[3], proto);
+            if (proto.empty()) continue;
+            float cs = cosf(rot), sn = sinf(rot);
+            size_t base = all.size();
+            all.resize(base + proto.size());
+            for (size_t k = 0; k < proto.size(); ++k)
+            {
+                const FurnVertex& s = proto[k];
+                FurnVertex& d = all[base + k];
+                d.p = osg::Vec3((float)ox + x + s.p.x()*cs - s.p.y()*sn,
+                                -(float)oz - z + s.p.x()*sn + s.p.y()*cs, s.p.z());
+                d.n = osg::Vec3(s.n.x()*cs - s.n.y()*sn, s.n.x()*sn + s.n.y()*cs, s.n.z());
+                d.c = s.c;
+            }
+        }
+        if (all.empty()) return NULL;
+        osg::ref_ptr<osg::Geometry> geom = newGeometry();
+        osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array;
+        osg::ref_ptr<osg::Vec3Array> na = new osg::Vec3Array;
+        osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array;
+        va->reserve(all.size()); na->reserve(all.size()); ca->reserve(all.size());
+        for (size_t i = 0; i < all.size(); ++i)
+        { va->push_back(all[i].p); na->push_back(all[i].n); ca->push_back(all[i].c); }
+        geom->setVertexArray(va.get());
+        geom->setNormalArray(na.get(), osg::Array::BIND_PER_VERTEX);
+        geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
+        geom->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, (GLsizei)all.size()));
         return geom.release();
     }
 
@@ -577,9 +1151,26 @@ namespace osgVerseCtl1
             }
         osg::ref_ptr<osg::Geometry> geom = newGeometry();
         geom->setVertexArray(va.get()); geom->addPrimitiveSet(de.get());
-        osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(1);
-        (*ca)[0] = srgbToLinear(osg::Vec4(0.451f, 0.459f, 0.416f, 1.0f));  // #73756A far carpet
-        geom->setColorArray(ca.get(), osg::Array::BIND_OVERALL);
+        osg::Vec4 base = srgbToLinear(osg::Vec4(0.451f, 0.459f, 0.416f, 1.0f));  // #73756A far carpet
+        osg::ref_ptr<osg::Vec2Array> ua = new osg::Vec2Array(n * n);
+        osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(n * n);
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i)
+            {
+                double wx = ox + i * cell, wy = -(oz + j * cell);
+                size_t k = (size_t)j * n + i;
+                (*ua)[k] = osg::Vec2((float)(wx / 2.0), (float)(wy / 2.0));
+                // the far carpet shares the near asphalt's lot field, so a block
+                // face keeps its pour tone across the near/far switch (GT13)
+                double lt = lotScale(wx, wy, 80.0, 11u, 1.38);
+                (*ca)[k] = osg::Vec4((float)(base.r() * lt), (float)(base.g() * lt),
+                                     (float)(base.b() * lt), 1.0f);
+            }
+        geom->setTexCoordArray(0, ua.get(), osg::Array::BIND_PER_VERTEX);
+        geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
+        osg::StateSet* ss = geom->getOrCreateStateSet();
+        ss->setTextureAttributeAndModes(0, getGroundTexture(1, false), osg::StateAttribute::ON);
+        ss->setTextureAttributeAndModes(3, getGroundTexture(1, true), osg::StateAttribute::ON);
         osgUtil::SmoothingVisitor::smooth(*geom);
         return geom.release();
     }
@@ -607,14 +1198,19 @@ namespace osgVerseCtl1
 
         for (size_t i = 0; i < sizeof(GROUND_STYLES) / sizeof(GroundStyle); ++i)
         {
-            size_t count = 0; const float* v = tile.data<float>(GROUND_STYLES[i].name, count);
+            const GroundStyle& st = GROUND_STYLES[i];
+            size_t count = 0; const float* v = tile.data<float>(st.name, count);
             if (!v) continue;
-            osg::Geometry* geom = makeTriSoup(v, count, GROUND_STYLES[i].color, tile.origin[0], tile.origin[1]);
-            if (geom) { geom->setName(GROUND_STYLES[i].name); geode->addDrawable(geom); }
+            osg::Geometry* geom = makeTriSoup(v, count, st.color, tile.origin[0], tile.origin[1],
+                                              st.texKind, st.repeat, st.lotAmp);
+            if (geom) { geom->setName(st.name); geode->addDrawable(geom); }
         }
 
         osg::Geometry* bldgs = makeBuildings(tile);
         if (bldgs) { bldgs->setName("buildings"); geode->addDrawable(bldgs); }
+
+        osg::Geometry* furn = makeFurniture(tile);
+        if (furn) { furn->setName("furniture"); geode->addDrawable(furn); }
         return geode.release();
     }
 
