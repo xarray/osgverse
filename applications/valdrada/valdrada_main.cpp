@@ -19,6 +19,7 @@
 #include <pipeline/ShadowModule.h>
 #include <pipeline/Utilities.h>
 #include <readerwriter/Utilities.h>
+#include <readerwriter/Ctl1Shader.h>
 #include <wrappers/Export.h>
 #include <iostream>
 #include <sstream>
@@ -422,6 +423,22 @@ int main(int argc, char** argv)
     if (arguments.read("--no-exposure")) params.enableExposure = false;
     if (arguments.read("--no-sky")) { params.useDeferredSky = false; postCamera->removeChild(skybox.get()); }
     setupStandardPipeline(pipeline.get(), &viewer, params);
+
+    // The GBuffer program only exists after setupStandardPipeline(). Register it
+    // once so tiles loaded later by the DatabasePager build their own program
+    // variants; retrofit covers the --eager path where tiles are already built.
+    if (!arguments.read("--no-ctl-shader"))
+    {
+        osgVerse::Pipeline::Stage* gbufferStage = pipeline->getStage("GBuffer");
+        osgVerse::Ctl1ShaderManager::instance()->setBaseGbufferProgram(
+            gbufferStage ? gbufferStage->getProgram() : NULL);
+        if (arguments.read("--ctl-shader-smoke"))
+            osgVerse::Ctl1ShaderManager::instance()->setSmokeTest(true);
+        float pomScale = 0.012f;
+        if (arguments.read("--ctl-pom", pomScale))
+            osgVerse::Ctl1ShaderManager::instance()->setPomScale(pomScale);
+        osgVerse::retrofitCtl1GroundShaders(root.get());
+    }
 
     osgVerse::ShadowModule* shadow = static_cast<osgVerse::ShadowModule*>(pipeline->getModule("Shadow"));
     if (shadow && shadow->getFrustumGeode())

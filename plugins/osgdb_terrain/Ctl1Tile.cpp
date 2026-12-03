@@ -5,6 +5,7 @@
 #include <osg/Geode>
 #include <osg/Texture2D>
 #include <osgUtil/SmoothingVisitor>
+#include <readerwriter/Ctl1Shader.h>
 #include "Ctl1Tile.h"
 #include <cfloat>
 #include <cstring>
@@ -375,10 +376,12 @@ namespace osgVerseCtl1
     static osg::Image* makeRoughnessImage(int kind)
     {
         // Asphalt is rougher in the wheel-worn mid field, concrete smoother on
-        // its broom ridges; both keep a mean so the authored look does not drift
+        // its broom ridges; both keep a mean so the authored look does not drift.
+        // Alpha carries a tileable height field for the shader's parallax
+        // occlusion mapping: the GBuffer samples only .rgb, so no extra unit.
         const int N = 256;
         osg::ref_ptr<osg::Image> img = new osg::Image;
-        img->allocateImage(N, N, 1, GL_RGB, GL_UNSIGNED_BYTE);
+        img->allocateImage(N, N, 1, GL_RGBA, GL_UNSIGNED_BYTE);
         double sum = 0.0;
         unsigned char* data = img->data();
         for (int y = 0; y < N; ++y)
@@ -391,15 +394,37 @@ namespace osgVerseCtl1
                 else rough = 0.62f + 0.16f * (mid - 0.5f) + 0.08f * (procRand((unsigned int)x, (unsigned int)y, 103u) - 0.5f);
                 rough = osg::clampBetween(rough, 0.25f, 1.0f);
                 sum += rough;
-                size_t k = ((size_t)y * N + x) * 3;
+
+                // Height field (tileable via the same noise as the grain):
+                // asphalt chips, concrete broom ridges + control joints, grass
+                // clumps, soil clods. The shader's POM marches through .a.
+                float h;
+                if (kind == 1)
+                    h = 0.42f + 0.34f * procFbm(px * 0.10f, py * 0.10f, 151u, 3)
+                              + 0.24f * procNoise(px * 0.55f, py * 0.55f, 153u);
+                else if (kind == 2)
+                {
+                    h = 0.46f + 0.28f * procFbm(px * 0.05f, py * 0.05f, 155u, 3)
+                              + 0.18f * procNoise(px * 0.80f, py * 0.20f, 157u);
+                    if (y < 3 || y > N - 4) h *= 0.55f;
+                }
+                else if (kind == 3)
+                    h = 0.38f + 0.44f * procFbm(px * 0.04f, py * 0.04f, 159u, 4)
+                              + 0.18f * procNoise(px * 1.2f, py * 0.4f, 161u);
+                else
+                    h = 0.44f + 0.38f * procFbm(px * 0.06f, py * 0.06f, 163u, 4)
+                              + 0.18f * procRand((unsigned int)x, (unsigned int)y, 165u);
+
+                size_t k = ((size_t)y * N + x) * 4;
                 data[k] = (unsigned char)(235u);            // occlusion ~0.92
                 data[k + 1] = (unsigned char)(rough * 255.0f);
                 data[k + 2] = 0;                            // metallic 0
+                data[k + 3] = (unsigned char)osg::clampBetween(h, 0.0f, 1.0f) * 255u;
             }
         double invG = 255.0 / (sum / (N * N));
         double g0 = (kind == 1 ? 0.52f : 0.62f);
         double scale = invG * g0 / 255.0;  // re-center the mean on the authored value
-        for (size_t i = 0; i < (size_t)N * N * 3; i += 3)
+        for (size_t i = 0; i < (size_t)N * N * 4; i += 4)
             data[i + 1] = (unsigned char)osg::clampBetween(data[i + 1] * scale, 0.0, 255.0);
         return img.release();
     }
@@ -693,16 +718,37 @@ namespace osgVerseCtl1
     // Emit a roof triangle, recursing into four sub-triangles when it touches a
     // courtyard (small holes: 48-468 m2, 4-13 vertices). A leaf is dropped when
     // its centroid lies inside a court; depth 3 gives ~2 m boundary precision.
-    static void emitRoofTri(std::vector<osg::Vec3>& verts, std::vector<osg::Vec3>& norms,
-                            std::vector<osg::Vec4>& cols, float topY, const osg::Vec4& roof,
-                            const osg::Vec2& a, const osg::Vec2& b, const osg::Vec2& c,
-                            const std::vector<std::vector<osg::Vec2> >& holes, int depth)
+    // Per-vertex material params for the building GBuffer variant:
+    //   uv0 = (localU, localV, styleOrMemb, faceKind)
+    //   uv1 = (paramA, paramB, paramC, seed)
+    // faceKind: 0 wall, 1 roof, 2 court floor, 3 court wall. The world-space
+    // XY projection keeps fwidth() meaningful, so thin lines fade with distance.
+    struct BuildingVertexData
     {
+        std::vector<osg::Vec3> verts; std::vector<osg::Vec3> norms;
+        std::vector<osg::Vec4> cols; std::vector<osg::Vec4> uv0s, uv1s;
+        void push(const osg::Vec3& p, const osg::Vec3& n, const osg::Vec4& c,
+                  const osg::Vec4& u0, const osg::Vec4& u1)
+        {
+            verts.push_back(p); norms.push_back(n); cols.push_back(c);
+            uv0s.push_back(u0); uv1s.push_back(u1);
+        }
+    };
+
+    static void emitRoofTri(BuildingVertexData& data, float topY, const osg::Vec4& roof,
+                            const osg::Vec2& a, const osg::Vec2& b, const osg::Vec2& c,
+                            const std::vector<std::vector<osg::Vec2> >& holes, int depth,
+                            const osg::Vec2& dirA, const osg::Vec2& dirB,
+                            float membId, float style, float seed)
+    {
+        osg::Vec3 n(0, 0, 1);
+        osg::Vec2 tri[3] = { a, b, c };
         if (holes.empty())
         {
-            osg::Vec3 n(0, 0, 1);
-            osg::Vec3 v[3] = { osg::Vec3(a.x(),a.y(),topY), osg::Vec3(b.x(),b.y(),topY), osg::Vec3(c.x(),c.y(),topY) };
-            for (int q = 0; q < 3; ++q) { verts.push_back(v[q]); norms.push_back(n); cols.push_back(roof); }
+            for (int q = 0; q < 3; ++q)
+                data.push(osg::Vec3(tri[q].x(), tri[q].y(), topY), n, roof,
+                          osg::Vec4(tri[q] * dirA, tri[q] * dirB, membId, 1.0f),
+                          osg::Vec4(style, seed, 0.0f, 0.0f));
             return;
         }
         float x0 = osg::minimum(a.x(), osg::minimum(b.x(), c.x()));
@@ -725,21 +771,22 @@ namespace osgVerseCtl1
         bool inside = false;
         for (size_t h = 0; h < holes.size() && !inside; ++h)
             inside = pointInRing(mid, holes[h]);
-        osg::Vec3 n(0, 0, 1);
-        osg::Vec3 v[3] = { osg::Vec3(a.x(),a.y(),topY), osg::Vec3(b.x(),b.y(),topY), osg::Vec3(c.x(),c.y(),topY) };
         if (inside) return;
         if (!near || depth <= 0)
         {
-            for (int q = 0; q < 3; ++q) { verts.push_back(v[q]); norms.push_back(n); cols.push_back(roof); }
+            for (int q = 0; q < 3; ++q)
+                data.push(osg::Vec3(tri[q].x(), tri[q].y(), topY), n, roof,
+                          osg::Vec4(tri[q] * dirA, tri[q] * dirB, membId, 1.0f),
+                          osg::Vec4(style, seed, 0.0f, 0.0f));
             return;
         }
         osg::Vec2 ab((a.x()+b.x())*0.5f, (a.y()+b.y())*0.5f);
         osg::Vec2 bc((b.x()+c.x())*0.5f, (b.y()+c.y())*0.5f);
         osg::Vec2 ca((c.x()+a.x())*0.5f, (c.y()+a.y())*0.5f);
-        emitRoofTri(verts, norms, cols, topY, roof, a, ab, ca, holes, depth-1);
-        emitRoofTri(verts, norms, cols, topY, roof, ab, b, bc, holes, depth-1);
-        emitRoofTri(verts, norms, cols, topY, roof, ca, bc, c, holes, depth-1);
-        emitRoofTri(verts, norms, cols, topY, roof, ab, bc, ca, holes, depth-1);
+        emitRoofTri(data, topY, roof, a, ab, ca, holes, depth-1, dirA, dirB, membId, style, seed);
+        emitRoofTri(data, topY, roof, ab, b, bc, holes, depth-1, dirA, dirB, membId, style, seed);
+        emitRoofTri(data, topY, roof, ca, bc, c, holes, depth-1, dirA, dirB, membId, style, seed);
+        emitRoofTri(data, topY, roof, ab, bc, ca, holes, depth-1, dirA, dirB, membId, style, seed);
     }
 
     // Extruded buildings from bldg (44B) records over bldgXZ footprint rings.
@@ -773,8 +820,8 @@ namespace osgVerseCtl1
                 courtMap[parent].push_back(hr);
             }
 
-        std::vector<osg::Vec3> verts; std::vector<osg::Vec3> norms; std::vector<osg::Vec4> cols;
-        verts.reserve(256); norms.reserve(256); cols.reserve(256);
+        BuildingVertexData data;
+        data.verts.reserve(256); data.norms.reserve(256); data.cols.reserve(256);
         for (size_t b = 0; b < bldgCount; ++b)
         {
             const unsigned char* rec = meta + b * 44;
@@ -789,6 +836,17 @@ namespace osgVerseCtl1
             if (len < 3 || height <= 0.0f || start * 2 + (size_t)len * 2 > xzCount) continue;
             float topY = baseY + height;
 
+            // Facade/roof material params from the 44B record. roofKind packs
+            // shape (bits0-2), membrane (bits3-4), tank/solar/green (bits5-7).
+            unsigned char style = rec[17], roofKind = rec[21];
+            float floorH = *(const float*)(rec + 24);
+            float winW = *(const float*)(rec + 28);
+            float seed = (float)b * 7.31f + rec[43] * 0.11f;
+            if (floorH < 2.0f || floorH > 8.0f) floorH = 3.2f;
+            if (winW < 1.0f || winW > 12.0f) winW = 2.6f;
+            int memb = (roofKind >> 3) & 3;  // 0 silver, 1 tar, 2 gravel, 3 pavers
+            float membId = (roofKind & 0x80) ? 5.0f : (float)(memb + 1);
+            if ((roofKind & 7) == 3) membId = 6.0f;  // steep slate hip
             std::vector<osg::Vec2> ring(len);
             for (unsigned int k = 0; k < len; ++k)
                 ring[k] = osg::Vec2((float)ox + xz[((size_t)start + k) * 2],
@@ -803,6 +861,20 @@ namespace osgVerseCtl1
             }
             if (area2 < 0.0f) std::reverse(ring.begin(), ring.end());
 
+            // Longest edge defines the roof's local frame (matches the client's
+            // roofFrame so seams run along the building, not world X).
+            osg::Vec2 dirA(1.0f, 0.0f), dirB(0.0f, 1.0f);
+            {
+                float best = -1.0f;
+                for (unsigned int k = 0; k < len; ++k)
+                {
+                    osg::Vec2 e2 = ring[(k + 1) % len] - ring[k];
+                    float l2 = e2.length2();
+                    if (l2 > best) { best = l2; dirA = e2; dirA.normalize(); }
+                }
+                dirB.set(-dirA.y(), dirA.x());
+            }
+
             // walls: one quad per edge with the baked sun shading of the client
             for (unsigned int k = 0; k < len; ++k)
             {
@@ -814,12 +886,20 @@ namespace osgVerseCtl1
                 osg::Vec3 ta2(a.x(), a.y(), topY), tb2(bq.x(), bq.y(), topY);
                 osg::Vec3 v[6] = { pa, pb, tb2, pa, tb2, ta2 };
                 osg::Vec4 col(r * shade, g * shade, bb * shade, 1.0f);
-                for (int q = 0; q < 6; ++q) { verts.push_back(v[q]); norms.push_back(nrm); cols.push_back(col); }
+                // uv0=(along-wall metres, world Y, style, 0=wall);
+                // uv1=(winW, floorH, wallLen, seed)
+                float u[6] = { 0.0f, el, el, 0.0f, el, 0.0f };
+                float yv[6] = { baseY, baseY, topY, baseY, topY, topY };
+                for (int q = 0; q < 6; ++q)
+                    data.push(v[q], nrm, col, osg::Vec4(u[q], yv[q], (float)style, 0.0f),
+                              osg::Vec4(winW, floorH, el, seed));
             }
 
-            // top face (roof), slightly darker; subdivided around courtyards
+            // top face (roof). The shader now supplies the membrane pattern and
+            // its own tone, so keep the base colour readable instead of the old
+            // flat 0.5x that rendered nearly black after sRGB->linear decoding.
             std::vector<unsigned int> tris = triangulateRing(ring);
-            osg::Vec4 roof(r * 0.5f, g * 0.5f, bb * 0.5f, 1.0f);
+            osg::Vec4 roof(r * 0.82f, g * 0.82f, bb * 0.82f, 1.0f);
             std::vector<std::vector<osg::Vec2> > holes;
             std::map<size_t, std::vector<std::vector<osg::Vec2> > >::iterator hit = courtMap.find(b);
             if (hit != courtMap.end()) holes = hit->second;
@@ -828,7 +908,7 @@ namespace osgVerseCtl1
                 const osg::Vec2& a = ring[tris[k]];
                 const osg::Vec2& bq = ring[tris[k + 1]];
                 const osg::Vec2& c = ring[tris[k + 2]];
-                emitRoofTri(verts, norms, cols, topY, roof, a, bq, c, holes, 3);
+                emitRoofTri(data, topY, roof, a, bq, c, holes, 3, dirA, dirB, membId, (float)style, seed);
             }
 
             // Courtyard walls: the ring is CW, so (e.y, -e.x) points INTO the
@@ -847,7 +927,11 @@ namespace osgVerseCtl1
                     osg::Vec3 v[6] = { osg::Vec3(a.x(),a.y(),baseY), osg::Vec3(bq.x(),bq.y(),baseY),
                                        osg::Vec3(bq.x(),bq.y(),topY), osg::Vec3(a.x(),a.y(),baseY),
                                        osg::Vec3(bq.x(),bq.y(),topY), osg::Vec3(a.x(),a.y(),topY) };
-                    for (int q = 0; q < 6; ++q) { verts.push_back(v[q]); norms.push_back(nrm); cols.push_back(col); }
+                    float u[6] = { 0.0f, el, el, 0.0f, el, 0.0f };
+                    float yv[6] = { baseY, baseY, topY, baseY, topY, topY };
+                    for (int q = 0; q < 6; ++q)
+                        data.push(v[q], nrm, col, osg::Vec4(u[q], yv[q], (float)style, 3.0f),
+                                  osg::Vec4(winW, floorH, el, seed));
                 }
                 // floor: reverse the CW ring so the triangulated face points up
                 std::vector<osg::Vec2> floorRing(hr.rbegin(), hr.rend());
@@ -858,24 +942,29 @@ namespace osgVerseCtl1
                     const osg::Vec2& a = floorRing[fl[k]];
                     const osg::Vec2& bq = floorRing[fl[k + 1]];
                     const osg::Vec2& c = floorRing[fl[k + 2]];
+                    osg::Vec2 xy[3] = { a, bq, c };
                     osg::Vec3 nrm(0, 0, 1), v[3] = { osg::Vec3(a.x(),a.y(),baseY + 0.15f),
                                                    osg::Vec3(bq.x(),bq.y(),baseY + 0.15f),
                                                    osg::Vec3(c.x(),c.y(),baseY + 0.15f) };
-                    for (int q = 0; q < 3; ++q) { verts.push_back(v[q]); norms.push_back(nrm); cols.push_back(floorCol); }
+                    for (int q = 0; q < 3; ++q)
+                        data.push(v[q], nrm, floorCol,
+                                  osg::Vec4(xy[q].x(), xy[q].y(), 0.0f, 2.0f),
+                                  osg::Vec4(0.0f, 0.0f, 0.0f, seed));
                 }
             }
             // base face omitted (invisible from above)
         }
 
-        if (verts.empty()) return NULL;
+        if (data.verts.empty()) return NULL;
         osg::ref_ptr<osg::Geometry> geom = newGeometry();
-        osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array(verts.begin(), verts.end());
-        osg::ref_ptr<osg::Vec3Array> na = new osg::Vec3Array(norms.begin(), norms.end());
-        osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(cols.begin(), cols.end());
-        geom->setVertexArray(va.get());
-        geom->setNormalArray(na.get(), osg::Array::BIND_PER_VERTEX);
-        geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
-        geom->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, (GLsizei)verts.size()));
+        geom->setVertexArray(new osg::Vec3Array(data.verts.begin(), data.verts.end()));
+        geom->setNormalArray(new osg::Vec3Array(data.norms.begin(), data.norms.end()),
+                             osg::Array::BIND_PER_VERTEX);
+        geom->setColorArray(new osg::Vec4Array(data.cols.begin(), data.cols.end()),
+                            osg::Array::BIND_PER_VERTEX);
+        geom->setTexCoordArray(0, new osg::Vec4Array(data.uv0s.begin(), data.uv0s.end()));
+        geom->setTexCoordArray(1, new osg::Vec4Array(data.uv1s.begin(), data.uv1s.end()));
+        geom->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, (GLsizei)data.verts.size()));
         return geom.release();
     }
 
@@ -1203,11 +1292,21 @@ namespace osgVerseCtl1
             if (!v) continue;
             osg::Geometry* geom = makeTriSoup(v, count, st.color, tile.origin[0], tile.origin[1],
                                               st.texKind, st.repeat, st.lotAmp);
-            if (geom) { geom->setName(st.name); geode->addDrawable(geom); }
+            if (geom)
+            {
+                geom->setName(st.name);
+                osgVerse::applyCtl1GroundShader(geom->getOrCreateStateSet(), st.name);
+                geode->addDrawable(geom);
+            }
         }
 
         osg::Geometry* bldgs = makeBuildings(tile);
-        if (bldgs) { bldgs->setName("buildings"); geode->addDrawable(bldgs); }
+        if (bldgs)
+        {
+            bldgs->setName("buildings");
+            osgVerse::applyCtl1BuildingShader(bldgs->getOrCreateStateSet());
+            geode->addDrawable(bldgs);
+        }
 
         osg::Geometry* furn = makeFurniture(tile);
         if (furn) { furn->setName("furniture"); geode->addDrawable(furn); }
