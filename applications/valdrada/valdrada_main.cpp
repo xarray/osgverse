@@ -21,6 +21,9 @@
 #include <readerwriter/Utilities.h>
 #include <readerwriter/Ctl1Shader.h>
 #include <readerwriter/Ctl1RoadGraph.h>
+#include "valdrada_water.h"
+#include "valdrada_bridges.h"
+#include "valdrada_elevated.h"
 #include <wrappers/Export.h>
 #include <iostream>
 #include <sstream>
@@ -135,6 +138,30 @@ public:
 private:
     osg::observer_ptr<osg::Camera> _camera;
     std::vector<RangeStub> _stubs;
+};
+
+// Per-frame water uniforms (scene update callbacks are bypassed by the
+// standard pipeline, so use a FRAME event handler like TileRangeHandler).
+class WaterTimeHandler : public osgGA::GUIEventHandler
+{
+public:
+    WaterTimeHandler(osg::Uniform* time, osg::Uniform* eye, osg::Camera* cam)
+        : _time(time), _eye(eye), _camera(cam) {}
+    virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
+    {
+        if (ea.getEventType() != osgGA::GUIEventAdapter::FRAME) return false;
+        if (_time.valid()) _time->set((float)ea.getTime());
+        if (_eye.valid() && _camera.valid())
+        {
+            osg::Vec3d eye, center, up;
+            _camera->getViewMatrixAsLookAt(eye, center, up);
+            _eye->set(osg::Vec3((float)eye.x(), (float)eye.y(), (float)eye.z()));
+        }
+        return false;
+    }
+private:
+    osg::observer_ptr<osg::Uniform> _time, _eye;
+    osg::observer_ptr<osg::Camera> _camera;
 };
 
 static osg::ref_ptr<osg::PagedLOD> makeTileStub(const std::string& file,
@@ -269,6 +296,11 @@ int main(int argc, char** argv)
         osgVerse::Ctl1ShaderManager::instance()->setBuildingDetail(false);
     if (arguments.read("--no-roads"))
         osgVerse::Ctl1ShaderManager::instance()->setRoadsEnabled(false);
+    bool noBridges = arguments.read("--no-bridges");
+    std::string onlyBridge; arguments.read("--only-bridge", onlyBridge);
+    bool noElevated = arguments.read("--no-elevated");
+    bool noElevatedArch = arguments.read("--no-elevated-arch");
+    std::string elevatedFile; arguments.read("--elevated-file", elevatedFile);
 
     // Assemble the city: paged stubs by default, synchronous load with --eager
     bool eagerMode = arguments.read("--eager");
@@ -353,6 +385,31 @@ int main(int argc, char** argv)
     osg::ref_ptr<osg::Group> root = new osg::Group;
     root->setName("Root"); root->addChild(city.get());
 
+    // Static bridge geometry lives beside the tiles and is loaded once. Keeping
+    // it outside 'city' avoids the eager far/near overlap filter traversing it.
+    if (!noBridges)
+    {
+        osg::Group* bridges = createValdradaBridges(dataDir + "/bridges.json", onlyBridge);
+        if (bridges) root->addChild(bridges);
+    }
+
+    // elevated.json lives next to the tiles, one directory above them.
+    if (!noElevated)
+    {
+        if (elevatedFile.empty())
+        {
+            std::string baseDir = dataDir;
+            while (!baseDir.empty() &&
+                   (baseDir[baseDir.size() - 1] == '/' || baseDir[baseDir.size() - 1] == '\\'))
+                baseDir.erase(baseDir.size() - 1);
+            size_t slash = baseDir.find_last_of("/\\");
+            elevatedFile = (slash == std::string::npos ? baseDir : baseDir.substr(0, slash))
+                         + "/data/elevated.json";
+        }
+        osg::Group* elevated = createValdradaElevated(elevatedFile, !noElevatedArch);
+        if (elevated) root->addChild(elevated);
+    }
+
     osg::ref_ptr<osgVerse::LightDrawable> light0 = new osgVerse::LightDrawable;
     light0->setColor(osg::Vec3(1.5f, 1.5f, 1.2f));
     light0->setDirection(osg::Vec3(0.35f, 0.35f, -1.0f));  // an oblique city sun
@@ -382,10 +439,22 @@ int main(int argc, char** argv)
         postCamera->addChild(skybox.get());
     }
 
+    // Programmatic water surface (WS36 gradient-noise ripples + analytic sky
+    // reflection). Forward-scene, depth-tested against the deferred city.
+    osg::ref_ptr<osg::Uniform> waterTime, waterEye;
+    osg::Uniform* wt = NULL; osg::Uniform* we = NULL;
+    if (!arguments.read("--no-water"))
+    {
+        osg::Group* water = createValdradaWater(pipeline.get(), SHADER_DIR, wt, we);
+        if (water) { root->addChild(water); waterTime = wt; waterEye = we; }
+    }
+
     MyViewer viewer(pipeline.get());
     osgDB::DatabasePager* pager = viewer.getDatabasePager();
     if (pager) pager->setTargetMaximumNumberOfPageLOD(600);  // resident tile cap
     if (!eagerMode) viewer.addEventHandler(new TileRangeHandler(viewer.getCamera(), rangeStubs));
+    if (waterTime.valid())
+        viewer.addEventHandler(new WaterTimeHandler(waterTime.get(), waterEye.get(), viewer.getCamera()));
     viewer.addEventHandler(new osgViewer::StatsHandler);
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getOrCreateStateSet()));

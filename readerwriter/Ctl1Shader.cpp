@@ -341,6 +341,11 @@ namespace osgVerse
         Ctl1ShaderRetrofitVisitor() : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN) {}
         virtual void apply(osg::Geode& geode)
         {
+            // The water plane and bridge meshes own their materials; the generic
+            // CTL1 retrofit must not replace them with a ground variant.
+            if (geode.getName() == "valdrada_water" ||
+                geode.getName() == "valdrada_elevated_railway" ||
+                geode.getName().rfind("valdrada_bridge_", 0) == 0) return;
             for (unsigned int i = 0; i < geode.getNumDrawables(); ++i)
             {
                 osg::Drawable* d = geode.getDrawable(i);
