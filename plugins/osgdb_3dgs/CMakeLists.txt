@@ -46,7 +46,14 @@ IF(VERSE_3DGS_WITH_ZLIB)
     TARGET_COMPILE_DEFINITIONS(${LIB_NAME} PRIVATE VERSE_3DGS_WITH_ZLIB=1)
     IF(VERSE_WITH_COMMON_LIBRARIES)
         TARGET_INCLUDE_DIRECTORIES(${LIB_NAME} PRIVATE ${VERSE_3DGS_ZLIB_INCLUDE_DIR})
-        TARGET_LINK_LIBRARIES(${LIB_NAME} zlib)
+        # In-tree builds have a "zlib" target, but when common libraries are
+        # supplied from outside (e.g. WASM/WSL) only an absolute path exists.
+        # A bare name would become -lzlib and wasm-ld cannot resolve it.
+        IF(ZLIB_LIBRARY_RELEASE)
+            TARGET_LINK_LIBRARIES(${LIB_NAME} ${ZLIB_LIBRARY_RELEASE})
+        ELSE()
+            TARGET_LINK_LIBRARIES(${LIB_NAME} zlib)
+        ENDIF()
     ELSE()
         TARGET_LINK_LIBRARIES(${LIB_NAME} ZLIB::ZLIB)
     ENDIF()
