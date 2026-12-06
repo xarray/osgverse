@@ -5,6 +5,7 @@
 #include <osg/Vec2>
 #include <osg/Vec4>
 #include <osgDB/ReaderWriter>
+#include <readerwriter/Ctl1RoadGraph.h>
 #include <istream>
 #include <map>
 #include <string>
@@ -56,6 +57,27 @@ namespace osgVerseCtl1
     };
 
     bool load(std::istream& in, Tile& tile);
+
+    // ---- Road graph (simulation foundation) ---------------------------------
+    // Road graph data structures are defined in readerwriter/Ctl1RoadGraph.h
+    // and shared with the global Ctl1RoadGraphManager singleton.
+    typedef osgVerse::Ctl1RoadRecord RoadRecord;
+    typedef osgVerse::Ctl1RoadEdge RoadEdge;
+    typedef osgVerse::Ctl1RoadNode RoadNode;
+
+    struct RoadGraph
+    {
+        std::vector<RoadEdge> edges;
+        std::vector<RoadNode> nodes;
+    };
+
+    // Parse all 24-byte road records with full field decoding.
+    bool parseRoadRecords(const Tile& tile, std::vector<RoadRecord>& out);
+    // Build the per-tile graph: edges (world polylines + cum table), canonical
+    // nodes (6m grid / 12m snap / 3m height gate), and junction out-lists.
+    RoadGraph buildRoadGraph(const Tile& tile);
+    // Canonical node key for a world position (matches client _canon).
+    long long roadNodeKey(float x, float y, float z);
 
     // Builds the whole tile as a Geode of separate geometries: terrain grid,
     // ground material sections, extruded buildings (near schema), or the far

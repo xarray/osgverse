@@ -735,6 +735,198 @@ namespace osgVerseCtl1
         }
     };
 
+    // Append an oriented box (axisU/V/W are orthonormal, half* are half-extents)
+    // to the building geometry. faceKind=4 marks facade detail so the shader
+    // leaves its authored colour alone instead of treating it as wall/roof.
+    static void detailBox(BuildingVertexData& data, const osg::Vec3& center,
+                          const osg::Vec3& axisU, const osg::Vec3& axisV, const osg::Vec3& axisW,
+                          float halfU, float halfV, float halfW, const osg::Vec4& col)
+    {
+        static const int faces[6][4] =
+        { {3,2,1,0}, {6,7,4,5}, {7,3,0,4}, {2,6,5,1}, {7,6,2,3}, {0,1,5,4} };
+        static const int corners[8][3] =
+        { {-1,-1,-1}, {1,-1,-1}, {1,1,-1}, {-1,1,-1},
+          {-1,-1,1}, {1,-1,1}, {1,1,1}, {-1,1,1} };
+        static const int tris[6] = { 0, 1, 2, 0, 2, 3 };
+        for (int f = 0; f < 6; ++f)
+        {
+            osg::Vec3 corner[4];
+            for (int q = 0; q < 4; ++q)
+            {
+                const int* c = corners[faces[f][q]];
+                corner[q] = center + axisU * (c[0] * halfU)
+                                   + axisV * (c[1] * halfV)
+                                   + axisW * (c[2] * halfW);
+            }
+            osg::Vec3 n = (corner[1] - corner[0]) ^ (corner[2] - corner[0]);
+            if (n.length() > 1e-8f) n.normalize();
+            for (int q = 0; q < 6; ++q)
+                data.push(corner[tris[q]], n, col,
+                          osg::Vec4(0.0f, 0.0f, 4.0f, 4.0f), osg::Vec4(0.0f,0.0f,0.0f,0.0f));
+        }
+    }
+
+    static osg::Vec4 roofColor(unsigned int hex)
+    {
+        return srgbToLinear(osg::Vec4(((hex >> 16) & 255) / 255.0f,
+            ((hex >> 8) & 255) / 255.0f, (hex & 255) / 255.0f, 1.0f));
+    }
+
+    // Cone/cylinder along axisW, base at center, with side faces + top cap.
+    static void detailCyl(BuildingVertexData& data, const osg::Vec3& base,
+        const osg::Vec3& axisU, const osg::Vec3& axisV, const osg::Vec3& axisW,
+        float rTop, float rBottom, float height, int seg, const osg::Vec4& col)
+    {
+        const osg::Vec4 uv4(0.0f, 0.0f, 4.0f, 4.0f), uv0(0.0f, 0.0f, 0.0f, 0.0f);
+        for (int i = 0; i < seg; ++i)
+        {
+            float a0 = 2.0f * (float)osg::PI * i / seg;
+            float a1 = 2.0f * (float)osg::PI * (i + 1) / seg;
+            osg::Vec3 b0 = base + axisU * (cosf(a0)*rBottom) + axisV * (sinf(a0)*rBottom);
+            osg::Vec3 b1 = base + axisU * (cosf(a1)*rBottom) + axisV * (sinf(a1)*rBottom);
+            osg::Vec3 t0 = base + axisW * height + axisU * (cosf(a0)*rTop) + axisV * (sinf(a0)*rTop);
+            osg::Vec3 t1 = base + axisW * height + axisU * (cosf(a1)*rTop) + axisV * (sinf(a1)*rTop);
+            osg::Vec3 nn = (b1 - b0) ^ (t1 - b0);
+            if (nn.length() > 1e-8f) nn.normalize();
+            data.push(b0, nn, col, uv4, uv0); data.push(b1, nn, col, uv4, uv0);
+            data.push(t1, nn, col, uv4, uv0); data.push(b0, nn, col, uv4, uv0);
+            data.push(t1, nn, col, uv4, uv0); data.push(t0, nn, col, uv4, uv0);
+            if (rTop > 1e-4f)
+            {
+                osg::Vec3 tc = base + axisW * height;
+                data.push(tc, axisW, col, uv4, uv0);
+                data.push(t0, axisW, col, uv4, uv0);
+                data.push(t1, axisW, col, uv4, uv0);
+            }
+        }
+    }
+
+    // Rooftop equipment baked into the same building geometry (faceKind=4 keeps
+    // the authored vertex colour). Selection follows the client's roofEngine:
+    // roofKind bits 5=tank, 6=solar, 7=green; style drives the archetype.
+    // Positions use a seeded OBB scatter with a wall setback, so neighbouring
+    // buildings get different layouts without any runtime instancing.
+    static void emitRoofEquipment(BuildingVertexData& data,
+        const std::vector<osg::Vec2>& ring, float topY, unsigned char style,
+        unsigned char roofKind, float height, unsigned int bid,
+        const osg::Vec2& dirA, const osg::Vec2& dirB)
+    {
+        if (ring.size() < 3) return;
+        float minU = FLT_MAX, maxU = -FLT_MAX, minV = FLT_MAX, maxV = -FLT_MAX;
+        for (size_t i = 0; i < ring.size(); ++i)
+        {
+            float u = ring[i].x()*dirA.x() + ring[i].y()*dirA.y();
+            float v = ring[i].x()*dirB.x() + ring[i].y()*dirB.y();
+            minU = osg::minimum(minU, u); maxU = osg::maximum(maxU, u);
+            minV = osg::minimum(minV, v); maxV = osg::maximum(maxV, v);
+        }
+        float W = maxU - minU, D = maxV - minV;
+        if (W < 7.0f || D < 7.0f) return;
+        float area = W * D;
+        osg::Vec3 axU(dirA.x(), dirA.y(), 0.0f), axV(dirB.x(), dirB.y(), 0.0f), axW(0.0f, 0.0f, 1.0f);
+        auto rr = [bid](unsigned int k) -> float
+        {
+            unsigned int x = bid*747796405u + k*2891336453u + 1442695041u;
+            x ^= x >> 16; x *= 2246822519u; x ^= x >> 13; x *= 3266489917u; x ^= x >> 16;
+            return (x & 0xFFFFFFu) / float(0x1000000u);
+        };
+        auto boxAt = [&](float u, float v, float base, float w, float d, float h, const osg::Vec4& c)
+        {
+            detailBox(data, axU*u + axV*v + axW*(base + h*0.5f), axU, axV, axW,
+                      w*0.5f, d*0.5f, h*0.5f, c);
+        };
+        auto cylAt = [&](float u, float v, float base, float rT, float rB, float h,
+                         int seg, const osg::Vec4& c)
+        {
+            detailCyl(data, axU*u + axV*v + axW*base, axU, axV, axW, rT, rB, h, seg, c);
+        };
+
+        osg::Vec4 stone = roofColor(0x8a8478), cap = roofColor(0x726c60);
+        osg::Vec4 metal = roofColor(0x9aa0a3), dark = roofColor(0x3a3d40);
+        osg::Vec4 ventC = roofColor(0x6f6a5f), rust = roofColor(0x7a5c40);
+        osg::Vec4 glass = roofColor(0x2b3a48), brick = roofColor(0x6b4a3a);
+        bool green = (roofKind & 0x80) != 0, tank = (roofKind & 0x20) != 0;
+        bool solar = (roofKind & 0x40) != 0;
+
+        // Stair bulkhead near a corner — the single most recognisable roof mass.
+        if (!green && area > 45.0f)
+        {
+            int cn = (int)(rr(1)*4.0f) & 3;
+            float bu = (cn & 1) ? maxU - 3.0f : minU + 3.0f;
+            float bv = (cn & 2) ? maxV - 2.6f : minV + 2.6f;
+            float bw = osg::minimum(3.4f, W*0.42f), bd = osg::minimum(2.8f, D*0.42f);
+            boxAt(bu, bv, topY, bw, bd, 2.5f, stone);
+            boxAt(bu, bv, topY + 2.5f, bw + 0.16f, bd + 0.16f, 0.2f, cap);
+            boxAt(bu, bv + bd*0.5f + 0.04f, topY + 0.15f, 0.9f, 0.06f, 1.98f, dark);
+        }
+
+        // Water tower (roofKind bit5): 4 legs + barrel + cone cap, ~8 m tall.
+        if (tank && !green && height > 12.0f && W > 10.0f && D > 10.0f)
+        {
+            float tu = minU + W*(0.30f + 0.40f*rr(2));
+            float tv = minV + D*(0.30f + 0.40f*rr(3));
+            float sc = 0.85f + 0.40f*rr(4);
+            for (int sx = -1; sx <= 1; sx += 2)
+                for (int sy = -1; sy <= 1; sy += 2)
+                    boxAt(tu + sx*1.15f*sc, tv + sy*1.15f*sc, topY,
+                          0.15f*sc, 0.15f*sc, 3.2f*sc, dark);
+            boxAt(tu, tv, topY + 3.02f*sc, 2.6f*sc, 2.6f*sc, 0.13f*sc, dark);
+            cylAt(tu, tv, topY + 3.15f*sc, 1.60f*sc, 1.72f*sc, 3.25f*sc, 12, rust);
+            cylAt(tu, tv, topY + 6.40f*sc, 0.12f*sc, 1.82f*sc, 1.50f*sc, 12, roofColor(0x5a4330));
+        }
+
+        // Vent pipes: seeded grid scatter, denser on large roofs, sparse on green.
+        int ventN = osg::minimum(green ? 5 : 16,
+            osg::maximum(2, (int)(area / (green ? 320.0f : 130.0f))));
+        for (int i = 0; i < ventN; ++i)
+        {
+            float u = minU + 1.8f + (W - 3.6f)*rr(10 + i*3);
+            float v = minV + 1.8f + (D - 3.6f)*rr(11 + i*3);
+            cylAt(u, v, topY, 0.11f, 0.125f, 1.45f, 6, ventC);
+            cylAt(u, v, topY + 1.35f, 0.16f, 0.11f, 0.10f, 4, dark);
+        }
+
+        // Skylights on large non-green roofs (industrial / big-box archetypes).
+        if (!green && area > 260.0f && (style == 7 || style == 12 || style == 13 || area > 500.0f))
+        {
+            int rows = osg::minimum(3, osg::maximum(1, (int)(D/16.0f)));
+            for (int row = 0; row < rows; ++row)
+            {
+                float v = minV + D*(row + 0.5f)/rows;
+                float u = minU + W*0.55f;
+                boxAt(u, v, topY, 2.0f, 1.4f, 0.32f, stone);
+                boxAt(u, v - 0.34f, topY + 0.32f, 1.94f, 0.8f, 0.06f, glass);
+                boxAt(u, v + 0.34f, topY + 0.32f, 1.94f, 0.8f, 0.06f, glass);
+                boxAt(u, v, topY + 0.72f, 1.94f, 0.12f, 0.07f, metal);
+            }
+        }
+
+        // Solar panels (roofKind bit6), only on non-green roofs per the client.
+        if (solar && !green && area > 90.0f)
+        {
+            int cols = osg::minimum(5, osg::maximum(2, (int)(W/4.0f)));
+            for (int i = 0; i < cols; ++i)
+            {
+                float u = minU + W*(i + 0.5f)/cols;
+                float v = minV + D*0.72f;
+                boxAt(u, v, topY + 0.55f, 3.0f, 1.7f, 0.05f, roofColor(0x16233b));
+                boxAt(u, v - 0.6f, topY, 0.07f, 0.07f, 0.55f, metal);
+                boxAt(u, v + 0.6f, topY, 0.07f, 0.07f, 0.55f, metal);
+            }
+        }
+
+        // Masonry chimney on low residential / tenement roofs.
+        if (!green && height < 26.0f && style <= 6 && rr(40) < 0.65f)
+        {
+            float u = minU + W*(0.20f + 0.60f*rr(41));
+            float v = minV + D*(0.20f + 0.60f*rr(42));
+            boxAt(u, v, topY, 0.9f, 0.6f, 2.1f, brick);
+            boxAt(u, v, topY + 2.1f, 1.06f, 0.76f, 0.18f, cap);
+            cylAt(u - 0.22f, v, topY + 2.28f, 0.10f, 0.13f, 0.40f, 6, roofColor(0x94604a));
+            cylAt(u + 0.22f, v, topY + 2.28f, 0.10f, 0.13f, 0.40f, 6, roofColor(0x94604a));
+        }
+    }
+
     static void emitRoofTri(BuildingVertexData& data, float topY, const osg::Vec4& roof,
                             const osg::Vec2& a, const osg::Vec2& b, const osg::Vec2& c,
                             const std::vector<std::vector<osg::Vec2> >& holes, int depth,
@@ -893,6 +1085,75 @@ namespace osgVerseCtl1
                 for (int q = 0; q < 6; ++q)
                     data.push(v[q], nrm, col, osg::Vec4(u[q], yv[q], (float)style, 0.0f),
                               osg::Vec4(winW, floorH, el, seed));
+
+                // ---- facade detail layer ------------------------------------
+                if (osgVerse::Ctl1ShaderManager::instance()->isBuildingDetail())
+                {
+                // Local frame: axisU along the wall, axisV outward, axisW up.
+                osg::Vec3 axisU(e.x() / el, e.y() / el, 0.0f);
+                osg::Vec3 axisV = nrm, axisW(0.0f, 0.0f, 1.0f);
+                osg::Vec3 mid = (pa + tb2) * 0.5f;
+                osg::Vec4 stone = srgbToLinear(osg::Vec4(0.78f, 0.75f, 0.70f, 1.0f));
+                osg::Vec4 metalD = srgbToLinear(osg::Vec4(0.22f, 0.24f, 0.26f, 1.0f));
+                osg::Vec4 acCol = srgbToLinear(osg::Vec4(0.72f, 0.72f, 0.70f, 1.0f));
+                unsigned int whash = (unsigned int)(b * 131u + k * 17u + 7u);
+
+                // Cornice: two projecting bands just below the roof (FD14 layers)
+                // — this is what breaks the "plain box" silhouette from the street.
+                detailBox(data, osg::Vec3(mid.x(), mid.y(), topY - 0.16f),
+                          axisU, axisV, axisW, el * 0.5f, 0.09f, 0.07f, stone);
+                detailBox(data, osg::Vec3(mid.x(), mid.y(), topY - 0.04f),
+                          axisU, axisV, axisW, el * 0.5f, 0.15f, 0.06f, stone);
+                // Parapet cap on the top edge, slightly taller for tall buildings
+                if (height > 14.0f)
+                    detailBox(data, osg::Vec3(mid.x(), mid.y(), topY + 0.28f),
+                              axisU, axisV, axisW, el * 0.5f, 0.12f, 0.11f, stone);
+
+                // Window sills + lintels: one per floor per bay. The bay layout
+                // matches ctlBWin() in the shader (sideM = (wallLen-bayN*winW)/2).
+                float bayN = osg::maximum(1.0f, floorf((el - 0.44f) / winW));
+                float sideM = (el - bayN * winW) * 0.5f;
+                int floorsN = (int)floorf(height / floorH);
+                for (int fl = 0; fl < floorsN && fl < 24; ++fl)
+                {
+                    float fy = baseY + (fl + 0.28f) * floorH;
+                    for (int bay = 0; bay < (int)bayN && bay < 40; ++bay)
+                    {
+                        float u = sideM + (bay + 0.5f) * winW;
+                        osg::Vec3 wp = osg::Vec3(a.x(), a.y(), 0.0f) + axisU * u + axisW * fy;
+                        unsigned int ch = whash + (unsigned int)(fl * 71 + bay * 13);
+                        // sill projects 0.045 m (FAC8-calibrated value)
+                        detailBox(data, wp + axisV * 0.10f - axisW * 0.42f * floorH * 0.10f,
+                                  axisU, axisV, axisW, winW * 0.34f, 0.09f, 0.035f, stone);
+                        // window AC: ~28% of bays on residential styles
+                        if ((style < 8 || style > 12) && (ch % 100u) < 28u)
+                            detailBox(data, wp + axisV * 0.22f - axisW * 0.30f * floorH * 0.10f,
+                                      axisU, axisV, axisW, 0.24f, 0.18f, 0.16f, acCol);
+                    }
+                    // String course every 6 floors (mid-rise only)
+                    if (fl > 0 && fl % 6 == 0 && height > 20.0f)
+                        detailBox(data, osg::Vec3(mid.x(), mid.y(), baseY + fl * floorH),
+                                  axisU, axisV, axisW, el * 0.5f, 0.07f, 0.045f, stone);
+                }
+
+                // Fire escape: zig-zag iron landings on tenement styles
+                if ((style == 1 || style == 2 || style == 6) && el > 6.0f && (whash & 3u) != 0)
+                {
+                    int escapeFloors = osg::minimum(floorsN, 6);
+                    float eu = el * 0.65f;
+                    for (int fl = 1; fl < escapeFloors; ++fl)
+                    {
+                        osg::Vec3 lp = osg::Vec3(a.x(), a.y(), 0.0f) + axisU * eu
+                                    + axisW * (baseY + fl * floorH + 0.15f);
+                        detailBox(data, lp + axisV * 0.34f, axisU, axisV, axisW,
+                                  winW * 0.55f, 0.32f, 0.035f, metalD);
+                        // railing posts
+                        detailBox(data, lp + axisV * 0.64f + axisW * 0.42f,
+                                  axisU, axisV, axisW, winW * 0.55f, 0.025f, 0.025f, metalD);
+                    }
+                }
+
+                }  // facade detail layer
             }
 
             // top face (roof). The shader now supplies the membrane pattern and
@@ -910,6 +1171,13 @@ namespace osgVerseCtl1
                 const osg::Vec2& c = ring[tris[k + 2]];
                 emitRoofTri(data, topY, roof, a, bq, c, holes, 3, dirA, dirB, membId, (float)style, seed);
             }
+
+            // Rooftop equipment (V3): bulkhead / water tower / vents / skylights /
+            // solar / chimney. Shares the same draw call and the detail-layer A/B
+            // switch, and only goes on near tiles (makeBuildings is near-only).
+            if (osgVerse::Ctl1ShaderManager::instance()->isBuildingDetail())
+                emitRoofEquipment(data, ring, topY, style, roofKind, height,
+                                  (unsigned int)b, dirA, dirB);
 
             // Courtyard walls: the ring is CW, so (e.y, -e.x) points INTO the
             // court; the court floor sits just above the building's base so a
@@ -975,6 +1243,35 @@ namespace osgVerseCtl1
     // of the buildings, needs no Pipeline instancing switch and no shader work.
     // Record: u8 kind, u8 p0/p1/p2, f32 x/y/z (tile-local, y absolute), f32 rot.
     struct FurnVertex { osg::Vec3 p, n; osg::Vec4 c; };
+
+    // A pair of crossed leaf cards around a vertical axis (double-sided quads
+    // with per-card shaded colours). Cheap stand-in for the client's alpha-test
+    // leaf atlas: adds silhouette break-up and light/dark variation without a
+    // new texture unit or shader variant.
+    static void furnLeafCards(std::vector<FurnVertex>& v, float cx, float cy, float cz,
+                              float radius, float halfH, unsigned int seed, const osg::Vec4& baseCol)
+    {
+        for (int card = 0; card < 2; ++card)
+        {
+            float a = (float)seed * 0.017f + card * 0.785398f;
+            float dx = cosf(a), dy = sinf(a);
+            osg::Vec3 axis(dx, dy, 0.0f);
+            osg::Vec3 n(-dy, dx, 0.0f);
+            osg::Vec4 c = baseCol * (card ? 0.82f : 1.12f);
+            c.a() = 1.0f;
+            osg::Vec3 p[4] = {
+                osg::Vec3(cx - axis.x()*radius, cy - axis.y()*radius, cz - halfH),
+                osg::Vec3(cx + axis.x()*radius, cy + axis.y()*radius, cz - halfH),
+                osg::Vec3(cx + axis.x()*radius*0.8f, cy + axis.y()*radius*0.8f, cz + halfH),
+                osg::Vec3(cx - axis.x()*radius*0.8f, cy - axis.y()*radius*0.8f, cz + halfH) };
+            v.push_back({p[0], n, c}); v.push_back({p[1], n, c}); v.push_back({p[2], n, c});
+            v.push_back({p[0], n, c}); v.push_back({p[2], n, c}); v.push_back({p[3], n, c});
+            osg::Vec3 nn = -n;
+            v.push_back({p[2], nn, c}); v.push_back({p[1], nn, c}); v.push_back({p[0], nn, c});
+            v.push_back({p[3], nn, c}); v.push_back({p[2], nn, c}); v.push_back({p[0], nn, c});
+        }
+    }
+
     static void furnBox(std::vector<FurnVertex>& v, float cx, float cy, float cz,
                         float sx, float sy, float sz, const osg::Vec4& col)
     {
@@ -1056,6 +1353,15 @@ namespace osgVerseCtl1
                 furnCone(p, 0, 0, h*0.22f, crown*0.45f, crown*0.95f, h*0.26f, leaf, 9);
                 furnCone(p, 0, 0, h*0.44f, crown*0.95f, crown*0.78f, h*0.22f, leaf, 9);
                 furnCone(p, 0, 0, h*0.62f, crown*0.78f, crown*0.20f, h*0.25f, leaf, 9);
+                // Leaf cards (V4): crossed quads at each crown tier add
+                // silhouette break-up and light/dark flecks on the crown shell.
+                if (osgVerse::Ctl1ShaderManager::instance()->isBuildingDetail())
+                {
+                    unsigned int ls = (unsigned int)(p0)*131u + (unsigned int)(p1)*17u + (unsigned int)(p2);
+                    furnLeafCards(p, 0, 0, h*0.30f, crown*0.80f, h*0.075f, ls, leaf);
+                    furnLeafCards(p, 0, 0, h*0.52f, crown*0.74f, h*0.070f, ls+7, leaf);
+                    furnLeafCards(p, 0, 0, h*0.70f, crown*0.48f, h*0.060f, ls+13, leaf);
+                }
             }
             break;
         case 2: case 3: // LAMP_COBRA / CROOK: pole + arm + head
@@ -1264,6 +1570,247 @@ namespace osgVerseCtl1
         return geom.release();
     }
 
+    // ---- Road graph (simulation foundation) ---------------------------------
+    bool parseRoadRecords(const Tile& tile, std::vector<RoadRecord>& out)
+    {
+        size_t recBytes = 0;
+        const unsigned char* p = tile.data<unsigned char>("roads", recBytes);
+        if (!p || recBytes < 24) return false;
+        size_t n = recBytes / 24;
+        out.clear(); out.reserve(n);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const unsigned char* r = p + i*24;
+            RoadRecord rec;
+            rec.start = (unsigned int)r[0] | ((unsigned int)r[1] << 8) |
+                        ((unsigned int)r[2] << 16) | ((unsigned int)r[3] << 24);
+            rec.len = (unsigned int)r[4] | ((unsigned int)r[5] << 8);
+            rec.rclass = r[6];
+            rec.oneway = (signed char)r[7];
+            memcpy(&rec.width, r+8, 4);
+            rec.lanes = r[12]; rec.park = r[13]; rec.level = r[14]; rec.speed = r[15];
+            rec.nameIdx = (unsigned int)r[16] | ((unsigned int)r[17] << 8);
+            rec.mouthA = r[18] * 0.25f; rec.mouthB = r[19] * 0.25f;
+            rec.segId = (unsigned int)r[20] | ((unsigned int)r[21] << 8) |
+                        ((unsigned int)r[22] << 16) | ((unsigned int)r[23] << 24);
+            out.push_back(rec);
+        }
+        return true;
+    }
+
+    // Canonical node key: client _canon() uses round(x)_round(z) with an
+    // optional height suffix, so 1 m quantisation on X/Z and Y. Pack into
+    // 64-bit as (x<<42)|(y<<21)|z with 1 m units and +/-2M range.
+    long long roadNodeKey(float x, float y, float z)
+    {
+        long long ix = (long long)osg::round(x), iy = (long long)osg::round(y), iz = (long long)osg::round(z);
+        // bring into non-negative 21-bit fields
+        const long long OFF = 1048576LL;
+        ix = osg::clampBetween(ix + OFF, 0LL, 2097151LL);
+        iy = osg::clampBetween(iy + OFF, 0LL, 2097151LL);
+        iz = osg::clampBetween(iz + OFF, 0LL, 2097151LL);
+        return (ix << 42) | (iy << 21) | iz;
+    }
+
+    RoadGraph buildRoadGraph(const Tile& tile)
+    {
+        RoadGraph graph;
+        std::vector<RoadRecord> recs;
+        if (!parseRoadRecords(tile, recs)) return graph;
+        size_t vertCount = 0;
+        const float* verts = tile.data<float>("roadVerts", vertCount);
+        if (!verts) return graph;
+
+        // Decode each record into a world-space edge with cumulative distance.
+        std::vector<RoadEdge> edges;
+        for (size_t i = 0; i < recs.size(); ++i)
+        {
+            const RoadRecord& rec = recs[i];
+            if (rec.noTraffic() || rec.roadClass() >= 5 || rec.len < 2) continue;
+            if (rec.len > vertCount || (size_t)(rec.start + rec.len) > vertCount) continue;
+            RoadEdge e;
+            e.id = (unsigned int)i;
+            e.width = rec.width;
+            e.lanes = rec.lanes > 0 ? rec.lanes : 1;
+            e.oneway = rec.oneway;
+            e.speed = osg::maximum(rec.speed * 0.44704f, 6.0f);  // mph -> m/s
+            e.rclass = rec.roadClass();
+            e.segId = rec.segId;
+            e.mouthA = rec.mouthA; e.mouthB = rec.mouthB;
+            e.park = rec.park != 0; e.level = rec.level == 255 ? -1 : (int)rec.level;
+            if (rec.nameIdx < tile.names.size()) e.name = tile.names[rec.nameIdx];
+
+            float cum = 0.0f;
+            for (unsigned int k = 0; k < rec.len; ++k)
+            {
+                const float* v = verts + (rec.start + k)*3;
+                osg::Vec3 w(tile.origin[0] + v[0], -(tile.origin[1] + v[2]), v[1]);
+                if (k > 0)
+                {
+                    const osg::Vec3& prev = e.pts.back();
+                    float dx = w.x() - prev.x(), dy = w.y() - prev.y();
+                    cum += sqrtf(dx*dx + dy*dy);
+                }
+                e.pts.push_back(w); e.cum.push_back(cum);
+            }
+            e.length = cum;
+            if (e.length < 4.0f) continue;  // drop degenerate edges (client:963)
+            edges.push_back(e);
+        }
+
+        // Canonical node clustering: 6m grid buckets, 12m snap radius, 3m height gate.
+        struct NodeEntry { RoadNode node; osg::Vec3 pos; };
+        std::vector<NodeEntry> entries;
+        std::map<std::pair<int, int>, std::vector<unsigned int> > buckets;
+        auto findOrCreateNode = [&](const osg::Vec3& pos) -> long long
+        {
+            int ci = (int)floorf(pos.x() / 6.0f), cj = (int)floorf(pos.y() / 6.0f);
+            long long best = -1; float bestD = 12.0f;
+            for (int di = -2; di <= 2; ++di)
+                for (int dj = -2; dj <= 2; ++dj)
+                {
+                    std::map<std::pair<int,int>, std::vector<unsigned int> >::const_iterator itr =
+                        buckets.find(std::make_pair(ci+di, cj+dj));
+                    if (itr == buckets.end()) continue;
+                    for (size_t q = 0; q < itr->second.size(); ++q)
+                    {
+                        const NodeEntry& ne = entries[itr->second[q]];
+                        float dx = pos.x()-ne.pos.x(), dy = pos.y()-ne.pos.y();
+                        float d = sqrtf(dx*dx + dy*dy);
+                        if (d < bestD && fabsf(pos.z()-ne.pos.z()) <= 3.0f)
+                            { bestD = d; best = ne.node.key; }
+                    }
+                }
+            if (best >= 0) return best;
+            NodeEntry ne;
+            ne.node.key = roadNodeKey(pos.x(), pos.y(), pos.z());
+            ne.node.pos = pos; ne.pos = pos;
+            unsigned int idx = (unsigned int)entries.size();
+            entries.push_back(ne);
+            buckets[std::make_pair(ci, cj)].push_back(idx);
+            return ne.node.key;
+        };
+
+        for (size_t i = 0; i < edges.size(); ++i)
+        {
+            RoadEdge& e = edges[i];
+            e.nodeA = findOrCreateNode(e.pts.front());
+            e.nodeB = findOrCreateNode(e.pts.back());
+        }
+        // Build nodes + out-lists.
+        std::map<long long, unsigned int> keyToIdx;
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            RoadNode n = entries[i].node;
+            keyToIdx[n.key] = (unsigned int)graph.nodes.size();
+            graph.nodes.push_back(n);
+        }
+        for (size_t i = 0; i < edges.size(); ++i)
+        {
+            RoadEdge& e = edges[i];
+            if (e.nodeA >= 0 && keyToIdx.count(e.nodeA))
+                graph.nodes[keyToIdx[e.nodeA]].out.push_back(std::make_pair(e.id, 1));
+            if (e.nodeB >= 0 && keyToIdx.count(e.nodeB))
+                graph.nodes[keyToIdx[e.nodeB]].out.push_back(std::make_pair(e.id, -1));
+        }
+        graph.edges = edges;
+
+        // Signals from header nodes [x, z, signal].
+        for (size_t i = 0; i < tile.nodes.size(); ++i)
+        {
+            const std::vector<double>& nd = tile.nodes[i];
+            if (nd.size() < 3 || nd[2] == 0.0) continue;
+            osg::Vec3 pos(tile.origin[0] + nd[0], -(tile.origin[1] + nd[1]), 0.0f);
+            long long key = findOrCreateNode(pos);
+            if (keyToIdx.count(key)) graph.nodes[keyToIdx[key]].signal = true;
+            else
+            {
+                RoadNode n; n.key = key; n.pos = pos; n.signal = true;
+                keyToIdx[key] = (unsigned int)graph.nodes.size();
+                graph.nodes.push_back(n);
+            }
+        }
+        return graph;
+    }
+
+    // Roads/roadVerts (V5 tech-debt): roads are 24-byte polyline records that
+    // index into a f32x3 vertex pool. The client uses them for traffic/routing;
+    // visible asphalt is already baked in the ground soups. We turn the chains
+    // into continuous centre-line dashes (paintY for arterial classes <=2,
+    // paintW otherwise), which restores lane continuity across junctions and
+    // tile borders that the per-triangle paint soups cannot express.
+    osg::Geometry* makeRoads(const Tile& tile)
+    {
+        size_t recBytes = 0, vertCount = 0;
+        const unsigned char* recs = tile.data<unsigned char>("roads", recBytes);
+        const float* verts = tile.data<float>("roadVerts", vertCount);
+        if (!recs || !verts || recBytes < 24 || vertCount == 0) return NULL;
+        const size_t nRec = recBytes / 24;
+
+        osg::ref_ptr<osg::Vec3Array> v = new osg::Vec3Array;
+        osg::ref_ptr<osg::Vec3Array> n = new osg::Vec3Array;
+        osg::ref_ptr<osg::Vec4Array> c = new osg::Vec4Array;
+        osg::Vec4 yellow = srgbToLinear(GROUND_STYLES[4].color);
+        osg::Vec4 white = srgbToLinear(GROUND_STYLES[3].color);
+        auto emitDash = [&](const osg::Vec3& a, const osg::Vec3& b,
+                            const osg::Vec3& perp, float half, const osg::Vec4& col)
+        {
+            osg::Vec3 p0=a+perp*half, p1=a-perp*half, p2=b-perp*half, p3=b+perp*half;
+            v->push_back(p0); v->push_back(p1); v->push_back(p2);
+            v->push_back(p0); v->push_back(p2); v->push_back(p3);
+            for (int q=0; q<6; ++q) { n->push_back(osg::Vec3(0,0,1)); c->push_back(col); }
+        };
+        for (size_t r = 0; r < nRec; ++r)
+        {
+            const unsigned char* p = recs + r*24;
+            unsigned int start = (unsigned int)p[0] | ((unsigned int)p[1] << 8) |
+                                 ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
+            unsigned int len = (unsigned int)p[4] | ((unsigned int)p[5] << 8);
+            bool noTraffic = (p[6] & 0x80) != 0;
+            if (noTraffic || len < 2) continue;
+            unsigned char rclass = p[6] & 0x7f;
+            osg::Vec4 col = (rclass <= 2) ? yellow : white;
+            float half = 0.075f;  // 15 cm wide centre dash
+            const float dashOn = 3.0f, dashOff = 4.0f, period = dashOn + dashOff;
+            float travelled = 0.0f;
+            for (unsigned int k = 0; k + 1 < len; ++k)
+            {
+                unsigned int i0 = start + k, i1 = start + k + 1;
+                if (i1 >= vertCount) break;
+                const float* a = verts + i0*3; const float* b = verts + i1*3;
+                osg::Vec3 wa(tile.origin[0]+a[0], -(tile.origin[1]+a[2]), a[1]+0.06f);
+                osg::Vec3 wb(tile.origin[0]+b[0], -(tile.origin[1]+b[2]), b[1]+0.06f);
+                osg::Vec3 dir = wb-wa; float dl = dir.length();
+                if (dl < 0.2f) continue;
+                osg::Vec3 perp(-dir.y()/dl, dir.x()/dl, 0.0f);
+                // walk this polyline edge in dash-length steps from `travelled`
+                float t = 0.0f;
+                while (t < dl)
+                {
+                    float phase = fmodf(travelled + t, period);
+                    float segLen = osg::minimum(dl - t, period - phase);
+                    if (phase < dashOn)
+                    {
+                        float run = osg::minimum(segLen, dashOn - phase);
+                        if (run > 0.05f)
+                            emitDash(wa + dir*(t/dl), wa + dir*((t+run)/dl), perp, half, col);
+                    }
+                    t += segLen;
+                }
+                travelled += dl;
+            }
+        }
+        if (v->empty()) return NULL;
+        osg::ref_ptr<osg::Geometry> geom = new osg::Geometry;
+        geom->setVertexArray(v.get()); geom->setNormalArray(n.get(), osg::Array::BIND_PER_VERTEX);
+        geom->setColorArray(c.get(), osg::Array::BIND_PER_VERTEX);
+        osg::ref_ptr<osg::Vec2Array> uv = new osg::Vec2Array;
+        for (size_t q = 0; q < v->size(); ++q) uv->push_back(osg::Vec2(0.0f, 0.0f));
+        geom->setTexCoordArray(0, uv.get());
+        geom->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, v->size()));
+        return geom.release();
+    }
+
     osg::Geode* buildGeode(const Tile& tile)
     {
         osg::ref_ptr<osg::Geode> geode = new osg::Geode;
@@ -1310,6 +1857,21 @@ namespace osgVerseCtl1
 
         osg::Geometry* furn = makeFurniture(tile);
         if (furn) { furn->setName("furniture"); geode->addDrawable(furn); }
+
+        if (osgVerse::Ctl1ShaderManager::instance()->isRoadsEnabled())
+        {
+            osg::Geometry* roads = makeRoads(tile);
+            if (roads) { roads->setName("roads_centreline"); geode->addDrawable(roads); }
+        }
+
+        // Register the per-tile road graph with the global simulation network.
+        // Canonical node keys let edges from neighbouring tiles join up.
+        {
+            RoadGraph g = buildRoadGraph(tile);
+            unsigned int tileId = (unsigned int)(tile.tx * 10000 + tile.tz);
+            osgVerse::Ctl1RoadGraphManager::instance()->addSegment(tileId, g.edges, g.nodes);
+        }
+
         return geode.release();
     }
 

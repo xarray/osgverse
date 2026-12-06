@@ -24,10 +24,9 @@ static const char* s_ctlVertMain =
 
 // Shared hash/noise helpers (the GM28 subset of client/src/world/materials.js).
 // Injected at VERSE_SRCIPT_DEF, i.e. before main() and before the MRT outputs.
-static const char* s_ctlFragDefs =
-    "VERSE_FS_IN vec3 vCtlWorldPos;\n"
-    "VERSE_FS_IN vec3 vCtlEyePos;\n"
-    "uniform float ctlPomScale;\n"
+// Both the ground and the building variants need these: the building facade
+// shader uses ctlHash12/ctlFbm for window occupancy and roof weathering.
+static const char* s_ctlNoiseDefs =
     "float ctlHash12(vec2 p)\n"
     "{\n"
     "    vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);\n"
@@ -50,7 +49,12 @@ static const char* s_ctlFragDefs =
     "    float sA = ctlNoise(vec2(g.x * along, g.y * across) + seed);\n"
     "    float sB = ctlNoise(vec2(g.x * across, g.y * along) + seed + 19.7);\n"
     "    return mix(sA, sB, smoothstep(0.38, 0.62, ctlNoise(g * 0.0075 + 41.0)));\n"
-    "}\n"
+    "}\n";
+
+static const char* s_ctlFragDefs =
+    "VERSE_FS_IN vec3 vCtlWorldPos;\n"
+    "VERSE_FS_IN vec3 vCtlEyePos;\n"
+    "uniform float ctlPomScale;\n"
     "// Parallax occlusion mapping against the height packed in ShininessMap.a.\n"
     "// The GBuffer samples only .rgb of that texture (AO/roughness/metallic), so\n"
     "// alpha is free: no new sampler or texture unit is needed. The loop bound is\n"
@@ -204,9 +208,13 @@ static const char* s_ctlBuildingFragMain =
     "    {\n"
     "        diffuse.rgb = ctlBRoof(texCoord0.xy, style, diffuse.rgb, seed);\n"
     "    }\n"
-    "    else if (kind > 0.5)\n"
+    "    else if (kind > 0.5 && kind < 3.5)\n"
     "    {\n"
     "        diffuse.rgb *= 0.80 + 0.25 * ctlFbm(texCoord0.xy * 0.6 + seed);\n"
+    "    }\n"
+    "    else if (kind > 3.5)\n"
+    "    {\n"
+    "        // Facade detail: keep the authored colour\n"
     "    }\n"
     "    else\n"
     "    {\n"
@@ -266,6 +274,11 @@ osg::Program* Ctl1ShaderManager::getOrCreateProgram(unsigned int detailMask)
     }
     else
     {
+        // Shared by ground and building: ctlHash12/ctlNoise/ctlFbm/ctlRidge.
+        // Without this the building program fails to compile (C1503 undefined
+        // variable ctlFbm at ctlBRoof/fragMain), falls back to an invalid
+        // program and renders every roof solid black.
+        prog->addDefinitions(osg::Shader::FRAGMENT, s_ctlNoiseDefs);
         if (detailMask & DETAIL_BUILDING)
         {
             // Building geometry carries all parameters in its texCoord0/1

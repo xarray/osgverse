@@ -20,6 +20,7 @@
 #include <pipeline/Utilities.h>
 #include <readerwriter/Utilities.h>
 #include <readerwriter/Ctl1Shader.h>
+#include <readerwriter/Ctl1RoadGraph.h>
 #include <wrappers/Export.h>
 #include <iostream>
 #include <sstream>
@@ -263,6 +264,12 @@ int main(int argc, char** argv)
     OSG_NOTICE << "[Valdrada] Center = (" << cx << ", " << cy << "), near-r = " << nearR
                << " m, macro-r = " << macroR << " m, data = " << dataDir << std::endl;
 
+    // Detail layer is read by the tile builder, so set it before any load.
+    if (arguments.read("--no-building-detail"))
+        osgVerse::Ctl1ShaderManager::instance()->setBuildingDetail(false);
+    if (arguments.read("--no-roads"))
+        osgVerse::Ctl1ShaderManager::instance()->setRoadsEnabled(false);
+
     // Assemble the city: paged stubs by default, synchronous load with --eager
     bool eagerMode = arguments.read("--eager");
     osg::ref_ptr<osg::Group> city = new osg::Group;
@@ -416,13 +423,69 @@ int main(int argc, char** argv)
 
     params.enablePostEffects = true; params.enableAO = true; params.enableUserInput = true;
     params.enableGI = false;  // a city-scale scene gains little from SSGI here
+    // Rail/road sections are dense triangle soups; without GBuffer MSAA their
+    // sub-pixel lines alias into heavy moire at aerial views. Default 4x, with
+    // --msaa-off / --msaa-8x / --msaa-16x for A/B.
+    params.coverageSamples = osgVerse::Pipeline::COVERAGE_SAMPLES_4X;
+    if (arguments.read("--msaa-off")) params.coverageSamples = 0;
+    if (arguments.read("--msaa-8x")) params.coverageSamples = osgVerse::Pipeline::COVERAGE_SAMPLES_8X;
+    if (arguments.read("--msaa-16x")) params.coverageSamples = osgVerse::Pipeline::COVERAGE_SAMPLES_16X;
+    // Screen-space contact shadow is off by default for city-scale aerial views:
+    // its depth ray march mistakes large roof/street depth steps for contact and
+    // darkens the whole frame. Opt in with --contact-shadow for street-level use.
+    if (arguments.read("--contact-shadow"))
+        { params.contactShadowLength = 0.55f; params.contactShadowStrength = 0.35f; }
     if (arguments.read("--no-shadows")) params.shadowNumber = 0;
     if (arguments.read("--no-ssao")) params.enableAO = false;
     if (arguments.read("--no-posteffects")) params.enablePostEffects = false;
+    // Bloom in a daytime city mostly catches bright white roofs/sky, producing
+    // large washed-out patches; keep it opt-in for night/emissive scenes.
+    params.enableBloom = false;
+    if (arguments.read("--bloom")) params.enableBloom = true;
     if (arguments.read("--no-bloom")) params.enableBloom = false;
     if (arguments.read("--no-exposure")) params.enableExposure = false;
     if (arguments.read("--no-sky")) { params.useDeferredSky = false; postCamera->removeChild(skybox.get()); }
     setupStandardPipeline(pipeline.get(), &viewer, params);
+
+    // V5 cinematic grade: all values are stock pipeline uniforms, no new shader.
+    // --no-cinematic keeps the stock neutral look for A/B comparison.
+    if (!arguments.read("--no-cinematic") && params.enablePostEffects)
+    {
+        // A: colour grading on the Final display stage.
+        osgVerse::Pipeline::Stage* finalStage = pipeline->getStage("Final");
+        if (finalStage)
+        {
+            if (osg::Uniform* u = finalStage->getUniform("ColorAttribute"))
+                u->set(osg::Vec3(1.03f, 1.14f, 1.04f));
+            // Cool shadows + warm highlights needs two colour-balance passes; with
+            // one uniform we choose midtones slightly cool for a filmic split.
+            if (osg::Uniform* u = finalStage->getUniform("ColorBalance"))
+                u->set(osg::Vec3(-0.030f, -0.005f, 0.05f));
+            if (osg::Uniform* u = finalStage->getUniform("ColorBalanceMode")) u->set(1);
+            if (osg::Uniform* u = finalStage->getUniform("VignetteRadius")) u->set(1.2f);
+            if (osg::Uniform* u = finalStage->getUniform("VignetteDarkness")) u->set(0.06f);
+            // B: aerial perspective — 2km clear, 12km full haze, warm-grey sky tint.
+            if (osg::Uniform* u = finalStage->getUniform("FogDistance"))
+                u->set(osg::Vec2(2000.0f, 12000.0f));
+            if (osg::Uniform* u = finalStage->getUniform("FogColor"))
+                u->set(osg::Vec3(0.72f, 0.70f, 0.66f));
+        }
+        // C: bloom + exposure — slightly higher threshold so only real lights
+        // glow, stronger bloom, and a mild EV lift.
+        osgVerse::Pipeline::Stage* brighting = pipeline->getStage("Brighting");
+        if (brighting)
+        {
+            if (osg::Uniform* u = brighting->getUniform("BrightnessThreshold")) u->set(1.10f);
+            if (osg::Uniform* u = brighting->getUniform("BrightnessKnee")) u->set(0.25f);
+        }
+        osgVerse::Pipeline::Stage* blooming = pipeline->getStage("Blooming");
+        if (blooming)
+        {
+            if (osg::Uniform* u = blooming->getUniform("BloomFactor")) u->set(1.10f);
+        }
+        osgVerse::ExposureController* ec = pipeline->getExposureController();
+        if (ec) ec->setCompensation(0.35f);
+    }
 
     // The GBuffer program only exists after setupStandardPipeline(). Register it
     // once so tiles loaded later by the DatabasePager build their own program
@@ -450,7 +513,19 @@ int main(int argc, char** argv)
     if (light) light->setMainLight(light0.get(), "Shadow");
 
     // Agent-mode automation: --agent-frames N --agent-output PREFIX --agent-eye/center ...
+    bool dumpRoadGraph = arguments.read("--dump-roadgraph");
     osgVerse::configureViewerForAgent(arguments, &viewer);
     while (!viewer.done()) viewer.frame();
+    if (dumpRoadGraph)
+    {
+        osgVerse::Ctl1RoadGraphManager* rg = osgVerse::Ctl1RoadGraphManager::instance();
+        size_t nSig = 0, nOut = 0;
+        const std::vector<osgVerse::Ctl1RoadNode>& nodes = rg->getNodes();
+        for (size_t i = 0; i < nodes.size(); ++i)
+        { if (nodes[i].signal) ++nSig; nOut += nodes[i].out.size(); }
+        OSG_NOTICE << "[RoadGraph] edges=" << rg->getEdgeCount()
+                   << " nodes=" << rg->getNodeCount() << " outLinks=" << nOut
+                   << " signals=" << nSig << std::endl;
+    }
     return 0;
 }

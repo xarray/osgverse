@@ -55,14 +55,23 @@ namespace osgVerse
         void setPomScale(float s) { _pomScale = s; }
         float getPomScale() const { return _pomScale; }
 
+        /** Facade detail geometry layer (cornice/sill/AC/fire escape). */
+        void setBuildingDetail(bool on) { _buildingDetail = on; }
+        bool isBuildingDetail() const { return _buildingDetail; }
+        void setRoadsEnabled(bool on) { _roadsEnabled = on; }
+        bool isRoadsEnabled() const { return _roadsEnabled; }
+
     protected:
-        Ctl1ShaderManager() : _smokeTest(false), _pomScale(0.012f) {}
+        Ctl1ShaderManager() : _smokeTest(false), _pomScale(0.012f), _buildingDetail(true),
+                              _roadsEnabled(true) {}
         virtual ~Ctl1ShaderManager() {}
 
         osg::ref_ptr<osg::Program> _base;
         std::map<unsigned int, osg::ref_ptr<osg::Program> > _programs;
         bool _smokeTest;
         float _pomScale;
+        bool _buildingDetail;
+        bool _roadsEnabled;
     };
 
     /** Attach the variant matching a CTL1 ground section name ("asphalt", ...). */
