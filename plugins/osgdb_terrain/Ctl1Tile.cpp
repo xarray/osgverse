@@ -11,7 +11,9 @@
 #include <readerwriter/Ctl1Shader.h>
 #include "Ctl1Tile.h"
 #include <cfloat>
+#include <cmath>
 #include <cstring>
+#include <set>
 #include <sstream>
 #include <algorithm>
 
@@ -1962,6 +1964,132 @@ namespace osgVerseCtl1
         return geom.release();
     }
 
+    // Cheap high-impact ground detail: tree pits from the furn pool and zebra
+    // crossings/stop lines at signalised header nodes. Both are flat authored
+    // quads a few centimetres above the baked ground, so they need no new shader
+    // or texture and keep the paged-tile build cost negligible.
+    static osg::Geometry* makeGroundProps(const Tile& tile)
+    {
+        struct PropVertex { osg::Vec3 p, n; osg::Vec4 c; };
+        std::vector<PropVertex> all;
+        int treePits = 0, crossings = 0;
+        const double ox = tile.origin[0], oz = tile.origin[1];
+        auto worldPoint = [ox, oz](float lx, float lz, float ly)
+        { return osg::Vec3((float)(ox + lx), (float)(-(oz + lz)), ly); };
+        auto emitVertex = [&all](const osg::Vec3& p, const osg::Vec4& c)
+        {
+            PropVertex vv; vv.p = p; vv.n.set(0.0f, 0.0f, 1.0f); vv.c = c;
+            all.push_back(vv);
+        };
+        auto emitQuad = [&emitVertex](const osg::Vec3& center, const osg::Vec3& dir,
+                                      const osg::Vec3& perp, float halfL, float halfW,
+                                      const osg::Vec4& c)
+        {
+            osg::Vec3 p0 = center - dir*halfL - perp*halfW;
+            osg::Vec3 p1 = center + dir*halfL - perp*halfW;
+            osg::Vec3 p2 = center + dir*halfL + perp*halfW;
+            osg::Vec3 p3 = center - dir*halfL + perp*halfW;
+            emitVertex(p0, c); emitVertex(p1, c); emitVertex(p2, c);
+            emitVertex(p0, c); emitVertex(p2, c); emitVertex(p3, c);
+        };
+
+        size_t furnCount = 0;
+        const unsigned char* furn = tile.data<unsigned char>("furn", furnCount);
+        if (furn && furnCount >= 20)
+        {
+            osg::Vec4 shadow = srgbToLinear(osg::Vec4(0.10f, 0.09f, 0.07f, 1.0f));
+            osg::Vec4 rim = srgbToLinear(osg::Vec4(0.45f, 0.43f, 0.39f, 1.0f));
+            osg::Vec4 soil = srgbToLinear(osg::Vec4(0.21f, 0.16f, 0.11f, 1.0f));
+            osg::Vec3 ax(1.0f, 0.0f, 0.0f), ay(0.0f, 1.0f, 0.0f);
+            for (size_t i = 0; i + 20 <= furnCount; i += 20)
+            {
+                const unsigned char* p = furn + i;
+                if (p[0] != 1) continue;  // TREE
+                float lx = *(const float*)(p + 4), ly = *(const float*)(p + 8);
+                float lz = *(const float*)(p + 12);
+                float s = 0.86f + (p[1] % 5) * 0.06f;
+                osg::Vec3 c = worldPoint(lx, lz, ly);
+                emitQuad(c + osg::Vec3(0.0f, 0.0f, 0.045f), ax, ay, s*1.20f, s*1.20f, shadow);
+                emitQuad(c + osg::Vec3(0.0f, 0.0f, 0.060f), ax, ay, s, s, rim);
+                emitQuad(c + osg::Vec3(0.0f, 0.0f, 0.075f), ax, ay, s*0.84f, s*0.84f, soil);
+                ++treePits;
+            }
+        }
+
+        size_t recBytes = 0, vertCount = 0;
+        const unsigned char* recs = tile.data<unsigned char>("roads", recBytes);
+        const float* verts = tile.data<float>("roadVerts", vertCount);
+        osg::Vec4 white = srgbToLinear(GROUND_STYLES[3].color);
+        if (recs && verts && recBytes >= 24 && vertCount)
+        {
+            const size_t nRec = recBytes / 24;
+            for (size_t ni = 0; ni < tile.nodes.size(); ++ni)
+            {
+                const std::vector<double>& nd = tile.nodes[ni];
+                if (nd.size() < 3 || nd[2] == 0.0) continue;
+                osg::Vec3 node = worldPoint((float)nd[0], (float)nd[1], 0.0f);
+                std::set<int> used;
+                for (size_t r = 0; r < nRec; ++r)
+                {
+                    const unsigned char* p = recs + r*24;
+                    if (p[6] & 0x80) continue;
+                    unsigned int start = readU32LE(p), len = (unsigned int)p[4] | ((unsigned int)p[5] << 8);
+                    if (len < 2 || (size_t)(start + len) > vertCount) continue;
+                    osg::Vec3 pStart = worldPoint(verts[start*3], verts[start*3+2], verts[start*3+1]);
+                    unsigned int endIdx = start + len - 1;
+                    osg::Vec3 pEnd = worldPoint(verts[endIdx*3], verts[endIdx*3+2], verts[endIdx*3+1]);
+                    auto near = [&node](const osg::Vec3& q)
+                    { float dx = q.x() - node.x(), dy = q.y() - node.y(); return dx*dx + dy*dy < 196.0f; };
+                    bool atStart = near(pStart), atEnd = !atStart && near(pEnd);
+                    if (!atStart && !atEnd) continue;
+                    unsigned int other = atStart ? start + 1 : endIdx - 1;
+                    if (other >= vertCount) continue;
+                    osg::Vec3 a = atStart ? pStart : pEnd;
+                    osg::Vec3 b = worldPoint(verts[other*3], verts[other*3+2], verts[other*3+1]);
+                    osg::Vec3 dir = b - a; dir.z() = 0.0f;
+                    if (dir.length() < 0.5f) continue;
+                    dir.normalize();
+                    int angleKey = (int)floorf(atan2f(dir.y(), dir.x()) * 3.819719f + 0.5f);
+                    if (!used.insert(angleKey).second) continue;
+
+                    float width = 0.0f;
+                    memcpy(&width, p + 8, 4);
+                    if (width <= 0.0f || width > 30.0f) width = 8.0f;
+                    width = osg::clampBetween(width, 6.0f, 22.0f);
+                    osg::Vec3 perp(-dir.y(), dir.x(), 0.0f);
+                    osg::Vec3 stop = node + dir*3.0f; stop.z() = a.z() + 0.070f;
+                    emitQuad(stop, dir, perp, 0.18f, width*0.50f, white);
+                    for (int k = 0; k < 5; ++k)
+                    {
+                        osg::Vec3 c = node + dir*(4.1f + k*0.85f);
+                        c.z() = a.z() + 0.080f;
+                        emitQuad(c, dir, perp, 0.24f, width*0.48f, white);
+                    }
+                    ++crossings;
+                }
+            }
+        }
+
+        if (all.empty()) return NULL;
+        osg::ref_ptr<osg::Geometry> geom = newGeometry();
+        osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array;
+        osg::ref_ptr<osg::Vec3Array> na = new osg::Vec3Array;
+        osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array;
+        va->reserve(all.size()); na->reserve(all.size()); ca->reserve(all.size());
+        for (size_t i = 0; i < all.size(); ++i)
+        {
+            va->push_back(all[i].p); na->push_back(all[i].n); ca->push_back(all[i].c);
+        }
+        geom->setVertexArray(va.get());
+        geom->setNormalArray(na.get(), osg::Array::BIND_PER_VERTEX);
+        geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
+        geom->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, (GLsizei)all.size()));
+        geom->getOrCreateStateSet()->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
+        OSG_NOTICE << "[Ctl1] ground props: tree pits=" << treePits
+                   << " crosswalks=" << crossings << std::endl;
+        return geom.release();
+    }
+
     osg::Geode* buildGeode(const Tile& tile)
     {
         osg::ref_ptr<osg::Geode> geode = new osg::Geode;
@@ -2017,6 +2145,12 @@ namespace osgVerseCtl1
         {
             osg::Geometry* roads = makeRoads(tile);
             if (roads) { roads->setName("roads_centreline"); geode->addDrawable(roads); }
+        }
+
+        if (osgVerse::Ctl1ShaderManager::instance()->isGroundPropsEnabled())
+        {
+            osg::Geometry* props = makeGroundProps(tile);
+            if (props) { props->setName("ground_props"); geode->addDrawable(props); }
         }
 
         // Register the per-tile road graph with the global simulation network.

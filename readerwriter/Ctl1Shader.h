@@ -60,6 +60,9 @@ namespace osgVerse
         bool isBuildingDetail() const { return _buildingDetail; }
         void setRoadsEnabled(bool on) { _roadsEnabled = on; }
         bool isRoadsEnabled() const { return _roadsEnabled; }
+        /** Tree pits and signalised-intersection crosswalks baked into tile geometry. */
+        void setGroundPropsEnabled(bool on) { _groundPropsEnabled = on; }
+        bool isGroundPropsEnabled() const { return _groundPropsEnabled; }
         /** When landmarks are drawn separately, skip positive-lmId tile massing. */
         void setLandmarksEnabled(bool on) { _landmarksEnabled = on; }
         bool isLandmarksEnabled() const { return _landmarksEnabled; }
@@ -80,8 +83,9 @@ namespace osgVerse
 
     protected:
         Ctl1ShaderManager() : _smokeTest(false), _pomScale(0.012f), _buildingDetail(true),
-                              _roadsEnabled(true), _landmarksEnabled(true),
-                              _furnInstancing(false), _furnSlots{ -1, -1, -1 } {}
+                              _roadsEnabled(true), _groundPropsEnabled(true),
+                              _landmarksEnabled(true), _furnInstancing(false),
+                              _furnSlots{ -1, -1, -1 } {}
         virtual ~Ctl1ShaderManager() {}
 
         osg::ref_ptr<osg::Program> _base;
@@ -90,6 +94,7 @@ namespace osgVerse
         float _pomScale;
         bool _buildingDetail;
         bool _roadsEnabled;
+        bool _groundPropsEnabled;
         bool _landmarksEnabled;
         bool _furnInstancing;
         int _furnSlots[3];
