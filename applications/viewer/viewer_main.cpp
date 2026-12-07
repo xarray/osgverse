@@ -323,6 +323,20 @@ int main(int argc, char** argv)
         osgDB::DatabasePager* pager = viewer.getDatabasePager();
         if (pager)
         {
+            // OSG defaults to 2 database threads, which serializes the 0.5-2s database
+            // reads measured on oblique-photogrammetry tiles (each tile decodes dozens
+            // of shared KTX2 textures). More readers keeps the queue latency low.
+            int pagerThreads = 4;
+            const char* threadsEnv = getenv("VERSE_PAGER_THREADS");
+            if (threadsEnv && atoi(threadsEnv) > 0) pagerThreads = atoi(threadsEnv);
+            arguments.read("--pager-threads", pagerThreads);
+            if (pagerThreads > 0)
+            {
+                pager->setUpThreads((unsigned int)pagerThreads, 1);
+                OSG_NOTICE << "[Viewer] Database pager threads = " << pagerThreads
+                           << " (+1 HTTP)" << std::endl;
+            }
+
             // 3000 was measured on the 33-dataset BIM scene: enough to keep all visible
             // tiles resident (no prune/reload flicker) without loading the whole database.
             int maxLod = 3000;

@@ -221,6 +221,29 @@ cd /data && /path/to/osgVerse_Test_Paging_Lod import /data/tiles leveldb://osgve
 `PagedLOD` 子节点的相对文件名、格内贴图 `../textures/...` 都由数据库插件结合
 当前文件 URL 解析，不需要设置工作目录。
 
+### 4.4 读取性能调优（倾斜摄影）
+
+以 v4 数据（3655 个瓦片、4.06 GB）实测：GridFS 下载一个 10.5 MB 瓦片约 **27 ms**，
+但单瓦片 osgb 解析 + 几十~两百张 KTX2(BasisU) 转码要 **0.5–1.9 s**；
+OSG 默认只有 2 个数据库线程，视角变化时排队会让末尾瓦片出现 5 位数 ms。
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--pager-threads N` | 4 | 数据库读取线程数（另加 1 个 HTTP 线程），也可用 `VERSE_PAGER_THREADS` |
+| `--lod-scale S` | 1.0 | 放大 LOD 切换阈值，减少远处高精瓦片的请求 |
+| `--pager-max-lod N` | 3000 | 常驻 PagedLOD 上限；降低可减小显存与绘制压力 |
+| `--no-shadows` | 关 | 倾斜摄影通常不需要实时阴影，可显著降低绘制开销 |
+| `--no-tangent` | 关 | 无 normal map 的数据可关闭切线生成 |
+
+```bash
+# 倾斜摄影常见组合：更多读取线程 + 更粗的远处 LOD + 关闭阴影
+./osgVerse_Viewer mongodb://127.0.0.1:27017/osgverse/Tile_root.osgb.verse \
+    --pager-threads 8 --lod-scale 2.5 --no-shadows
+```
+
+纹理仍会按瓦片重复解码，跨瓦片缓存/共享与重新切块见 `TODO_cn.md` 中的
+P1.2 / P2.3 项。
+
 ---
 
 ## 5. MongoDB 插件（osgdb_verse_mongodb）
@@ -283,7 +306,9 @@ OSG 自带的 `getServerAddress()` 以第一个 `/` 分割，无法表达 `host/
 # Debian/Ubuntu
 sudo apt install libmongoc-dev libbson-dev
 
-# 配置时由 pkg-config 自动探测（mongoc2 / libmongoc-1.0，bson2 / libbson-1.0）
+# 配置时直接查找头文件与库（兼容 include/mongoc-2.x、include/libmongoc-1.0 等
+# 版本化目录、Windows vcpkg 与 THIRDPARTY_ROOT）；也可手工指定：
+#   -DMONGOC_INCLUDE_DIR=... -DMONGOC_LIBRARY=... -DBSON_INCLUDE_DIR=... -DBSON_LIBRARY=...
 ./Setup.sh DEFAULT
 cmake --build build/verse_def --target osgdb_verse_mongodb -j8
 ```
@@ -291,6 +316,8 @@ cmake --build build/verse_def --target osgdb_verse_mongodb -j8
 找不到驱动时 CMake 会打印一行提示并跳过该插件，不影响其他插件构建。
 构建后需要把 `osgdb_verse_mongodb.so` 安装到插件目录（`make install` 或拷贝到
 `osgPlugins-*`），`osgdb_verse` 与 `globalInitialize()` 会自动预加载它。
+运行时需保证 `libmongoc2` / `libbson2`（以及间接依赖 `libmongocrypt`、
+`libutf8proc`）在系统库路径中。
 
 ### 5.5 与 LevelDB / ODBC 的差异
 

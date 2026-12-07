@@ -133,7 +133,7 @@
 | libCEF           | Download from https://cef-builds.spotifycdn.com/index.html (for C++14, select version 90.x; for C++17, select 110.x) |
 | libwebp          | (Win) vcpkg install libwebp (Linux) apt-get install libwebp-dev |
 | mimalloc         | (Linux) apt-get install libmimalloc-dev |
-| MongoDB C Driver | (Linux) apt-get install libmongoc-dev libbson-dev (Win) vcpkg install mongo-c-driver, or compile from source; required by the osgdb_verse_mongodb plugin, which is skipped when the driver is missing |
+| MongoDB C Driver | (Linux) apt-get install libmongoc-dev libbson-dev (Win) vcpkg install mongo-c-driver |
 | netCDF-C         | (Linux) apt-get install libnetcdf-dev |
 | NVIDIA Video SDK | Download from https://developer.nvidia.com/video-codec-sdk |
 | OIDN             | Download from https://github.com/RenderKit/oidn/releases, copy include/lib/bin into Dependencies/<arch>/<toolset> |
