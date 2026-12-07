@@ -12,6 +12,7 @@
 | libCEF           | Depended | > 127.3   | Animation          | BSD          | https://github.com/chromiumembedded/cef |
 | libWebP          | Depended | > 1.2     | verse_webp         | BSD3         | https://github.com/webmproject/libwebp |
 | mimalloc         | Depended | > 2.17    | All                | MIT          | https://github.com/microsoft/mimalloc |
+| MongoDB C Driver | Depended | > 1.24    | verse_mongodb      | Apache2      | https://github.com/mongodb/mongo-c-driver |
 | netCDF-C         | Depended | > 4.9.3   | verse_netcdf       | BSD3         | https://github.com/Unidata/netcdf-c |
 | NVIDIA Video SDK | Depended | > 12.0    | codec_nv           | Bussiness    | https://developer.nvidia.com/video-codec-sdk |
 | OpenVDB          | Depended | > 10.0    | verse_vdb          | MPL2         | https://github.com/AcademySoftwareFoundation/openvdb |
@@ -132,6 +133,7 @@
 | libCEF           | Download from https://cef-builds.spotifycdn.com/index.html (for C++14, select version 90.x; for C++17, select 110.x) |
 | libwebp          | (Win) vcpkg install libwebp (Linux) apt-get install libwebp-dev |
 | mimalloc         | (Linux) apt-get install libmimalloc-dev |
+| MongoDB C Driver | (Linux) apt-get install libmongoc-dev libbson-dev (Win) vcpkg install mongo-c-driver, or compile from source; required by the osgdb_verse_mongodb plugin, which is skipped when the driver is missing |
 | netCDF-C         | (Linux) apt-get install libnetcdf-dev |
 | NVIDIA Video SDK | Download from https://developer.nvidia.com/video-codec-sdk |
 | OIDN             | Download from https://github.com/RenderKit/oidn/releases, copy include/lib/bin into Dependencies/<arch>/<toolset> |

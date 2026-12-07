@@ -66,6 +66,7 @@ ADD_SUBDIRECTORY(osgdb_bullet)
 
 # database
 ADD_SUBDIRECTORY(osgdb_leveldb)
+ADD_SUBDIRECTORY(osgdb_mongodb)
 ADD_SUBDIRECTORY(osgdb_odbc)
 
 # misc

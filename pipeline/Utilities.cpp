@@ -338,6 +338,8 @@ namespace osgVerse
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_ms"));
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_odbc"));
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_leveldb"));
+        regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_mongodb"));
+        regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_ktx"));
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_mbtiles"));
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_lottie"));
         regObject->loadLibrary(regObject->createLibraryNameForExtension("colmap"));

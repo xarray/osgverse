@@ -32,6 +32,17 @@
 #endif
 #include "3rdparty/sqlite3.h"
 
+/* Database options (Connector / Backend / DefaultTable / ...) must also reach
+   the DatabasePager when it later loads a child PagedLOD. */
+struct SetDatabaseOptionsVisitor : public osg::NodeVisitor
+{
+    osg::ref_ptr<osg::Referenced> options;
+    SetDatabaseOptionsVisitor(osg::Referenced* opt)
+        : osg::NodeVisitor(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN), options(opt) {}
+    virtual void apply(osg::PagedLOD& plod)
+    { plod.setDatabaseOptions(options.get()); traverse(plod); }
+};
+
 struct DatabaseConnector
 {
     DatabaseConnector(const std::string& name, const std::string& b, bool o = true)
@@ -443,7 +454,7 @@ public:
                     if (acceptsProtocol(scheme))
                     {
                         std::string newFileName = options->getDatabasePathList().front() + "/" + fileName;
-                        return readFile(objectType, newFileName, options);
+                        return readFile(objectType, osgVerse::WebAuxiliary::normalizeUrl(newFileName), options);
                     }
                 }
             }
@@ -478,7 +489,7 @@ public:
                 if (osgDB::containsServerAddress(options->getDatabasePathList().front()))
                 {
                     std::string newFileName = options->getDatabasePathList().front() + "/" + fileName;
-                    return writeFile(obj, newFileName, options);
+                    return writeFile(obj, osgVerse::WebAuxiliary::normalizeUrl(newFileName), options);
                 }
             }
             return WriteResult::FILE_NOT_HANDLED;
@@ -533,6 +544,11 @@ public:
         lOptions->setPluginStringData("filename", fileName);
 
         ReadResult readResult = readFile(type, rw, buffer, lOptions.get());
+        if (readResult.getNode())
+        {
+            SetDatabaseOptionsVisitor visitor(lOptions.get());
+            readResult.getNode()->accept(visitor);
+        }
         lOptions->getDatabasePathList().pop_front();
         return readResult;
     }

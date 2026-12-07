@@ -27,7 +27,7 @@ osgVerse, a complete 3D engine solution based on OpenSceneGraph.
 - [x] Supports PBR-based rendering and deferred pipeline, with real-time shadowing and deferred lighting.
 - [x] Supports physics simuation based on Box3D/Bullet3 library, and character animation based on OZZ library.
 - [x] Supports complex model simplication, optimizing and tiling, and saving to OSGB format for better efficiency.
-- [x] Provides database plugins (leveldb, mbtiles, odbc), for reading models and tiles from database rather than local folders.
+- [x] Provides database plugins (leveldb, mongodb, mbtiles, odbc), for reading models and tiles from database rather than local folders.
 - [x] Provides media streaming plugin, which supports playing RTSP and streaming through WebRTC / Websockets.
 - [x] Provides video decoding plugins based on GPU (with NVCUVID or LibVA), without CPU copying overload.
 - [x] Provides scripting functionalities to support Python/JsonRPC scripting using OSGB serialization.
@@ -255,6 +255,7 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
   - osgdb_device_webcam: a plugin to implement interfaces of VisionDevice with common webcams. (Windows / Linux)
 7. Database supports:
   - osgdb_verse_leveldb: a plugin for reading/writing from LevelDB database.
+  - osgdb_verse_mongodb: a plugin for reading/writing from MongoDB GridFS, with filename and 2D tile-center indexes.
   - osgdb_verse_mbtiles: a plugin for reading/writing from Sqlite database using MBTiles specification.
   - osgdb_verse_odbc: a plugin for reading/writing from ODBC database (e.g., mysql) and Sqlite.
 8. Physics low-level engines:

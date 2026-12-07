@@ -119,7 +119,7 @@ public:
                                    const Options* options) const
     {
         int rawSize = 0;
-        if (image.getUserValue("RawKtx2Size", rawSize) && rawSize > 0 && image.data())
+        if (getRawPayloadSize(image, rawSize))
         {
             // Image loaded with osgVerse::ReadKtx_PassThrough: the pixel data is the
             // original KTX2 payload, write it back byte for byte (no re-encoding)
@@ -182,11 +182,22 @@ protected:
         return image;
     }
 
+    /* True only while data() still holds a KTX2 payload. The RawKtx2Size user
+       value is serialized with the image, so a decoded image read back from an
+       osgb may still carry it; the magic check prevents writing pixels as KTX. */
+    static bool getRawPayloadSize(const osg::Image& image, int& rawSize)
+    {
+        if (!image.getUserValue("RawKtx2Size", rawSize) || rawSize <= 12 || !image.data())
+            return false;
+        static const unsigned char ktx2Id[12] =
+            { 0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n' };
+        return memcmp(image.data(), ktx2Id, 12) == 0;
+    }
+
     bool writeRawPayload(const osg::Image& image, const std::string& fileName) const
     {
         int rawSize = 0;
-        if (!image.getUserValue("RawKtx2Size", rawSize) || rawSize <= 0 || !image.data())
-            return false;
+        if (!getRawPayloadSize(image, rawSize)) return false;
         std::ofstream out(fileName.c_str(), std::ios::out | std::ios::binary);
         if (!out.good()) return false;
         out.write((const char*)image.data(), rawSize);

@@ -194,6 +194,11 @@ static void initRuntime(int argc, char** argv)
                                     "pla", "pln", "bimx" };
     for (size_t i = 0; i < sizeof(bimExtensions) / sizeof(bimExtensions[0]); ++i)
         registry->addFileExtensionAlias(bimExtensions[i], "verse_bim");
+    // Make database protocols available for plain mongodb://.../file.osgb reads.
+    // Preload the KTX plugin as well so a stale osgdb_ktx in the plugin folder
+    // cannot be selected first for plain .ktx texture files.
+    registry->loadLibrary(registry->createLibraryNameForExtension("verse_mongodb"));
+    registry->loadLibrary(registry->createLibraryNameForExtension("verse_ktx"));
     registry->setReadFileCallback(new osgVerse::GlobalReadFileCallback(
         osgVerse::defaultInitParameters()));
 
@@ -1195,7 +1200,7 @@ static int runBatchOptimize(osg::ArgumentParser& arguments)
         return 1;
     }
     std::string prefix = pos[0], dbBase = pos[1], outputFile = pos[2];
-    bool savingToDB = (dbBase.find("leveldb://") != dbBase.npos);
+    bool savingToDB = (dbBase.find("://") != dbBase.npos);
 
     osg::ref_ptr<osg::MatrixTransform> root = new osg::MatrixTransform;
     root->setName("PlodGridRoot");
@@ -1295,6 +1300,122 @@ static int runArchive(osg::ArgumentParser& arguments)
     return 0;
 }
 
+/* The osgb reader stores the directory it read a file from in every PagedLOD,
+   which would pin imported tiles to the source folder. Clear it so the target
+   database URL (pushed through the options while reading) is used instead. */
+struct ClearDatabasePath : public osg::NodeVisitor
+{
+    ClearDatabasePath() : osg::NodeVisitor(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN) {}
+    virtual void apply(osg::PagedLOD& plod)
+    {
+        plod.setDatabasePath(""); plod.setDatabaseOptions(NULL);
+        traverse(plod);
+    }
+};
+
+/* Copy an existing tiled dataset into a database (or any other archive target)
+   without re-tiling. Tiles are re-serialized with their textures embedded by
+   default; with --external-textures the original relative texture references are
+   kept and the texture files are copied byte for byte (KTX pass-through). */
+static int runImport(osg::ArgumentParser& arguments)
+{
+    bool externalTextures = arguments.read("--external-textures");
+    bool noTextures = arguments.read("--no-textures");
+    osg::ref_ptr<osgDB::Options> baseOptions = new osgDB::Options;
+    std::string optionText;
+    while (arguments.read("--plugin-option", optionText))
+    {
+        size_t eq = optionText.find('=');
+        if (eq != std::string::npos)
+            baseOptions->setPluginStringData(optionText.substr(0, eq), optionText.substr(eq + 1));
+    }
+    std::vector<std::string> pos = gatherPositional(arguments);
+    if (pos.size() < 2)
+    {
+        std::cout << "Usage: " << arguments.getApplicationName()
+                  << " import <src_dir> <db_base> [--external-textures] [--no-textures]\n";
+        return 1;
+    }
+
+    std::string srcDir = pos[0], dbBase = pos[1];
+    if (dbBase.empty() || dbBase[dbBase.size() - 1] != '/') dbBase += '/';
+    if (!osgDB::fileExists(srcDir))
+    {
+        std::cout << "[Error] Source directory does not exist: " << srcDir << "\n";
+        return 1;
+    }
+
+    std::vector<std::string> files;
+    ghc::filesystem::path root(srcDir);
+    for (auto itr : ghc::filesystem::recursive_directory_iterator(root))
+    {
+        if (!itr.is_regular_file()) continue;
+        std::string rel = ghc::filesystem::relative(itr.path(), root).generic_string();
+        if (rel.empty() || rel[0] == '.') continue;
+        files.push_back(rel);
+    }
+    // Shared textures first: a partially completed import still has valid data
+    std::sort(files.begin(), files.end(), [](const std::string& a, const std::string& b)
+    {
+        bool ta = (a.rfind("textures/", 0) == 0), tb = (b.rfind("textures/", 0) == 0);
+        if (ta != tb) return ta;
+        return a < b;
+    });
+
+    // Pseudo extension selects the database plugin that stores the file
+    std::string scheme = osgDB::getServerProtocol(dbBase), pseudo;
+    if (scheme == "mongodb") pseudo = ".verse_mongodb";
+    else if (scheme == "leveldb") pseudo = ".verse_leveldb";
+    else if (scheme == "odbc") pseudo = ".verse_odbc";
+
+    osgVerse::setReadingKtxFlag(osgVerse::ReadKtx_PassThrough, 1);
+    size_t written = 0, skipped = 0, textures = 0;
+    for (size_t i = 0; i < files.size(); ++i)
+    {
+        const std::string& rel = files[i];
+        std::string srcFile = osgDB::concatPaths(srcDir, rel);
+        std::string ext = osgDB::getLowerCaseFileExtension(rel);
+        std::string destUrl = dbBase + rel + pseudo;
+        if (pseudo.empty()) osgDB::makeDirectoryForFile(destUrl);
+
+        bool isModel = (ext == "osgb" || ext == "osgt" || ext == "osg" || ext == "osgx" || ext == "ive");
+        bool isTexture = (ext == "ktx" || ext == "verse_ktx" || ext == "dds" || ext == "png" ||
+                          ext == "jpg" || ext == "jpeg" || ext == "webp" || ext == "tga");
+        if (isModel)
+        {
+            osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(srcFile);
+            if (!node.valid()) { ++skipped; continue; }
+            ClearDatabasePath clear; node->accept(clear);
+
+            osg::ref_ptr<osgDB::Options> options =
+                static_cast<osgDB::Options*>(baseOptions->clone(osg::CopyOp::SHALLOW_COPY));
+            // findDataFile() for the embedded textures is resolved against the
+            // source tile directory (external references are relative to it).
+            options->getDatabasePathList().push_back(osgDB::getFilePath(srcFile));
+            options->setPluginStringData("WriteImageHint",
+                externalTextures ? "UseExternal" : "IncludeFile");
+            if (osgDB::writeNodeFile(*node, destUrl, options.get())) ++written;
+            else ++skipped;
+        }
+        else if (isTexture && externalTextures && !noTextures)
+        {
+            // Store the exact texture payload (pass-through KTX) at the key the
+            // tile references: KTX references keep the ".verse_ktx" pseudo suffix.
+            if (ext == "ktx") destUrl = dbBase + rel + ".verse_ktx" + pseudo;
+            osg::ref_ptr<osg::Image> image = osgDB::readImageFile(srcFile, baseOptions.get());
+            if (image.valid() && osgDB::writeImageFile(*image, destUrl, baseOptions.get())) ++textures;
+        }
+    }
+    osgVerse::setReadingKtxFlag(osgVerse::ReadKtx_PassThrough, 0);
+
+    std::cout << "Imported " << written << " model files";
+    if (!externalTextures) std::cout << " (textures embedded)";
+    else std::cout << ", " << textures << " texture files";
+    if (skipped > 0) std::cout << ", skipped " << skipped;
+    std::cout << " -> " << dbBase << "\n";
+    return (written > 0) ? 0 : 1;
+}
+
 static int runView(osg::ArgumentParser& arguments, int startIndex)
 {
     float lodScale = 1.0f; arguments.read("--lod-scale", lodScale);
@@ -1367,6 +1488,7 @@ static void setupUsage(osg::ArgumentParser& arguments)
         "  opt             Batch re-save tiles with Draco geometry and optimized textures\n"
         "  opt-single      Re-save one file with Draco geometry and optimized textures\n"
         "  archive         Pack a model into an osgb archive\n"
+        "  import          Copy an existing tile tree into a database (GridFS/LevelDB/SQLite)\n"
         "  view            View osgb/splat files (default when no command is given)");
 
     usage->addCommandLineOption("create <input_model> <output_dir> [options]",
@@ -1479,6 +1601,16 @@ static void setupUsage(osg::ArgumentParser& arguments)
         "output extension: osgb).");
     usage->addCommandLineOption("archive <input_model> <archive_file>",
         "Create an osgb archive (osgDB::Archive) containing the given model.");
+    usage->addCommandLineOption("import <src_dir> <db_base> [--external-textures] "
+                                "[--plugin-option key=value]",
+        "Copy an existing tiled dataset tree into a database without re-tiling. Every "
+        "osgb/osgt/osg file is re-saved under <db_base>/<relative path> (textures embedded "
+        "by default); --external-textures keeps the original relative texture references "
+        "and copies the texture files byte for byte (KTX pass-through). --plugin-option "
+        "forwards a reader/writer option (repeatable). Examples: "
+        "import ./tiles mongodb://127.0.0.1:27017/osgverse/ ; "
+        "import ./tiles leveldb://osgverse.db/ ; import ./tiles odbc://tiles.sqlite/ "
+        "--plugin-option Connector=sqlite");
     usage->addCommandLineOption("view <files...> [options]",
         "Open one or more osgb/splat files in a PagedLOD viewer. Options: "
         "--lod-scale S (1.0) -p <animation_path>");
@@ -1527,6 +1659,7 @@ int main(int argc, char** argv)
     if (command == "opt") return runBatchOptimize(arguments);
     if (command == "opt-single") return runOptimizeSingle(arguments);
     if (command == "archive") return runArchive(arguments);
+    if (command == "import") return runImport(arguments);
     if (command == "view") return runView(arguments, 2);
 
     // Backward-compatible default: no explicit command, view the given files

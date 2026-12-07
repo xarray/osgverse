@@ -171,6 +171,8 @@ public:
     virtual bool fileExists(const std::string& fullFileName, const osgDB::Options* options) const
     {
         std::string ext; std::string fileName = getRealFileName(fullFileName, ext);
+        if (fileName.find("://") != std::string::npos)
+            fileName = osgVerse::WebAuxiliary::normalizeUrl(fileName);
         std::string scheme = osgDB::getServerProtocol(fullFileName);
         if (scheme == "leveldb")
         {
@@ -189,6 +191,8 @@ public:
                         const osgDB::Options* options) const
     {
         std::string ext; std::string fileName = getRealFileName(fullFileName, ext);
+        if (fileName.find("://") != std::string::npos)
+            fileName = osgVerse::WebAuxiliary::normalizeUrl(fileName);
         std::string scheme = osgDB::getServerProtocol(fullFileName);
         if (!acceptsProtocol(scheme))
         {
@@ -200,7 +204,7 @@ public:
                     if (acceptsProtocol(scheme))
                     {
                         std::string newFileName = options->getDatabasePathList().front() + "/" + fileName;
-                        return readFile(objectType, newFileName, options);
+                        return readFile(objectType, osgVerse::WebAuxiliary::normalizeUrl(newFileName), options);
                     }
                 }
             }
@@ -247,6 +251,8 @@ public:
                                   const osgDB::Options* options) const
     {
         std::string ext; std::string fileName = getRealFileName(fullFileName, ext);
+        if (fileName.find("://") != std::string::npos)
+            fileName = osgVerse::WebAuxiliary::normalizeUrl(fileName);
         std::string scheme = osgDB::getServerProtocol(fullFileName);
         if (scheme != "leveldb")
         {
@@ -255,7 +261,7 @@ public:
                 if (osgDB::containsServerAddress(options->getDatabasePathList().front()))
                 {
                     std::string newFileName = options->getDatabasePathList().front() + "/" + fileName;
-                    return writeFile(obj, newFileName, options);
+                    return writeFile(obj, osgVerse::WebAuxiliary::normalizeUrl(newFileName), options);
                 }
             }
             return WriteResult::FILE_NOT_HANDLED;
