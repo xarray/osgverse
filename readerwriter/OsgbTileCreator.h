@@ -52,7 +52,9 @@ namespace osgVerse
                   weldVertices(true), withDraco(false), writeImagesEmbedded(true),
                   keepObjectMetadata(false), maxObjectTrianglesToCut(0),
                   maxObjectExtentToCut(0.0f), autoSnapObjects(true),
-                  maxRootTiles(0), parentTriangleBudget(10000)
+                  maxRootTiles(0), parentTriangleBudget(10000), lodDropSmallObjects(true),
+                  writeImagesExternal(false), footprintPriorityBoost(1.0f),
+                  addBaseLayer(true), baseTriangleBudget(150000), tileSubdirectories(true)
             {}
             int maxTrianglesPerTile;    // tile triangle threshold for further splitting
             int minTrianglesToSplit;    // buckets smaller than this won't be split
@@ -91,6 +93,36 @@ namespace osgVerse
                 subtree (which would make Tile_+000_+000.osgb hundreds of MB). Leaf
                 tiles keep the normal LOD chain. 0 disables the budget. */
             int parentTriangleBudget;
+            /** Keep every object when building leaf LOD levels (only simplify, never drop
+                parts). Needed for continuous architectural meshes whose cut border
+                vertices would otherwise disappear in coarse levels; BIM datasets want
+                the default dropping of the smallest shells instead. */
+            bool lodDropSmallObjects;
+            /** Write each unique texture once into <output>/textures and reference it from
+                every tile by relative path, instead of embedding a copy per tile. Greatly
+                reduces the total size of textured (PBR) datasets; tile files reference the
+                folder through osgDB's database path, so the tree stays relocatable. */
+            bool writeImagesExternal;
+            /** Footprint-aware LOD: large objects (terrain, building shells) are kept
+                in coarse levels and their tiles are requested first. The PagedLOD
+                priority offset becomes boost * (tileFootprint / maxFootprint); the base
+                PagedLOD priority is in [-1, 0], so a positive offset favours a tile.
+                0 disables the load-priority boost (proxy selection still uses footprint). */
+            float footprintPriorityBoost;
+            /** Write one extra wrapper <output>/Tile_root.osgb that holds a global
+                persistent base layer (coarse terrain + shells, always visible and drawn
+                behind the details with PolygonOffset) and pages all top-grid roots.
+                This gives a single entry point for a multi-root dataset. */
+            bool addBaseLayer;
+            /** Triangle budget of the global persistent base layer. Lower values make
+                the always-on backdrop cheaper; higher values keep more shells and
+                terrain details visible from the first frame. */
+            int baseTriangleBudget;
+            /** Put every top-grid pyramid in its own subdirectory, e.g.
+                <out>/Tile_+000_+000/Tile_+000_+000.osgb and its child/LOD tiles.
+                Shared textures stay in <out>/textures (tiles reference ../textures),
+                and the optional base wrapper stays at <out>/Tile_root.osgb. */
+            bool tileSubdirectories;
             /** Top-level NxM grid: how many root pyramids to create before the
                 recursive quadtree/octree starts (oblique-photography style). */
             TileTopGridOptions topGrid;

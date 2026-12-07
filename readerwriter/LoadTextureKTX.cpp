@@ -3,6 +3,7 @@
 #include <osg/AnimationPath>
 #include <osg/Texture2D>
 #include <osg/Geometry>
+#include <osg/ValueObject>
 #include <osgDB/ConvertUTF>
 #include <osgDB/FileNameUtils>
 #include <osgDB/ReadFile>
@@ -211,6 +212,35 @@ static inline VkFormat glGetVkFormatFromInternalFormat(GLint glFormat)
 
 static std::map<osgVerse::ReadingKtxFlag, int> g_readKtxFlags;
 static std::mutex g_readKtxMutex;
+
+/* Block-compressed GL internal formats. ktxTexture2 cannot accept already compressed
+   levels, so such images (the usual output of loadKtx() with DXT/ETC transcoding)
+   have to be written through the KTX1 container to stay lossless and compact. */
+static bool isCompressedInternalFormat(GLint fmt)
+{
+    switch (fmt)
+    {
+    case GL_COMPRESSED_RGB_S3TC_DXT1_EXT:
+    case GL_COMPRESSED_RGBA_S3TC_DXT1_EXT:
+    case GL_COMPRESSED_RGBA_S3TC_DXT3_EXT:
+    case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT:
+    case GL_COMPRESSED_SRGB_S3TC_DXT1_EXT:
+    case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT:
+    case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT:
+    case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT:
+    case GL_COMPRESSED_RGB8_ETC2:
+    case GL_COMPRESSED_SRGB8_ETC2:
+    case GL_COMPRESSED_RGBA8_ETC2_EAC:
+    case GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC:
+        return true;
+#ifdef GL_ETC1_RGB8_OES
+    case GL_ETC1_RGB8_OES:
+        return true;
+#endif
+    default:
+        return false;
+    }
+}
 
 namespace osgVerse
 {
@@ -428,15 +458,28 @@ namespace osgVerse
         createInfo.numFaces = asCubeMap ? images.size() : 1;
         createInfo.isArray = (images.size() > 1) ? KTX_TRUE : KTX_FALSE;
         createInfo.generateMipmaps = KTX_FALSE;  // only affects glloader, so no use for us
-        if (createInfo.vkFormat == 0)
+        const bool compressed = isCompressedInternalFormat(image0->getInternalTextureFormat());
+        KTX_error_code result;
+        if (compressed)
         {
-            OSG_WARN << "[LoaderKTX] No VkFormat for GL internal format: "
-                     << std::hex << createInfo.glInternalformat << std::dec << std::endl;
-            return NULL;
+            // Already block-compressed (DXT/ETC): use KTX1, which stores the levels
+            // as-is. ktxTexture2_Create() would reject these levels.
+            createInfo.vkFormat = 0;
+            result = ktxTexture1_Create(
+                &createInfo, KTX_TEXTURE_CREATE_ALLOC_STORAGE, (ktxTexture1**)&texture);
         }
+        else
+        {
+            if (createInfo.vkFormat == 0)
+            {
+                OSG_WARN << "[LoaderKTX] No VkFormat for GL internal format: "
+                         << std::hex << createInfo.glInternalformat << std::dec << std::endl;
+                return NULL;
+            }
 
-        KTX_error_code result = ktxTexture2_Create(
-            &createInfo, KTX_TEXTURE_CREATE_ALLOC_STORAGE, (ktxTexture2**)&texture);
+            result = ktxTexture2_Create(
+                &createInfo, KTX_TEXTURE_CREATE_ALLOC_STORAGE, (ktxTexture2**)&texture);
+        }
         if (result != KTX_SUCCESS)
         {
             OSG_WARN << "[LoaderKTX] Unable to create KTX for saving: "
@@ -459,7 +502,11 @@ namespace osgVerse
             if (result != KTX_SUCCESS)
             {
                 OSG_WARN << "[LoaderKTX] Unable to save image " << i
-                         << " to KTX texture: " << ktxErrorString(result) << std::endl;
+                         << " to KTX texture: " << ktxErrorString(result)
+                         << " (fmt=" << std::hex << img->getInternalTextureFormat()
+                         << std::dec << ", " << img->s() << "x" << img->t()
+                         << ", levels=" << createInfo.numLevels
+                         << ", bytes=" << img->getTotalSizeInBytes() << ")" << std::endl;
                 ktxTexture_Destroy(texture); return NULL;
             }
 
@@ -478,7 +525,7 @@ namespace osgVerse
             }
         }
 
-        if (useBASISU)
+        if (useBASISU && !compressed)
         {
             ktxBasisParams params = { 0 };
             params.structSize = sizeof(params);
@@ -544,4 +591,12 @@ namespace osgVerse
 
     void setReadingKtxFlag(ReadingKtxFlag flag, int value)
     { g_readKtxMutex.lock(); g_readKtxFlags[flag] = value; g_readKtxMutex.unlock(); }
+
+    bool isKtxPassThrough()
+    {
+        g_readKtxMutex.lock();
+        bool result = (g_readKtxFlags[ReadKtx_PassThrough] > 0);
+        g_readKtxMutex.unlock();
+        return result;
+    }
 }

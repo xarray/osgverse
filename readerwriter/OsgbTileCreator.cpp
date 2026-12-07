@@ -3,12 +3,14 @@
 #include <osg/MatrixTransform>
 #include <osg/PositionAttitudeTransform>
 #include <osg/PagedLOD>
+#include <osg/PolygonOffset>
+#include <osg/Texture>
 #include <osg/ValueObject>
 #include <osgDB/WriteFile>
 #include <osgDB/FileUtils>
 #include <osgDB/FileNameUtils>
-#include <meshoptimizer/meshoptimizer.h>
 #include <algorithm>
+#include <meshoptimizer/meshoptimizer.h>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -34,14 +36,16 @@ struct SourceObject
     std::string name;
     osg::BoundingBox bbox;              // world bbox of this source object
     size_t numTriangles;                // triangle count after collection
+    float footprint;                    // largest bbox face area: visual size of this object
     std::string metadataJson;           // nearest ancestor "MetadataJSON" user value
     std::vector<osg::Vec3> vertices, normals;
     std::vector<osg::Vec2> texcoords;
-    std::vector<osg::Vec4> colors;
+    std::vector<osg::Vec4> colors, tangents;
     std::vector<unsigned int> triangles;
     std::vector<unsigned char> border;  // 1 = vertex created by an exact tile cutting
-    bool hasNormals, hasTexcoords, hasColors;
-    SourceObject() : numTriangles(0), hasNormals(false), hasTexcoords(false), hasColors(false) {}
+    bool hasNormals, hasTexcoords, hasColors, hasTangents;
+    SourceObject() : numTriangles(0), footprint(0.0f), hasNormals(false),
+                     hasTexcoords(false), hasColors(false), hasTangents(false) {}
 };
 
 struct TileTri { int obj; unsigned int i0, i1, i2; };
@@ -51,7 +55,7 @@ struct PartMesh
     int objectId;
     std::vector<osg::Vec3> vertices, normals;
     std::vector<osg::Vec2> texcoords;
-    std::vector<osg::Vec4> colors;
+    std::vector<osg::Vec4> colors, tangents;
     std::vector<unsigned int> triangles;
     std::vector<unsigned char> border;
     explicit PartMesh(int id = -1) : objectId(id) {}
@@ -63,9 +67,10 @@ struct TileNode
     int depth;
     std::vector<TileTri> tris;
     osg::BoundingBox bbox;
+    float footprintWeight;           // largest object footprint present in this tile
     osg::ref_ptr<osg::Geode> proxy;  // internal node: budgeted far-view content, tris freed
     std::vector<std::shared_ptr<TileNode>> children;
-    TileNode() : depth(0) {}
+    TileNode() : depth(0), footprintWeight(0.0f) {}
 };
 
 /* ------------------------------- collecting ------------------------------- */
@@ -251,6 +256,11 @@ static void weldSourceObject(SourceObject& obj)
           key.push_back(bitOf(t.x())); key.push_back(bitOf(t.y()));
           key.push_back(bitOf(t.z())); key.push_back(bitOf(t.w())); }
         else { key.push_back(0); key.push_back(0); key.push_back(0); key.push_back(0); }
+        if (obj.hasTangents && i < obj.tangents.size())
+        { const osg::Vec4& t = obj.tangents[i];
+          key.push_back(bitOf(t.x())); key.push_back(bitOf(t.y()));
+          key.push_back(bitOf(t.z())); key.push_back(bitOf(t.w())); }
+        else { key.push_back(0); key.push_back(0); key.push_back(0); key.push_back(0); }
 
         std::map<std::vector<unsigned int>, unsigned int>::iterator itr = lookup.find(key);
         if (itr == lookup.end())
@@ -265,6 +275,7 @@ static void weldSourceObject(SourceObject& obj)
     std::vector<osg::Vec3> newN(obj.hasNormals ? lookup.size() : 0);
     std::vector<osg::Vec2> newT(obj.hasTexcoords ? lookup.size() : 0);
     std::vector<osg::Vec4> newC(obj.hasColors ? lookup.size() : 0);
+    std::vector<osg::Vec4> newTg(obj.hasTangents ? lookup.size() : 0);
     std::vector<unsigned char> newB(lookup.size(), 0);
     for (size_t i = 0; i < n; ++i)
     {
@@ -274,6 +285,7 @@ static void weldSourceObject(SourceObject& obj)
         if (obj.hasNormals && i < obj.normals.size()) newN[r] = obj.normals[i];
         if (obj.hasTexcoords && i < obj.texcoords.size()) newT[r] = obj.texcoords[i];
         if (obj.hasColors && i < obj.colors.size()) newC[r] = obj.colors[i];
+        if (obj.hasTangents && i < obj.tangents.size()) newTg[r] = obj.tangents[i];
         if (i < obj.border.size()) newB[r] |= obj.border[i];
     }
     for (size_t i = 0; i < obj.triangles.size(); ++i)
@@ -282,6 +294,7 @@ static void weldSourceObject(SourceObject& obj)
     if (obj.hasNormals) obj.normals.swap(newN);
     if (obj.hasTexcoords) obj.texcoords.swap(newT);
     if (obj.hasColors) obj.colors.swap(newC);
+    if (obj.hasTangents) obj.tangents.swap(newTg);
     obj.border.swap(newB);
 }
 
@@ -371,6 +384,29 @@ void TileGeometryCollector::collectGeometry(osg::Geometry& geom, osg::StateSet* 
         }
     }
 
+    // Tangents (vertex attribute 6, osg_Tangent) keep normal mapping alive. They are
+    // generated on load by the osgVerse read callback, so dropping them would make
+    // tiled PBR surfaces lose their normal maps while the source scene keeps them.
+    osg::Vec4Array* tga = dynamic_cast<osg::Vec4Array*>(geom.getVertexAttribArray(6));
+    if (tga && !tga->empty() &&
+        geom.getVertexAttribBinding(6) == osg::Geometry::BIND_PER_VERTEX)
+    {
+        obj->hasTangents = true;
+        obj->tangents.resize(n);
+        size_t k = osg::minimum(n, tga->size());
+        for (size_t i = 0; i < k; ++i)
+        {
+            osg::Vec4 tg = (*tga)[i];
+            if (withMatrix)
+            {
+                osg::Vec3 dir = osg::Matrix::transform3x3(osg::Vec3(tg.x(), tg.y(), tg.z()), m);
+                if (dir.length2() > 1e-12f) dir.normalize();
+                tg.set(dir.x(), dir.y(), dir.z(), tg.w());
+            }
+            obj->tangents[i] = tg;
+        }
+    }
+
     osg::Vec4Array* ca = dynamic_cast<osg::Vec4Array*>(geom.getColorArray());
     if (ca && !ca->empty())
     {
@@ -414,6 +450,16 @@ void TileGeometryCollector::collectGeometry(osg::Geometry& geom, osg::StateSet* 
         obj->bbox.expandBy(obj->vertices[obj->triangles[i + 1]]);
         obj->bbox.expandBy(obj->vertices[obj->triangles[i + 2]]);
     }
+    // Largest bounding-box face area is the practical visual importance of an
+    // object for far views: terrain and building shells cover a lot of screen with
+    // comparatively few triangles, while interior clutter is triangle-dense but
+    // tiny. Ranking by triangle count would keep the clutter and drop the shell
+    // from coarse LODs.
+    const float fx = obj->bbox.xMax() - obj->bbox.xMin();
+    const float fy = obj->bbox.yMax() - obj->bbox.yMin();
+    const float fz = obj->bbox.zMax() - obj->bbox.zMin();
+    obj->footprint = std::max(fx * fy, std::max(fx * fz, fy * fz));
+    if (!std::isfinite(obj->footprint) || obj->footprint < 0.0f) obj->footprint = 0.0f;
     if (_keepMetadata) collectObjectMetadata(*obj, geom);
     _objects.push_back(obj);
 }
@@ -514,6 +560,19 @@ static void splitTriangleList(const std::vector<std::shared_ptr<SourceObject>>& 
             continue;
         }
 
+        // Pre-existing vertices lying on the split plane are shared by both children, so
+        // they must be locked in coarse LODs just like the vertices created by cutting;
+        // otherwise they can be simplified away and the shared border develops cracks.
+        const float eps = std::max(1e-6f, (std::abs(q) + 1.0f) * 1e-5f);
+        const unsigned int triIds[3] = { tri.i0, tri.i1, tri.i2 };
+        for (int k = 0; k < 3; ++k)
+        {
+            const unsigned int id = triIds[k];
+            if (id < obj.vertices.size() && id < obj.border.size() &&
+                std::abs(obj.vertices[id][axis] - q) <= eps)
+                obj.border[id] = 1;
+        }
+
         float minC = osg::minimum(osg::minimum(c0, c1), c2);
         float maxC = osg::maximum(osg::maximum(c0, c1), c2);
         if (maxC <= q) { left.push_back(tri); continue; }
@@ -607,6 +666,27 @@ static void splitTriangleList(const std::vector<std::shared_ptr<SourceObject>>& 
                         }
                         else so.colors.push_back(osg::Vec4(1.f, 1.f, 1.f, 1.f));
                     }
+                    if (so.hasTangents)
+                    {
+                        if (so.tangents.size() > tri.i0 && so.tangents.size() > tri.i1 &&
+                            so.tangents.size() > tri.i2)
+                        {
+                            const osg::Vec4 g0 = so.tangents[tri.i0];
+                            const osg::Vec4 g1 = so.tangents[tri.i1];
+                            const osg::Vec4 g2 = so.tangents[tri.i2];
+                            osg::Vec4 gCur = (cur == tri.i0) ? g0 : ((cur == tri.i1) ? g1 : g2);
+                            osg::Vec4 gNxt = (nxt == tri.i0) ? g0 : ((nxt == tri.i1) ? g1 : g2);
+                            osg::Vec4 gA = (cur < nxt) ? gCur : gNxt;
+                            osg::Vec4 gB = (cur < nxt) ? gNxt : gCur;
+                            osg::Vec3 dir(gA.x() + (gB.x() - gA.x()) * t,
+                                          gA.y() + (gB.y() - gA.y()) * t,
+                                          gA.z() + (gB.z() - gA.z()) * t);
+                            if (dir.length2() > 1e-12f) dir.normalize(); else dir = osg::Vec3(gA.x(), gA.y(), gA.z());
+                            float w = (gA.w() + (gB.w() - gA.w()) * t) < 0.f ? -1.f : 1.f;
+                            so.tangents.push_back(osg::Vec4(dir.x(), dir.y(), dir.z(), w));
+                        }
+                        else so.tangents.push_back(osg::Vec4(1.f, 0.f, 0.f, 1.f));
+                    }
                     so.border.push_back(1);
                     cutMap[key] = newId; cutId = newId;
                 }
@@ -625,11 +705,18 @@ static void splitTriangleList(const std::vector<std::shared_ptr<SourceObject>>& 
 static void computeTileBBox(TileNode& node, const std::vector<std::shared_ptr<SourceObject>>& objects)
 {
     node.bbox.init();
+    node.footprintWeight = 0.0f;
+    std::vector<char> seen(objects.size(), 0);
     for (size_t i = 0; i < node.tris.size(); ++i)
     {
         const TileTri& tri = node.tris[i];
         const std::vector<osg::Vec3>& vs = objects[tri.obj]->vertices;
         node.bbox.expandBy(vs[tri.i0]); node.bbox.expandBy(vs[tri.i1]); node.bbox.expandBy(vs[tri.i2]);
+        if (!seen[tri.obj])
+        {
+            seen[tri.obj] = 1;
+            node.footprintWeight = std::max(node.footprintWeight, objects[tri.obj]->footprint);
+        }
     }
 }
 
@@ -789,6 +876,7 @@ static void buildTileParts(const TileNode& node,
         if (src.hasNormals) pm.normals.resize(remap.size());
         if (src.hasTexcoords) pm.texcoords.resize(remap.size());
         if (src.hasColors) pm.colors.resize(remap.size());
+        if (src.hasTangents) pm.tangents.resize(remap.size());
         for (std::map<unsigned int, unsigned int>::const_iterator it2 = remap.begin();
             it2 != remap.end(); ++it2)
         {
@@ -801,6 +889,27 @@ static void buildTileParts(const TileNode& node,
                 pm.texcoords[dstIdx] = src.texcoords[srcIdx];
             if (src.hasColors && srcIdx < src.colors.size())
                 pm.colors[dstIdx] = src.colors[srcIdx];
+            if (src.hasTangents && srcIdx < src.tangents.size())
+                pm.tangents[dstIdx] = src.tangents[srcIdx];
+        }
+        // Robust border lock: a vertex lying on one of the tile's own bounding-box
+        // faces is shared with a neighbouring tile even when the cut did not create
+        // it (coincident original vertices, or vertices shared across top-grid cells).
+        // Locking it here keeps coarse LODs crack-free.
+        const osg::BoundingBox& tb = node.bbox;
+        if (tb.valid())
+        {
+            const float ex = std::max(1e-4f, (tb.xMax() - tb.xMin()) * 1e-5f);
+            const float ey = std::max(1e-4f, (tb.yMax() - tb.yMin()) * 1e-5f);
+            const float ez = std::max(1e-4f, (tb.zMax() - tb.zMin()) * 1e-5f);
+            for (size_t i = 0; i < pm.vertices.size(); ++i)
+            {
+                const osg::Vec3& v = pm.vertices[i];
+                if (std::abs(v.x() - tb.xMin()) <= ex || std::abs(v.x() - tb.xMax()) <= ex ||
+                    std::abs(v.y() - tb.yMin()) <= ey || std::abs(v.y() - tb.yMax()) <= ey ||
+                    std::abs(v.z() - tb.zMin()) <= ez || std::abs(v.z() - tb.zMax()) <= ez)
+                    pm.border[i] = 1;
+            }
         }
         for (size_t i = 0; i < node.tris.size(); ++i)
         {
@@ -827,6 +936,7 @@ static void compactSimplified(PartMesh& pm, const std::vector<unsigned int>& new
     std::vector<osg::Vec3> nn(pm.normals.size() == pm.vertices.size() ? count : 0);
     std::vector<osg::Vec2> nt(pm.texcoords.size() == pm.vertices.size() ? count : 0);
     std::vector<osg::Vec4> nc(pm.colors.size() == pm.vertices.size() ? count : 0);
+    std::vector<osg::Vec4> ntg(pm.tangents.size() == pm.vertices.size() ? count : 0);
     std::vector<unsigned char> nb(count, 0);
     for (size_t i = 0; i < pm.vertices.size(); ++i)
     {
@@ -835,12 +945,14 @@ static void compactSimplified(PartMesh& pm, const std::vector<unsigned int>& new
         if (!nn.empty()) nn[remap[i]] = pm.normals[i];
         if (!nt.empty()) nt[remap[i]] = pm.texcoords[i];
         if (!nc.empty()) nc[remap[i]] = pm.colors[i];
+        if (!ntg.empty()) ntg[remap[i]] = pm.tangents[i];
         if (i < pm.border.size()) nb[remap[i]] |= pm.border[i];
     }
     pm.vertices.swap(nv);
     if (!nn.empty()) pm.normals.swap(nn);
     if (!nt.empty()) pm.texcoords.swap(nt);
     if (!nc.empty()) pm.colors.swap(nc);
+    if (!ntg.empty()) pm.tangents.swap(ntg);
     pm.border.swap(nb);
     pm.triangles = newTris;
     for (size_t i = 0; i < pm.triangles.size(); ++i)
@@ -859,11 +971,13 @@ static bool simplifyPartToTarget(PartMesh& pm,
     if (target < 3) target = 3;
     if (target >= idxCount) return false;
 
-    // Pack attributes: normal(3) + uv(2) + color(4)
+    // Pack attributes: normal(3) + uv(2) + color(4) + tangent(4)
     bool useNormals = (!pm.normals.empty() && pm.normals.size() == pm.vertices.size());
     bool useTexcoords = (!pm.texcoords.empty() && pm.texcoords.size() == pm.vertices.size());
     bool useColors = (!pm.colors.empty() && pm.colors.size() == pm.vertices.size());
-    unsigned int attrFloats = (useNormals ? 3 : 0) + (useTexcoords ? 2 : 0) + (useColors ? 4 : 0);
+    bool useTangents = (!pm.tangents.empty() && pm.tangents.size() == pm.vertices.size());
+    unsigned int attrFloats = (useNormals ? 3 : 0) + (useTexcoords ? 2 : 0) +
+                              (useColors ? 4 : 0) + (useTangents ? 3 : 0);
 
     if (attrFloats == 0)
     {
@@ -873,18 +987,21 @@ static bool simplifyPartToTarget(PartMesh& pm,
     }
     std::vector<float> attrs(pm.vertices.size() * attrFloats, 0.f);
     std::vector<float> weights;
-    if (useNormals || useTexcoords || useColors)
+    if (useNormals || useTexcoords || useColors || useTangents)
     {
         for (size_t i = 0; i < pm.vertices.size(); ++i)
         {
             float* dst = &attrs[i * attrFloats];
             if (useNormals) { dst[0] = pm.normals[i].x(); dst[1] = pm.normals[i].y(); dst[2] = pm.normals[i].z(); dst += 3; }
             if (useTexcoords) { dst[0] = pm.texcoords[i].x(); dst[1] = pm.texcoords[i].y(); dst += 2; }
-            if (useColors) { dst[0] = pm.colors[i].x(); dst[1] = pm.colors[i].y(); dst[2] = pm.colors[i].z(); dst[3] = pm.colors[i].w(); }
+            if (useColors) { dst[0] = pm.colors[i].x(); dst[1] = pm.colors[i].y(); dst[2] = pm.colors[i].z(); dst[3] = pm.colors[i].w(); dst += 4; }
+            // Tangent handedness (w) is a sign, not a spatial attribute: only xyz is weighted
+            if (useTangents) { dst[0] = pm.tangents[i].x(); dst[1] = pm.tangents[i].y(); dst[2] = pm.tangents[i].z(); }
         }
         if (useNormals) { weights.push_back(1.f); weights.push_back(1.f); weights.push_back(1.f); }
         if (useTexcoords) { weights.push_back(1.f); weights.push_back(1.f); }
         if (useColors) { weights.push_back(1.f); weights.push_back(1.f); weights.push_back(1.f); weights.push_back(1.f); }
+        if (useTangents) { weights.push_back(1.f); weights.push_back(1.f); weights.push_back(1.f); }
     }
     else
     {
@@ -911,6 +1028,17 @@ static bool simplifyPartToTarget(PartMesh& pm,
         locks.data(), target, maxError, options, &resultError);
     if (res < 3) return false;
     newTris.resize(res);
+
+    // Vertex locks normally keep the cut vertices, but a locked vertex can still end up
+    // without any surviving triangle. Dropping such a vertex would open a crack against
+    // the neighbour tile, so in that (rare) case keep the part unsimplified.
+    if (lockBorder)
+    {
+        std::vector<unsigned char> used(pm.vertices.size(), 0);
+        for (size_t i = 0; i < res; ++i) used[newTris[i]] = 1;
+        for (size_t i = 0; i < pm.vertices.size() && i < pm.border.size(); ++i)
+            if (pm.border[i] && !used[i]) return false;
+    }
     compactSimplified(pm, newTris);
     return true;
 }
@@ -959,6 +1087,12 @@ static osg::Geometry* buildPartGeometry(const PartMesh& pm, const SourceObject& 
     {
         osg::Vec2Array* ta = new osg::Vec2Array(pm.texcoords.begin(), pm.texcoords.end());
         geom->setTexCoordArray(0, ta);
+    }
+    if (!pm.tangents.empty() && pm.tangents.size() == pm.vertices.size())
+    {
+        osg::Vec4Array* ga = new osg::Vec4Array(pm.tangents.begin(), pm.tangents.end());
+        geom->setVertexAttribArray(6, ga);  // osg_Tangent, keeps PBR normal mapping
+        geom->setVertexAttribBinding(6, osg::Geometry::BIND_PER_VERTEX);
     }
     if (!pm.colors.empty() && pm.colors.size() == pm.vertices.size())
     {
@@ -1030,16 +1164,25 @@ static void buildParentParts(const TileNode& node,
     // itself exhaust memory on BIM datasets.
     std::map<int, size_t> triCounts;
     for (size_t i = 0; i < node.tris.size(); ++i) triCounts[node.tris[i].obj]++;
-    std::vector<std::pair<size_t, int>> bySize;
+    struct ObjectRank { float footprint; size_t tris; int id; };
+    std::vector<ObjectRank> bySize;
     for (std::map<int, size_t>::const_iterator itr = triCounts.begin();
-         itr != triCounts.end(); ++itr) bySize.push_back(std::make_pair(itr->second, itr->first));
-    std::sort(bySize.begin(), bySize.end(), std::greater<std::pair<size_t, int> >());
+         itr != triCounts.end(); ++itr)
+    {
+        ObjectRank r; r.id = itr->first; r.tris = itr->second;
+        r.footprint = objects[itr->first]->footprint;
+        bySize.push_back(r);
+    }
+    // Rank by ground footprint: shells and terrain must survive into the far-view
+    // proxy even when interior clutter has more triangles.
+    std::sort(bySize.begin(), bySize.end(), [](const ObjectRank& a, const ObjectRank& b)
+        { return a.footprint != b.footprint ? a.footprint > b.footprint : a.tris > b.tris; });
     std::set<int> keptObjects;
     size_t selectedTris = 0;
     for (size_t i = 0; i < bySize.size(); ++i)
     {
-        if (selectedTris != 0 && selectedTris + bySize[i].first > budget) continue;
-        keptObjects.insert(bySize[i].second); selectedTris += bySize[i].first;
+        if (selectedTris != 0 && selectedTris + bySize[i].tris > budget) continue;
+        keptObjects.insert(bySize[i].id); selectedTris += bySize[i].tris;
     }
     TileNode selected; selected.depth = node.depth;
     selected.tris.reserve(selectedTris);
@@ -1056,7 +1199,7 @@ static void buildParentParts(const TileNode& node,
     std::vector<size_t> order(parts.size());
     for (size_t i = 0; i < parts.size(); ++i) order[i] = i;
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b)
-        { return parts[a].triangles.size() > parts[b].triangles.size(); });
+        { return objects[parts[a].objectId]->footprint > objects[parts[b].objectId]->footprint; });
 
     std::vector<char> keep(parts.size(), 0);
     size_t keptTriangles = 0;
@@ -1075,6 +1218,7 @@ static void buildParentParts(const TileNode& node,
             std::vector<osg::Vec3>().swap(parts[idx].normals);
             std::vector<osg::Vec2>().swap(parts[idx].texcoords);
             std::vector<osg::Vec4>().swap(parts[idx].colors);
+            std::vector<osg::Vec4>().swap(parts[idx].tangents);
             std::vector<unsigned int>().swap(parts[idx].triangles);
             std::vector<unsigned char>().swap(parts[idx].border);
         }
@@ -1083,7 +1227,7 @@ static void buildParentParts(const TileNode& node,
              << keptTriangles << " of " << sourceTriangles << " triangles (budget "
              << (p.parentTriangleBudget > 0 ? p.parentTriangleBudget : 0) << ")" << std::endl;
 
-    bool anyNormals = false, anyTexcoords = false, anyColors = false;
+    bool anyNormals = false, anyTexcoords = false, anyColors = false, anyTangents = false;
     std::map<const osg::StateSet*, std::vector<size_t>> groups;
     for (size_t i = 0; i < parts.size(); ++i)
     {
@@ -1096,6 +1240,8 @@ static void buildParentParts(const TileNode& node,
                          parts[i].texcoords.size() == parts[i].vertices.size());
         anyColors |= (!parts[i].colors.empty() &&
                       parts[i].colors.size() == parts[i].vertices.size());
+        anyTangents |= (!parts[i].tangents.empty() &&
+                        parts[i].tangents.size() == parts[i].vertices.size());
     }
 
     for (std::map<const osg::StateSet*, std::vector<size_t>>::iterator itr = groups.begin();
@@ -1144,6 +1290,16 @@ static void buildParentParts(const TileNode& node,
                     merged.colors.insert(merged.colors.end(), vertexCount,
                                          osg::Vec4(1.0f, 1.0f, 1.0f, 1.0f));
             }
+            if (anyTangents)
+            {
+                if (part.tangents.size() == vertexCount)
+                    merged.tangents.insert(merged.tangents.end(),
+                        std::make_move_iterator(part.tangents.begin()),
+                        std::make_move_iterator(part.tangents.end()));
+                else
+                    merged.tangents.insert(merged.tangents.end(), vertexCount,
+                                           osg::Vec4(1.0f, 0.0f, 0.0f, 1.0f));
+            }
             merged.border.insert(merged.border.end(), vertexCount, 0);
             for (size_t t = 0; t < part.triangles.size(); ++t)
                 merged.triangles.push_back((unsigned int)base + part.triangles[t]);
@@ -1153,6 +1309,7 @@ static void buildParentParts(const TileNode& node,
             std::vector<osg::Vec3>().swap(part.normals);
             std::vector<osg::Vec2>().swap(part.texcoords);
             std::vector<osg::Vec4>().swap(part.colors);
+            std::vector<osg::Vec4>().swap(part.tangents);
             std::vector<unsigned int>().swap(part.triangles);
             std::vector<unsigned char>().swap(part.border);
         }
@@ -1215,23 +1372,27 @@ static TileGeodes buildTileLods(const TileNode& node,
     {
         const size_t targetTris = (size_t)((double)total * p.lodSimplifyRatio);
         if (targetTris < 4) break;
-        const size_t selectLimit = targetTris * 3 / 2;  // leave room for simplification
-        std::vector<size_t> order(parts.size());
-        for (size_t i = 0; i < parts.size(); ++i) order[i] = i;
-        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b)
-            { return parts[a].triangles.size() > parts[b].triangles.size(); });
+        size_t keptTriangles = total;
+        if (p.lodDropSmallObjects)
+        {   // BIM-style coarse levels: drop the smallest disconnected shells first
+            const size_t selectLimit = targetTris * 3 / 2;  // leave room for simplification
+            std::vector<size_t> order(parts.size());
+            for (size_t i = 0; i < parts.size(); ++i) order[i] = i;
+            std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b)
+                { return objects[parts[a].objectId]->footprint > objects[parts[b].objectId]->footprint; });
 
-        std::vector<PartMesh> kept; size_t keptTriangles = 0;
-        for (size_t o = 0; o < order.size(); ++o)
-        {
-            const size_t idx = order[o];
-            const size_t triCount = parts[idx].triangles.size() / 3;
-            if (triCount == 0) continue;
-            if (keptTriangles + triCount <= selectLimit || kept.empty())
-            { kept.push_back(std::move(parts[idx])); keptTriangles += triCount; }
+            std::vector<PartMesh> kept; keptTriangles = 0;
+            for (size_t o = 0; o < order.size(); ++o)
+            {
+                const size_t idx = order[o];
+                const size_t triCount = parts[idx].triangles.size() / 3;
+                if (triCount == 0) continue;
+                if (keptTriangles + triCount <= selectLimit || kept.empty())
+                { kept.push_back(std::move(parts[idx])); keptTriangles += triCount; }
+            }
+            parts.swap(kept);
+            if (parts.empty() || keptTriangles == 0) break;
         }
-        parts.swap(kept);
-        if (parts.empty() || keptTriangles == 0) break;
 
         for (size_t i = 0; i < parts.size(); ++i)
         {
@@ -1247,6 +1408,135 @@ static TileGeodes buildTileLods(const TileNode& node,
     return result;
 }
 
+/* Global persistent base layer: a coarse, always-visible version of the scene
+   containing the largest-footprint objects (terrain, building shells). It is
+   rendered behind the detailed grid roots with PolygonOffset, so the user never
+   sees empty tiles or interiors-only while a fine tile is still loading. */
+static osg::Geode* buildBaseLayer(const TileNode& sceneNode,
+                                  const std::vector<std::shared_ptr<SourceObject>>& objects,
+                                  const OsgbTileCreator::Parameters& p)
+{
+    if (!p.addBaseLayer || p.baseTriangleBudget <= 0 || sceneNode.tris.empty()) return NULL;
+    OsgbTileCreator::Parameters bp = p;
+    bp.parentTriangleBudget = p.baseTriangleBudget;
+    std::vector<PartMesh> parts;
+    std::vector<std::shared_ptr<SourceObject>> sources;
+    buildParentParts(sceneNode, objects, bp, parts, sources);
+    if (parts.empty()) return NULL;
+    osg::Geode* geode = buildTileGeode(parts, sources, p.withDraco);
+    geode->setName("BaseLayer");
+    // Push the coarse base slightly away from the eye so detailed geometry wins
+    // every depth test where both represent the same surface.
+    geode->getOrCreateStateSet()->setAttributeAndModes(
+        new osg::PolygonOffset(1.0f, 1.0f), osg::StateAttribute::ON);
+    return geode;
+}
+
+/* Shared texture library: every unique image is written once under <output>/textures
+   and all tiles reference it by relative path. osgDB resolves these paths against the
+   directory of the .osgb being read (database path), so the tree stays relocatable. */
+static void collectStateSetImages(osg::StateSet* ss, std::set<osg::Image*>& seen,
+                                  std::vector<osg::Image*>& images)
+{
+    if (!ss) return;
+    const osg::StateSet::TextureAttributeList& texAttrs = ss->getTextureAttributeList();
+    for (size_t i = 0; i < texAttrs.size(); ++i)
+    {
+        const osg::StateSet::AttributeList& attrs = texAttrs[i];
+        for (osg::StateSet::AttributeList::const_iterator itr = attrs.begin();
+             itr != attrs.end(); ++itr)
+        {
+            if (itr->first.first != osg::StateAttribute::TEXTURE) continue;
+            osg::Texture* tex = static_cast<osg::Texture*>(itr->second.first.get());
+            if (!tex) continue;
+            for (unsigned int k = 0; k < tex->getNumImages(); ++k)
+            {
+                osg::Image* image = tex->getImage(k);
+                if (image && seen.insert(image).second) images.push_back(image);
+            }
+        }
+    }
+}
+
+static bool writeExternalTextures(const std::vector<std::shared_ptr<SourceObject>>& objects,
+                                  const std::string& outputDir, size_t& numWritten,
+                                  const std::string& imagePrefix)
+{
+    std::string texFolder = outputDir + "/textures";
+    if (!osgDB::makeDirectory(texFolder))
+    {
+        OSG_WARN << "[OsgbTileCreator] Cannot create texture folder " << texFolder << std::endl;
+        return false;
+    }
+
+    std::set<osg::Image*> seen; std::vector<osg::Image*> images;
+    for (size_t i = 0; i < objects.size(); ++i)
+        collectStateSetImages(objects[i]->stateSet.get(), seen, images);
+
+    std::set<std::string> usedNames; size_t failed = 0;
+    for (size_t i = 0; i < images.size(); ++i)
+    {
+        osg::Image* image = images[i];
+        std::string srcName = image->getFileName();
+        std::replace(srcName.begin(), srcName.end(), '\\', '/');
+        std::string base = osgDB::getSimpleFileName(srcName);
+        static const std::string kPseudoSuffix = ".verse_ktx";
+        if (base.size() > kPseudoSuffix.size() &&
+            base.compare(base.size() - kPseudoSuffix.size(), kPseudoSuffix.size(),
+                         kPseudoSuffix) == 0)
+            base.resize(base.size() - kPseudoSuffix.size());
+        if (base.empty()) base = "texture_" + std::to_string(i) + ".ktx";
+
+        std::string name = base; int suffix = 1;
+        while (!usedNames.insert(name).second)
+        {
+            std::ostringstream os;
+            os << osgDB::getNameLessExtension(base) << "_" << suffix++ << "."
+               << osgDB::getFileExtension(base);
+            name = os.str();
+        }
+
+        std::string relName = "textures/" + name;
+        std::string realFile = outputDir + "/" + relName;
+        if (!osgDB::fileExists(realFile))
+        {
+            if (!osgDB::writeImageFile(*image, realFile)) failed++;
+        }
+        // Keep the pseudo extension on KTX images so every reader selects the KTX plugin;
+        // the plugin strips it and resolves the real file through the database path.
+        // imagePrefix is "../textures/" for tiles in per-root subdirectories and
+        // "textures/" for files written at the output root (wrapper/base layer).
+        bool isKtx = (osgDB::getLowerCaseFileExtension(name) == "ktx");
+        std::string texName = imagePrefix + name;
+        image->setFileName(isKtx ? (texName + ".verse_ktx") : texName);
+        image->setWriteHint(osg::Image::EXTERNAL_FILE);
+    }
+
+    numWritten = images.size();
+    OSG_INFO << "[OsgbTileCreator] External textures: " << images.size()
+             << " unique images written to " << texFolder;
+    if (failed > 0) OSG_INFO << " (" << failed << " failed)";
+    OSG_INFO << std::endl;
+    return true;
+}
+
+/* Re-point every shared image at a new relative texture prefix. Used before writing
+   the root-level wrapper: its inline base layer must reference "textures/..." while
+   tiles living in subdirectories reference "../textures/...". Tiles are already
+   serialized at this point, so changing the shared images only affects the wrapper. */
+static void setExternalTexturePrefix(const std::vector<std::shared_ptr<SourceObject>>& objects,
+                                     const std::string& imagePrefix)
+{
+    std::set<osg::Image*> seen; std::vector<osg::Image*> images;
+    for (size_t i = 0; i < objects.size(); ++i)
+        collectStateSetImages(objects[i]->stateSet.get(), seen, images);
+    for (size_t i = 0; i < images.size(); ++i)
+    {
+        std::string base = osgDB::getSimpleFileName(images[i]->getFileName());
+        if (!base.empty()) images[i]->setFileName(imagePrefix + base);
+    }
+}
+
 static void setPlodCenter(osg::PagedLOD* plod, const osg::BoundingBox& bbox)
 {
     plod->setCenterMode(osg::LOD::USER_DEFINED_CENTER);
@@ -1254,11 +1544,26 @@ static void setPlodCenter(osg::PagedLOD* plod, const osg::BoundingBox& bbox)
     plod->setRadius(bbox.radius());
 }
 
-static osg::Node* wrapForTile(OsgbTileCreator& creator, const std::string& tileName,
+/* DatabasePager sorts queued requests by priority (higher first). In
+   PIXEL_SIZE_ON_SCREEN mode PagedLOD computes a base priority in [-1, 0], so an
+   additive, positive offset is the correct way to favour a child. Tiles holding
+   large objects (terrain, building shells) get a positive offset and are fetched
+   before tiles that only contain small interior clutter. */
+static float footprintPriorityOffset(float weight, float maxWeight, float boost)
+{
+    if (boost <= 0.0f || maxWeight <= 0.0f) return 0.0f;
+    float ratio = weight / maxWeight;
+    if (ratio < 0.0f) ratio = 0.0f; else if (ratio > 1.0f) ratio = 1.0f;
+    return boost * ratio;
+}
+
+static osg::Node* wrapForTile(OsgbTileCreator& creator, const TileNode& node,
                               const TileGeodes& geodes, const std::vector<std::string>& childFiles,
-                              const OsgbTileCreator::Parameters& p, const osg::BoundingBox& bbox)
+                              const OsgbTileCreator::Parameters& p, float maxFootprint)
 {
     size_t n = geodes.levels.size();
+    const std::string& tileName = node.tilePath;
+    const osg::BoundingBox& bbox = node.bbox;
     if (childFiles.empty() && n == 1) return geodes.levels[0].get();
     if (childFiles.empty())
     {
@@ -1272,6 +1577,8 @@ static osg::Node* wrapForTile(OsgbTileCreator& creator, const std::string& tileN
         plod->setRange(0, 0.f, p.pixelSizeThreshold);
         plod->setFileName(1, tileName + "_LOD" + std::to_string(n - 2) + ".osgb");
         plod->setRange(1, p.pixelSizeThreshold, FLT_MAX);
+        plod->setPriorityOffset(1, footprintPriorityOffset(node.footprintWeight, maxFootprint,
+                                                           p.footprintPriorityBoost));
         return plod.release();
     }
 
@@ -1285,15 +1592,19 @@ static osg::Node* wrapForTile(OsgbTileCreator& creator, const std::string& tileN
     plod->setRange(0, 0.f, p.pixelSizeThreshold);
     for (size_t i = 0; i < childFiles.size(); ++i)
     {
+        const float weight = (i < node.children.size()) ? node.children[i]->footprintWeight : 0.0f;
         plod->setFileName(1 + (int)i, childFiles[i]);
         plod->setRange(1 + (int)i, p.pixelSizeThreshold, FLT_MAX);
+        plod->setPriorityOffset(1 + (int)i,
+            footprintPriorityOffset(weight, maxFootprint, p.footprintPriorityBoost));
     }
     return plod.release();
 }
 
 static bool writeTileRecursively(OsgbTileCreator& creator, TileNode& node,
                                  const std::vector<std::shared_ptr<SourceObject>>& objects,
-                                 const std::string& outputDir, const OsgbTileCreator::Parameters& p)
+                                 const std::string& outputDir, const OsgbTileCreator::Parameters& p,
+                                 float maxFootprint)
 {
     TileGeodes geodes = buildTileLods(node, objects, p);
     if (geodes.levels.empty() || !geodes.levels[0].valid()) return false;
@@ -1304,9 +1615,10 @@ static bool writeTileRecursively(OsgbTileCreator& creator, TileNode& node,
         childFiles.push_back(node.children[i]->tilePath + ".osgb");
 
     osg::ref_ptr<osg::Node> content =
-        wrapForTile(creator, node.tilePath, geodes, childFiles, p, node.bbox);
-    osg::ref_ptr<osgDB::Options> options = new osgDB::Options(
-        p.writeImagesEmbedded ? "WriteImageHint=IncludeFile" : "WriteImageHint=WriteOut");
+        wrapForTile(creator, node, geodes, childFiles, p, maxFootprint);
+    const char* imageHint = p.writeImagesExternal ? "WriteImageHint=UseExternal"
+        : (p.writeImagesEmbedded ? "WriteImageHint=IncludeFile" : "WriteImageHint=WriteOut");
+    osg::ref_ptr<osgDB::Options> options = new osgDB::Options(imageHint);
     std::string mainFile = outputDir + "/" + node.tilePath + ".osgb";
     if (!osgVerse::writeNodeFileUtf8(*content, mainFile, options.get()))
     {
@@ -1339,6 +1651,8 @@ static bool writeTileRecursively(OsgbTileCreator& creator, TileNode& node,
                 plod->setRange(0, 0.f, threshold);
                 plod->setFileName(1, node.tilePath + "_LOD" + std::to_string(m - 1) + ".osgb");
                 plod->setRange(1, threshold, FLT_MAX);
+                plod->setPriorityOffset(1, footprintPriorityOffset(node.footprintWeight, maxFootprint,
+                                                                   p.footprintPriorityBoost));
                 lodContent = plod;
             }
             std::string lodFile = outputDir + "/" + lodName + ".osgb";
@@ -1354,7 +1668,7 @@ static bool writeTileRecursively(OsgbTileCreator& creator, TileNode& node,
     // Recurse into children
     for (size_t i = 0; i < node.children.size(); ++i)
     {
-        if (!writeTileRecursively(creator, *node.children[i], objects, outputDir, p))
+        if (!writeTileRecursively(creator, *node.children[i], objects, outputDir, p, maxFootprint))
             return false;
     }
     return true;
@@ -1405,6 +1719,17 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
         os << std::endl; std::cerr << os.str();
     }
 
+    // Normalisation reference for footprint-based load priority
+    float maxFootprint = 0.0f; size_t numFootprintObjects = 0;
+    for (size_t i = 0; i < objects.size(); ++i)
+    {
+        maxFootprint = std::max(maxFootprint, objects[i]->footprint);
+        if (objects[i]->footprint > 0.0f) numFootprintObjects++;
+    }
+    if (maxFootprint > 0.0f && _params.footprintPriorityBoost > 0.0f)
+        OSG_INFO << "[OsgbTileCreator] Footprint ranking: " << numFootprintObjects
+                 << " objects, max footprint " << maxFootprint << " m2" << std::endl;
+
     // Objects small enough to stay whole across split planes
     std::vector<char> snappable(objects.size(), 0);
     size_t numSnappable = 0;
@@ -1438,6 +1763,17 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
         std::cerr << os.str();
     }
 
+    // Shared texture library: write unique images once, re-used by every tile.
+    // Tiles in per-root subdirectories reach it through "../textures/".
+    const std::string texturePrefix = _params.tileSubdirectories ? "../textures/" : "textures/";
+    if (_params.writeImagesExternal)
+    {
+        size_t numTextures = 0;
+        if (!writeExternalTextures(objects, outputDir, numTextures, texturePrefix)) return false;
+        std::cerr << "[OsgbTileCreator] " << numTextures
+                  << " external textures shared by all tiles" << std::endl;
+    }
+
     // 2. Compute the top-level grid (NxM root pyramids, oblique-photography style)
     std::vector<TileTri> allTris;
     for (size_t i = 0; i < objects.size(); ++i)
@@ -1459,6 +1795,10 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
         sceneBound.expandBy(vs[allTris[i].i0]); sceneBound.expandBy(vs[allTris[i].i1]);
         sceneBound.expandBy(vs[allTris[i].i2]);
     }
+    OSG_NOTICE << "[OsgbTileCreator] Scene bounds: x[" << sceneBound.xMin() << ", "
+               << sceneBound.xMax() << "] y[" << sceneBound.yMin() << ", "
+               << sceneBound.yMax() << "] z[" << sceneBound.zMin() << ", "
+               << sceneBound.zMax() << "]" << std::endl;
     TileTopGrid grid;
     if (!grid.compute(sceneBound, allTris.size(), _params.topGrid,
                       TileTopGrid::looksGeographic(sceneBound)))
@@ -1476,6 +1816,12 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
     // Assign triangles to top cells by centroid: no cutting at the top level, every
     // triangle belongs to exactly one pyramid, so neighbouring top tiles never crack.
     // Snappable objects are assigned by their bbox center so they stay in one cell.
+    // A source vertex referenced by triangles of two different cells is a shared
+    // border between pyramids: lock it so coarse LODs on both sides keep it.
+    std::vector<std::vector<int>> firstCell(objects.size());
+    for (size_t i = 0; i < objects.size(); ++i)
+        firstCell[i].assign(objects[i]->vertices.size(), -1);
+
     std::vector<std::vector<TileTri>> topTris(grid.cells.size());
     for (size_t i = 0; i < allTris.size(); ++i)
     {
@@ -1492,7 +1838,20 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
                                    (a.y() + b.y() + c.y()) / 3.f);
         if (idx < 0) idx = 0;
         topTris[idx].push_back(allTris[i]);
+
+        const int objId = allTris[i].obj;
+        std::vector<int>& fc = firstCell[objId];
+        SourceObject& so = *objects[objId];
+        const unsigned int vids[3] = { allTris[i].i0, allTris[i].i1, allTris[i].i2 };
+        for (int k = 0; k < 3; ++k)
+        {
+            const unsigned int vid = vids[k];
+            if (vid >= fc.size()) continue;
+            if (fc[vid] < 0) fc[vid] = idx;
+            else if (fc[vid] != idx && vid < so.border.size()) so.border[vid] = 1;
+        }
     }
+    std::vector<std::vector<int>>().swap(firstCell);
 
     // 3. Split + write one pyramid per top cell
     if (!osgVerse::makeDirectoryUtf8(outputDir))
@@ -1510,9 +1869,19 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
         OSG_NOTICE << "[OsgbTileCreator] Root tile " << root->tilePath << ": "
                    << root->tris.size() << " triangles" << std::endl;
         splitTileRecursively(*root, objects, _params, snappable, snappedObjects);
-        if (!writeTileRecursively(*this, *root, objects, outputDir, _params))
+        std::string rootDir = outputDir;
+        if (_params.tileSubdirectories)
+        {
+            rootDir = osgDB::concatPaths(outputDir, root->tilePath);
+            if (!osgVerse::makeDirectoryUtf8(rootDir))
+            {
+                OSG_WARN << "[OsgbTileCreator] Cannot create root subdir: " << rootDir << std::endl;
+                return false;
+            }
+        }
+        if (!writeTileRecursively(*this, *root, objects, rootDir, _params, maxFootprint))
             return false;
-        _rootFileNames.push_back(osgDB::concatPaths(outputDir, root->tilePath + ".osgb"));
+        _rootFileNames.push_back(osgDB::concatPaths(rootDir, root->tilePath + ".osgb"));
         if (_params.maxRootTiles > 0 && (int)_rootFileNames.size() >= _params.maxRootTiles)
         {
             OSG_NOTICE << "[OsgbTileCreator] Stopped after " << _rootFileNames.size()
@@ -1521,6 +1890,60 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
         }
     }
     _rootFileName = _rootFileNames.empty() ? std::string() : _rootFileNames.front();
+
+    // 4. Global persistent base layer + one wrapper entry for the NxM grid roots.
+    //    The base is a coarse far-view proxy of the whole scene (largest-footprint
+    //    objects first), always visible and drawn slightly behind the details.
+    if (_params.addBaseLayer && !_rootFileNames.empty())
+    {
+        // Tiles (already written into their subdirectories) point at "../textures/".
+        // The wrapper lives at the output root, so its inline base must use "textures/".
+        if (_params.writeImagesExternal && _params.tileSubdirectories)
+            setExternalTexturePrefix(objects, "textures/");
+
+        TileNode sceneNode;
+        sceneNode.tilePath = "Tile_root_base";
+        sceneNode.tris.swap(allTris);  // O(1), restored below (buildParentParts only reads)
+        osg::ref_ptr<osg::Geode> base = buildBaseLayer(sceneNode, objects, _params);
+        sceneNode.tris.swap(allTris);
+
+        if (base.valid())
+        {
+            osg::ref_ptr<osg::PagedLOD> wrapper = new osg::PagedLOD;
+            wrapper->setName("Tile_root");
+            wrapper->setDatabasePath("");
+            wrapper->setRangeMode(osg::LOD::PIXEL_SIZE_ON_SCREEN);
+            setPlodCenter(wrapper, sceneBound);
+            wrapper->addChild(base.get());
+            wrapper->setRange(0, 0.f, FLT_MAX);  // base: persistent at every distance
+            std::string outPrefix = outputDir;
+            if (!outPrefix.empty() && outPrefix.back() != '/' && outPrefix.back() != '\\')
+                outPrefix += '/';
+            for (size_t i = 0; i < _rootFileNames.size(); ++i)
+            {
+                std::string rel = _rootFileNames[i];
+                if (rel.compare(0, outPrefix.size(), outPrefix) == 0)
+                    rel = rel.substr(outPrefix.size());
+                std::replace(rel.begin(), rel.end(), '\\', '/');
+                wrapper->setFileName(1 + (unsigned int)i, rel);
+                wrapper->setRange(1 + (unsigned int)i, 0.f, FLT_MAX);
+            }
+
+            const char* imageHint = _params.writeImagesExternal ? "WriteImageHint=UseExternal"
+                : (_params.writeImagesEmbedded ? "WriteImageHint=IncludeFile" : "WriteImageHint=WriteOut");
+            osg::ref_ptr<osgDB::Options> options = new osgDB::Options(imageHint);
+            std::string wrapperFile = outputDir + "/Tile_root.osgb";
+            if (osgVerse::writeNodeFileUtf8(*wrapper, wrapperFile, options.get()))
+            {
+                _rootFileName = wrapperFile;
+                std::cerr << "[OsgbTileCreator] Global base layer + " << _rootFileNames.size()
+                          << " grid roots => " << wrapperFile << std::endl;
+            }
+            else
+                OSG_WARN << "[OsgbTileCreator] Failed writing " << wrapperFile << std::endl;
+        }
+    }
+
     _numSnappedObjects = (int)snappedObjects.size();
     OSG_NOTICE << "[OsgbTileCreator] Finished: " << _numTiles << " tile files, "
                << _numTriangles << " source triangles, " << _rootFileNames.size()

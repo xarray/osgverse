@@ -2,9 +2,12 @@
 #include <osg/Version>
 #include <osg/Image>
 #include <osg/ImageSequence>
+#include <osg/ValueObject>
 #include <osgDB/FileNameUtils>
 #include <osgDB/FileUtils>
 #include <osgDB/Registry>
+#include <fstream>
+#include <cstring>
 #include <readerwriter/LoadTextureKTX.h>
 
 class ReaderWriterKTX : public osgDB::ReaderWriter
@@ -32,6 +35,21 @@ public:
         std::string ext; std::string fileName = getRealFileName(path, ext);
         if (fileName.empty()) return ReadResult::FILE_NOT_HANDLED;
 
+        // External textures are referenced relative to the model being read; resolve them
+        // through the database path list so the tile tree works from any working directory
+        std::string realName = osgDB::findDataFile(fileName, options);
+        if (realName.empty()) return ReadResult::FILE_NOT_FOUND;
+        fileName = realName;
+
+        if (osgVerse::isKtxPassThrough())
+        {
+            std::ifstream in(fileName.c_str(), std::ios::in | std::ios::binary);
+            if (!in) return ReadResult::FILE_NOT_FOUND;
+            std::vector<unsigned char> data((std::istreambuf_iterator<char>(in)),
+                                            std::istreambuf_iterator<char>());
+            return ReadResult(createPassThroughImage(data.empty() ? NULL : &data[0], data.size()));
+        }
+
         std::vector<osg::ref_ptr<osg::Image>> images = osgVerse::loadKtx(fileName, options);
         if (images.size() > 1)
         {
@@ -44,6 +62,13 @@ public:
 
     virtual ReadResult readImage(std::istream& fin, const Options* options = NULL) const
     {
+        if (osgVerse::isKtxPassThrough())
+        {
+            std::vector<unsigned char> data((std::istreambuf_iterator<char>(fin)),
+                                            std::istreambuf_iterator<char>());
+            return ReadResult(createPassThroughImage(data.empty() ? NULL : &data[0], data.size()));
+        }
+
         std::vector<osg::ref_ptr<osg::Image>> images = osgVerse::loadKtx2(fin, options);
         if (images.size() > 1)
         {
@@ -59,6 +84,7 @@ public:
     {
         std::string ext; std::string fileName = getRealFileName(path, ext);
         if (fileName.empty()) return WriteResult::FILE_NOT_HANDLED;
+        if (writeRawPayload(image, fileName)) return WriteResult::FILE_SAVED;
 
         osg::Image* imagePtr = const_cast<osg::Image*>(&image);
         osg::ImageSequence* seq = dynamic_cast<osg::ImageSequence*>(imagePtr);
@@ -92,6 +118,15 @@ public:
     virtual WriteResult writeImage(const osg::Image& image, std::ostream& fout,
                                    const Options* options) const
     {
+        int rawSize = 0;
+        if (image.getUserValue("RawKtx2Size", rawSize) && rawSize > 0 && image.data())
+        {
+            // Image loaded with osgVerse::ReadKtx_PassThrough: the pixel data is the
+            // original KTX2 payload, write it back byte for byte (no re-encoding)
+            fout.write((const char*)image.data(), rawSize);
+            return WriteResult::FILE_SAVED;
+        }
+
         osg::Image* imagePtr = const_cast<osg::Image*>(&image);
         osg::ImageSequence* seq = dynamic_cast<osg::ImageSequence*>(imagePtr);
         std::vector<osg::Image*> imageList;
@@ -122,6 +157,42 @@ public:
     }
 
 protected:
+    /* Wrap a raw KTX1/KTX2 blob in an opaque osg::Image. Used by the pass-through
+       mode so that a re-saving/tiling pass can write the payload back unchanged. */
+    static osg::Image* createPassThroughImage(const unsigned char* data, size_t size)
+    {
+        if (!data || size < 12) return NULL;
+        unsigned int w = 1, h = 1;
+        static const unsigned char ktx2Id[12] =
+            { 0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n' };
+        if (size >= 80 && memcmp(data, ktx2Id, 12) == 0)
+        {
+            memcpy(&w, data + 20, sizeof(unsigned int));
+            memcpy(&h, data + 24, sizeof(unsigned int));
+            if (w == 0) w = 1;
+            if (h == 0) h = 1;
+        }
+
+        unsigned char* copy = new unsigned char[size];
+        memcpy(copy, data, size);
+        osg::Image* image = new osg::Image;
+        image->setImage((int)w, (int)h, 1, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, copy,
+                        osg::Image::USE_NEW_DELETE, 1);
+        image->setUserValue("RawKtx2Size", (int)size);
+        return image;
+    }
+
+    bool writeRawPayload(const osg::Image& image, const std::string& fileName) const
+    {
+        int rawSize = 0;
+        if (!image.getUserValue("RawKtx2Size", rawSize) || rawSize <= 0 || !image.data())
+            return false;
+        std::ofstream out(fileName.c_str(), std::ios::out | std::ios::binary);
+        if (!out.good()) return false;
+        out.write((const char*)image.data(), rawSize);
+        return out.good();
+    }
+
     std::string getRealFileName(const std::string& path, std::string& ext) const
     {
         std::string fileName(path); ext = osgDB::getLowerCaseFileExtension(path);

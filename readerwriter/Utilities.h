@@ -514,7 +514,7 @@ namespace osgVerse
         DefaultParameters = TangentCreation | GaussianSorting
 #endif
     };
-    enum ReadingKtxFlag { ReadKtx_ToRGBA, ReadKtx_NoDXT };
+    enum ReadingKtxFlag { ReadKtx_ToRGBA, ReadKtx_NoDXT, ReadKtx_PassThrough };
 
     typedef std::map<std::string, osg::ref_ptr<osg::Object>> InitResourceMap;
     struct InitParameters;

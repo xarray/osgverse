@@ -32,7 +32,9 @@
 // ---------------------------------------------------------------------------
 // osgDB plugin around the bim_reader library (git submodule helpers/bim_reader)
 //
-// Read : IFC / ifczip / NWC / NWD / NWF / RVT / RFA / DWG / DXF / SVF -> osg::Node
+// Read : IFC / ifczip / NWC / NWD / NWF / RVT / RFA / DWG / DXF / DGN / SVF /
+//        SolidWorks / CATIA / STEP / IGES / Tekla (db1,db2,dg) /
+//        Archicad (pla,pln,bimx) -> osg::Node
 // Write: osg::Node -> DXF (ASCII) / GLB (glTF 2.0) / IFC4 STEP
 //
 // Every node returned by readNode() keeps the BIM semantics in OSG UserData,
@@ -810,6 +812,12 @@ public:
         supportsExtension("p21", "STEP Part 21 exchange file (requires the OpenCASCADE backend)");
         supportsExtension("iges", "IGES (requires the OpenCASCADE backend)");
         supportsExtension("igs", "IGES (requires the OpenCASCADE backend)");
+        supportsExtension("db1", "Tekla Structures model database (proxy box geometry)");
+        supportsExtension("db2", "Tekla Structures model records");
+        supportsExtension("dg", "Tekla Structures drawing container (header only)");
+        supportsExtension("pla", "Graphisoft Archicad FDB container (object directory)");
+        supportsExtension("pln", "Graphisoft Archicad FDB container (object directory)");
+        supportsExtension("bimx", "Graphisoft Archicad BIMx bundle (cover only)");
         supportsExtension("glb", "glTF 2.0 binary (write)");
         supportsOption("NoGeometry", "Skip geometry on read. Default: 0");
         supportsOption("NoProperties", "Skip property sets on read/write. Default: 0");
@@ -826,7 +834,8 @@ public:
     }
 
     virtual const char* className() const
-    { return "[osgVerse] BIM (IFC/NWC/NWD/NWF/RVT/DWG/DXF/SVF) reader & writer"; }
+    { return "[osgVerse] BIM (IFC/NWC/NWD/NWF/RVT/DWG/DXF/DGN/SVF/Tekla/Archicad/"
+             "SolidWorks/CATIA/STEP/IGES) reader & writer"; }
 
     std::string getRealFileName(const std::string& path, std::string& ext) const
     {
@@ -1110,7 +1119,9 @@ protected:
                ext == "dgn" || ext == "sldprt" || ext == "sldasm" || ext == "slddrw" ||
                ext == "catpart" || ext == "catproduct" || ext == "catdrawing" ||
                ext == "step" || ext == "stp" || ext == "p21" ||
-               ext == "iges" || ext == "igs";
+               ext == "iges" || ext == "igs" ||
+               ext == "db1" || ext == "db2" || ext == "dg" ||
+               ext == "pla" || ext == "pln" || ext == "bimx";
     }
 };
 

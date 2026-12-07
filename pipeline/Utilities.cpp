@@ -402,6 +402,12 @@ namespace osgVerse
         regObject->addFileExtensionAlias("p21", "verse_bim");
         regObject->addFileExtensionAlias("iges", "verse_bim");
         regObject->addFileExtensionAlias("igs", "verse_bim");
+        regObject->addFileExtensionAlias("db1", "verse_bim");
+        regObject->addFileExtensionAlias("db2", "verse_bim");
+        regObject->addFileExtensionAlias("dg", "verse_bim");
+        regObject->addFileExtensionAlias("pla", "verse_bim");
+        regObject->addFileExtensionAlias("pln", "verse_bim");
+        regObject->addFileExtensionAlias("bimx", "verse_bim");
 #if defined(VERSE_WASM) || defined(VERSE_ANDROID) || defined(VERSE_IOS)
         regObject->addFileExtensionAlias("png", "verse_image");
         regObject->addFileExtensionAlias("psd", "verse_image");

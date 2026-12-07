@@ -37,6 +37,7 @@
 #include <sstream>
 #include <thread>
 #include <functional>
+#include <algorithm>
 #include <mutex>
 #include <condition_variable>
 #include <queue>
@@ -189,7 +190,8 @@ static void initRuntime(int argc, char** argv)
     for (size_t i = 0; i < sizeof(meshExtensions) / sizeof(meshExtensions[0]); ++i)
         registry->addFileExtensionAlias(meshExtensions[i], meshLoaders[i]);
     const char* bimExtensions[] = { "rvt", "rfa", "ifc", "ifczip", "nwc", "nwd", "nwf",
-                                    "dwg", "dxf", "svf" };
+                                    "dwg", "dxf", "dgn", "svf", "db1", "db2", "dg",
+                                    "pla", "pln", "bimx" };
     for (size_t i = 0; i < sizeof(bimExtensions) / sizeof(bimExtensions[0]); ++i)
         registry->addFileExtensionAlias(bimExtensions[i], "verse_bim");
     registry->setReadFileCallback(new osgVerse::GlobalReadFileCallback(
@@ -372,7 +374,16 @@ static int verifyTiles(const std::string& dir, const std::string& rootName, bool
         std::vector<std::string> refs;
         PlodRefCollector prc(refs); node->accept(prc);
         numRefs += (int)refs.size();
-        queue.insert(queue.end(), refs.begin(), refs.end());
+        // Child file names are relative to the directory of the referencing tile,
+        // so a top-grid root can keep its whole pyramid inside its own subdirectory.
+        const std::string childDir = osgDB::getFilePath(name);
+        for (size_t r = 0; r < refs.size(); ++r)
+        {
+            std::string child = childDir.empty() ? refs[r]
+                                                 : osgDB::concatPaths(childDir, refs[r]);
+            std::replace(child.begin(), child.end(), '\\', '/');
+            queue.push_back(child);
+        }
     }
 
     // Group files of one tile (base + its _LOD0.._LODk chain)
@@ -442,7 +453,7 @@ static int verifyTiles(const std::string& dir, const std::string& rootName, bool
                 if (vertices[files[f]].find(itr->first) == vertices[files[f]].end())
                 {
                     missingBorder++;
-                    if (printed++ < 8)
+                    if (printed++ < 40)
                     {
                         float v[3];
                         for (int i = 0; i < 3; ++i) memcpy(&v[i], &itr->first.bits[i], 4);
@@ -924,6 +935,7 @@ static int runCreate(osg::ArgumentParser& arguments)
     if (arguments.read("--min-lod-tris", tmp)) params.minTrianglesPerLod = tmp;
     if (arguments.read("--lod-ratio", tmpf)) params.lodSimplifyRatio = tmpf;
     if (arguments.read("--lod-max-error", tmpf)) params.lodSimplifyMaxError = tmpf;
+    if (arguments.read("--lod-keep-all")) params.lodDropSmallObjects = false;
     if (arguments.read("--pixel", tmpf)) params.pixelSizeThreshold = tmpf;
     if (arguments.read("--no-weld")) params.weldVertices = false;
     if (arguments.read("--draco")) params.withDraco = true;
@@ -935,6 +947,12 @@ static int runCreate(osg::ArgumentParser& arguments)
     if (arguments.read("--max-roots", tmp) && tmp > 0) params.maxRootTiles = tmp;
     if (arguments.read("--parent-tris", tmp)) params.parentTriangleBudget = tmp;
     bool bimMetadata = arguments.read("--bim-metadata");
+    bool keepKtx = arguments.read("--keep-ktx-payload");
+    if (arguments.read("--textures-external")) params.writeImagesExternal = true;
+    if (arguments.read("--footprint-boost", tmpf)) params.footprintPriorityBoost = tmpf;
+    if (arguments.read("--no-base-layer")) params.addBaseLayer = false;
+    if (arguments.read("--base-budget", tmp) && tmp > 0) params.baseTriangleBudget = tmp;
+    if (arguments.read("--no-tile-subdirs")) params.tileSubdirectories = false;
     if (!readTopGridOptions(arguments, params.topGrid)) return 1;
     bool noView = arguments.read("--no-view");
 
@@ -948,6 +966,9 @@ static int runCreate(osg::ArgumentParser& arguments)
 
     osg::ref_ptr<osgDB::Options> readOptions = new osgDB::Options;
     if (bimMetadata) readOptions->setPluginStringData("MetadataJson", "1");
+    // Keep the original KTX2/BasisU payload of embedded textures: tiles then re-embed
+    // it byte for byte instead of transcoding to DXT and blowing up the file size
+    if (keepKtx) osgVerse::setReadingKtxFlag(osgVerse::ReadKtx_PassThrough, 1);
     // One or more source files: all but the last positional argument are inputs, which are
     // loaded into one group (each file keeps its own subtree and name, so the per-file
     // object identity survives the tiling). The last argument is the output directory.
@@ -987,6 +1008,7 @@ static int runCreate(osg::ArgumentParser& arguments)
               << creator->getNumTriangles() << " source triangles, "
               << creator->getRootTileFileNames().size() << " root tiles, "
               << creator->getNumSnappedObjects() << " objects kept whole)\n";
+    if (keepKtx) osgVerse::setReadingKtxFlag(osgVerse::ReadKtx_PassThrough, 0);
     if (!exportTo3dtiles(arguments, creator->getRootTileFileNames(), tilesOutDir, false))
         return 1;
     if (noView) return 0;
@@ -1311,7 +1333,11 @@ static int runVerify(osg::ArgumentParser& arguments, bool gaussian)
     else if (gaussian)
         rootName = findGaussianRootFile(pos[0], "GaussianTile_+000_+000");
     else
-        rootName = "Tile_+000_+000.osgb";
+    {
+        rootName = "Tile_root.osgb";  // multi-root grid entry (base + all pyramids)
+        if (!osgDB::fileExists(osgDB::concatPaths(pos[0], rootName)))
+            rootName = "Tile_+000_+000.osgb";  // flat single-pyramid datasets
+    }
     bool checkBorders = !arguments.read("--no-border-check");
     return gaussian ? verifyGaussianTiles(pos[0], rootName)
                     : verifyTiles(pos[0], rootName, checkBorders);
@@ -1348,6 +1374,12 @@ static void setupUsage(osg::ArgumentParser& arguments)
         "--tri-per-tile N (default 10000) --min-tris N (500) --max-level N (8) "
         "--lod-levels N (4) --min-lod-tris N (64) --lod-ratio R (0.5) "
         "--lod-max-error E (1.0) --pixel P (512) --no-weld --draco --octree --no-view. "
+        "--lod-keep-all simplifies every object without dropping small parts (keeps cut "
+        "borders intact for continuous architectural meshes). "
+        "--keep-ktx-payload re-embeds the original KTX2/BasisU texture payload unchanged "
+        "(PBR datasets keep their compressed textures instead of DXT copies). "
+        "--textures-external writes each unique texture once into <out>/textures and lets "
+        "all tiles reference it, instead of embedding one copy per tile and LOD level. "
         "--no-auto-snap disables automatic whole-object assignment for BIM-like scenes "
         "(many small independent objects); --object-snap-tris/--object-snap-size set "
         "explicit snapping limits. "
@@ -1359,6 +1391,15 @@ static void setupUsage(osg::ArgumentParser& arguments)
         "after N top-level pyramids (incremental generation / huge-model testing); "
         "--parent-tris N (10000) is the triangle budget of internal-node proxy content, "
         "0 keeps the old whole-subtree inline content (very large root tiles). "
+        "--footprint-boost B (1.0) ranks large objects (terrain, shells) first in "
+        "coarse LODs and adds B*footprintRatio to their PagedLOD load priority; "
+        "0 disables the priority boost. "
+        "--base-budget N (150000) is the triangle budget of the global persistent "
+        "base layer written to <out>/Tile_root.osgb, which also pages every top-grid "
+        "root (single entry point); --no-base-layer disables it. "
+        "Each top-grid pyramid is written into its own subdirectory "
+        "(<out>/Tile_+000_+000/Tile_+000_+000.osgb ...), with shared textures kept at "
+        "<out>/textures; --no-tile-subdirs restores the flat layout. "
         "Top-level NxM grid (oblique-photography style, shared with vector/gaussian): "
         "--top-grid auto|geo|manual|single (default single) --top-per-root N (auto mode "
         "item count per root) --top-grid-manual X Y (manual mode) --geo-cell LON LAT "

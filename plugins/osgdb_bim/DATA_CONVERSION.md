@@ -16,7 +16,7 @@ IFC / NWC / NWD / NWF / RVT / RFA / DWG / DXF / SVF 数据读成可渲染的 OSG
 
 | 方向 | 格式 | 说明 |
 |---|---|---|
-| 读（`readNode`） | IFC / ifczip / NWC / NWD / NWF / RVT / RFA / DWG / DXF / SVF | 返回 `osg::Node`，几何以米为单位，BIM 语义全部挂在 `UserData` |
+| 读（`readNode`） | IFC / ifczip / NWC / NWD / NWF / RVT / RFA / DWG / DXF / DGN / SVF / SolidWorks / CATIA / STEP / IGES / Tekla（db1,db2,dg）/ Archicad（pla,pln,bimx） | 返回 `osg::Node`，几何以米为单位，BIM 语义全部挂在 `UserData` |
 | 读（`readObject`） | DWG / DXF（平面图） | 返回 `osgVerse::FeatureCollection`，每个元素一条 `GL_LINES` 要素 |
 | 写（`writeNode` / `writeObject`） | DXF（ASCII）/ GLB（glTF 2.0）/ IFC4 STEP | 几何级写回：世界坐标三角面/线段 + 元素身份（+ 属性 / 文字，取决于目标格式） |
 | 写 | DWG | 不支持（bim_reader 没有 DWG writer），写 `dwg` 会明确报错，请改用 DXF |

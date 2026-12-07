@@ -1,5 +1,6 @@
 # BIM reader/writer plugin based on the bim_reader sources
-# (IFC / NWC / NWD / NWF / RVT / RFA / DWG / DXF / SVF).
+# (IFC / NWC / NWD / NWF / RVT / RFA / DWG / DXF / DGN / SVF / CAD /
+#  Tekla / Archicad).
 # The sources live in the git submodule helpers/bim_reader. They are compiled
 # directly into the plugin DLLs; no separate core library is created.
 # If the submodule was not cloned, the plugins are skipped with a notice.
@@ -42,6 +43,8 @@ FILE(GLOB_RECURSE BIM_READER_SOURCES CONFIGURE_DEPENDS
     "${BIM_READER_DIR}/src/dgn/*.cpp"
     "${BIM_READER_DIR}/src/sld/*.cpp"
     "${BIM_READER_DIR}/src/catia/*.cpp"
+    "${BIM_READER_DIR}/src/tdb/*.cpp"
+    "${BIM_READER_DIR}/src/pla/*.cpp"
     "${BIM_READER_DIR}/src/svf/*.cpp"
     "${BIM_READER_DIR}/src/write/*.cpp"
     # Optional OpenCASCADE backend (STEP / IGES / booleans). We build the

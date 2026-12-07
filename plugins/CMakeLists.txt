@@ -11,7 +11,8 @@ ADD_SUBDIRECTORY(osgdb_mesh)
 ADD_SUBDIRECTORY(osgdb_terrain)
 ADD_SUBDIRECTORY(osgdb_tms)
 
-# BIM (IFC / NWC / NWD / NWF / RVT / DWG / DXF / SVF); needs helpers/bim_reader submodule,
+# BIM (IFC / NWC / NWD / NWF / RVT / DWG / DXF / DGN / SVF / CAD / Tekla / Archicad);
+# needs helpers/bim_reader submodule,
 # skipped automatically with a notice when the submodule was not cloned
 ADD_SUBDIRECTORY(osgdb_bim)
 
