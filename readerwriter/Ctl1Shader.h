@@ -60,10 +60,28 @@ namespace osgVerse
         bool isBuildingDetail() const { return _buildingDetail; }
         void setRoadsEnabled(bool on) { _roadsEnabled = on; }
         bool isRoadsEnabled() const { return _roadsEnabled; }
+        /** When landmarks are drawn separately, skip positive-lmId tile massing. */
+        void setLandmarksEnabled(bool on) { _landmarksEnabled = on; }
+        bool isLandmarksEnabled() const { return _landmarksEnabled; }
+
+        /** Pipeline::setInstancingEnabled() lives in a static library, so the CTL1 plugin
+            would otherwise see its own copy of the flag. Publish the app's resolved
+            attribute slots through this DLL-owned singleton before pager loading. */
+        void setFurnitureInstancing(bool on, int slot0 = -1, int slot1 = -1, int slot2 = -1)
+        {
+            _furnInstancing = on;
+            _furnSlots[0] = slot0; _furnSlots[1] = slot1; _furnSlots[2] = slot2;
+        }
+        bool getFurnitureInstancing(int slots[3]) const
+        {
+            slots[0] = _furnSlots[0]; slots[1] = _furnSlots[1]; slots[2] = _furnSlots[2];
+            return _furnInstancing;
+        }
 
     protected:
         Ctl1ShaderManager() : _smokeTest(false), _pomScale(0.012f), _buildingDetail(true),
-                              _roadsEnabled(true) {}
+                              _roadsEnabled(true), _landmarksEnabled(true),
+                              _furnInstancing(false), _furnSlots{ -1, -1, -1 } {}
         virtual ~Ctl1ShaderManager() {}
 
         osg::ref_ptr<osg::Program> _base;
@@ -72,6 +90,9 @@ namespace osgVerse
         float _pomScale;
         bool _buildingDetail;
         bool _roadsEnabled;
+        bool _landmarksEnabled;
+        bool _furnInstancing;
+        int _furnSlots[3];
     };
 
     /** Attach the variant matching a CTL1 ground section name ("asphalt", ...). */

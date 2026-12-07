@@ -24,6 +24,9 @@
 #include "valdrada_water.h"
 #include "valdrada_bridges.h"
 #include "valdrada_elevated.h"
+#include "valdrada_landmarks.h"
+#include "valdrada_park.h"
+#include "valdrada_data.h"
 #include <wrappers/Export.h>
 #include <iostream>
 #include <sstream>
@@ -277,7 +280,11 @@ int main(int argc, char** argv)
         dataDir = envDir ? envDir : "D:/Projects/osgVerse/TODO/valdrada/client/public/tiles";
     }
     if (!osgDB::fileExists(dataDir))
-    { OSG_FATAL << "[Valdrada] Tile directory not found: " << dataDir << std::endl; return 1; }
+    {
+        printValdradaDataHint(dataDir);
+        OSG_FATAL << "[Valdrada] Tile directory not found: " << dataDir << std::endl;
+        return 1;
+    }
 
     int centerTx = 6, centerTz = 8;
     arguments.read("--tile", centerTx, centerTz);
@@ -301,6 +308,12 @@ int main(int argc, char** argv)
     bool noElevated = arguments.read("--no-elevated");
     bool noElevatedArch = arguments.read("--no-elevated-arch");
     std::string elevatedFile; arguments.read("--elevated-file", elevatedFile);
+    bool noLandmarks = arguments.read("--no-landmarks");
+    std::string landmarksFile; arguments.read("--landmarks-file", landmarksFile);
+    bool noPark = arguments.read("--no-park");
+    if (noLandmarks) osgVerse::Ctl1ShaderManager::instance()->setLandmarksEnabled(false);
+    bool furnInstancing = arguments.read("--furn-instancing");
+    if (furnInstancing) osgVerse::Pipeline::setInstancingEnabled(true);
 
     // Assemble the city: paged stubs by default, synchronous load with --eager
     bool eagerMode = arguments.read("--eager");
@@ -410,6 +423,28 @@ int main(int argc, char** argv)
         if (elevated) root->addChild(elevated);
     }
 
+    if (!noLandmarks)
+    {
+        if (landmarksFile.empty())
+        {
+            std::string baseDir = dataDir;
+            while (!baseDir.empty() &&
+                   (baseDir[baseDir.size() - 1] == '/' || baseDir[baseDir.size() - 1] == '\\'))
+                baseDir.erase(baseDir.size() - 1);
+            size_t slash = baseDir.find_last_of("/\\");
+            landmarksFile = (slash == std::string::npos ? baseDir : baseDir.substr(0, slash))
+                          + "/data/landmarks.json";
+        }
+        osg::Group* landmarks = createValdradaLandmarks(landmarksFile);
+        if (landmarks) root->addChild(landmarks);
+    }
+
+    if (!noPark)
+    {
+        osg::Group* park = createValdradaPark();
+        if (park) root->addChild(park);
+    }
+
     osg::ref_ptr<osgVerse::LightDrawable> light0 = new osgVerse::LightDrawable;
     light0->setColor(osg::Vec3(1.5f, 1.5f, 1.2f));
     light0->setDirection(osg::Vec3(0.35f, 0.35f, -1.0f));  // an oblique city sun
@@ -422,6 +457,7 @@ int main(int argc, char** argv)
     // use that texture (the 3-arg setEnvironmentMap overload is for 6-face
     // cubemaps posx.<ext> ... and would silently leave the sky black here)
     osgVerse::StandardPipelineParameters params(SHADER_DIR, SKYBOX_DIR + "barcelona.hdr");
+    params.enableInstancing = furnInstancing;
 
     osg::ref_ptr<osgVerse::Pipeline> pipeline = new osgVerse::Pipeline;
     osg::ref_ptr<osg::Camera> postCamera = osgVerse::SkyBox::createSkyCamera();
@@ -515,6 +551,14 @@ int main(int argc, char** argv)
     if (arguments.read("--no-exposure")) params.enableExposure = false;
     if (arguments.read("--no-sky")) { params.useDeferredSky = false; postCamera->removeChild(skybox.get()); }
     setupStandardPipeline(pipeline.get(), &viewer, params);
+    int furnSlots[3] = { osgVerse::Pipeline::getInstancingAttributeSlot(0),
+                         osgVerse::Pipeline::getInstancingAttributeSlot(1),
+                         osgVerse::Pipeline::getInstancingAttributeSlot(2) };
+    osgVerse::Ctl1ShaderManager::instance()->setFurnitureInstancing(
+        furnInstancing && furnSlots[0] >= 0, furnSlots[0], furnSlots[1], furnSlots[2]);
+    OSG_NOTICE << "[Valdrada] instancing enabled=" << osgVerse::Pipeline::isInstancingEnabled()
+               << " slots=" << furnSlots[0] << "," << furnSlots[1] << "," << furnSlots[2]
+               << std::endl;
 
     // V5 cinematic grade: all values are stock pipeline uniforms, no new shader.
     // --no-cinematic keeps the stock neutral look for A/B comparison.

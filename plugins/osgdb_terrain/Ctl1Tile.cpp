@@ -4,7 +4,10 @@
 #include <osg/Geometry>
 #include <osg/Geode>
 #include <osg/Texture2D>
+#include <osg/GLExtensions>
+#include <osg/State>
 #include <osgUtil/SmoothingVisitor>
+#include <pipeline/Pipeline.h>
 #include <readerwriter/Ctl1Shader.h>
 #include "Ctl1Tile.h"
 #include <cfloat>
@@ -233,6 +236,36 @@ namespace osgVerseCtl1
         geom->setUseDisplayList(false); geom->setUseVertexBufferObjects(vboOnly);
         return geom;
     }
+
+    // GLCore stores glVertexAttribDivisor() in the currently bound VAO, while an
+    // OSG StateAttribute is applied before Drawable::draw() binds that VAO. Set
+    // the divisors in a draw callback instead (same pattern as LoadSceneGLTF).
+    class FurnInstanceDivisorCallback : public osg::Drawable::DrawCallback
+    {
+    public:
+        FurnInstanceDivisorCallback() {}
+        FurnInstanceDivisorCallback(const FurnInstanceDivisorCallback& rhs,
+                                    const osg::CopyOp& op = osg::CopyOp::SHALLOW_COPY)
+            : osg::Drawable::DrawCallback(rhs, op), _slots(rhs._slots) {}
+        META_Object(osgVerseCtl1, FurnInstanceDivisorCallback)
+
+        void addSlot(unsigned int slot) { _slots.push_back(slot); }
+        virtual void drawImplementation(osg::RenderInfo& renderInfo,
+                                        const osg::Drawable* drawable) const
+        {
+            osg::State* state = renderInfo.getState();
+            const osg::GLExtensions* ext = state ? state->get<osg::GLExtensions>() : NULL;
+            if (ext && ext->glVertexAttribDivisor)
+                for (size_t i = 0; i < _slots.size(); ++i)
+                    ext->glVertexAttribDivisor(_slots[i], 1);
+            drawable->drawImplementation(renderInfo);
+            if (ext && ext->glVertexAttribDivisor)
+                for (size_t i = 0; i < _slots.size(); ++i)
+                    ext->glVertexAttribDivisor(_slots[i], 0);
+        }
+    protected:
+        std::vector<unsigned int> _slots;
+    };
 
     // ---- procedural ground materials (the client's GND_GLSL / GT13 / GM28) -----
     // The client ground is a fully procedural fragment shader; we reproduce its
@@ -1019,6 +1052,12 @@ namespace osgVerseCtl1
             const unsigned char* rec = meta + b * 44;
             unsigned int start = readU32LE(rec);
             unsigned int len = (unsigned int)rec[4] | ((unsigned int)rec[5] << 8);
+            short lmId = (short)((unsigned int)rec[6] | ((unsigned int)rec[7] << 8));
+            // Positive landmark ids are 'replace': the ordinary extrusion must
+            // yield to the landmark mesh, otherwise the custom silhouette is
+            // hidden inside the tile massing. Negative ids are 'decorate'.
+            if (lmId > 0 && osgVerse::Ctl1ShaderManager::instance()->isLandmarksEnabled())
+                continue;
             float baseY = *(const float*)(rec + 8);
             float height = *(const float*)(rec + 12);
             // sRGB wall color -> linear albedo before the baked shading multiply
@@ -1428,12 +1467,123 @@ namespace osgVerseCtl1
         }
     }
 
-    static osg::Geometry* makeFurniture(const Tile& tile)
+    struct FurnInstance
     {
+        osg::Vec3 translation, scale;
+        osg::Vec4 rotation;
+        FurnInstance() : scale(1.0f, 1.0f, 1.0f), rotation(0.0f, 0.0f, 0.0f, 1.0f) {}
+    };
+
+    static std::vector<osg::Geometry*> makeFurniture(const Tile& tile)
+    {
+        std::vector<osg::Geometry*> result;
         size_t count = 0; const unsigned char* rec = tile.data<unsigned char>("furn", count);
-        if (!rec || count < 20) return NULL;
+        if (!rec || count < 20) return result;
         const size_t n = count / 20;
         const double ox = tile.origin[0], oz = tile.origin[1];
+
+        int slots[3] = { -1, -1, -1 };
+        // Pipeline's static flag lives in a static library, so this DLL would see a
+        // different copy. The app publishes the resolved slots through Ctl1ShaderManager.
+        bool instanced = osgVerse::Ctl1ShaderManager::instance()->getFurnitureInstancing(slots) &&
+                         slots[0] >= 0 && slots[1] >= 0 && slots[2] >= 0;
+        std::map<unsigned int, std::vector<FurnInstance> > groups;
+        if (instanced)
+        {
+            for (size_t i = 0; i < n; ++i)
+            {
+                const unsigned char* p = rec + i * 20;
+                unsigned int key = ((unsigned int)p[0] << 24) | ((unsigned int)p[1] << 16) |
+                                   ((unsigned int)p[2] << 8) | (unsigned int)p[3];
+                FurnInstance ins;
+                float x = *(const float*)(p + 4), y = *(const float*)(p + 8), z = *(const float*)(p + 12);
+                float rot = *(const float*)(p + 16);
+                ins.translation.set((float)ox + x, -(float)oz - z, y);
+                ins.rotation.set(0.0f, 0.0f, sinf(rot * 0.5f), cosf(rot * 0.5f));
+                groups[key].push_back(ins);
+            }
+        }
+
+        if (instanced)
+        {
+            static osg::ref_ptr<FurnInstanceDivisorCallback> s_callback;
+            if (!s_callback.valid())
+            {
+                s_callback = new FurnInstanceDivisorCallback;
+                for (int k = 0; k < 3; ++k) s_callback->addSlot((unsigned int)slots[k]);
+            }
+            for (std::map<unsigned int, std::vector<FurnInstance> >::iterator it = groups.begin();
+                 it != groups.end(); ++it)
+            {
+                const std::vector<FurnInstance>& instances = it->second;
+                std::vector<FurnVertex> proto;
+                furnPrototype((int)((it->first >> 24) & 0xff), (unsigned char)((it->first >> 16) & 0xff),
+                              (unsigned char)((it->first >> 8) & 0xff), (unsigned char)(it->first & 0xff), proto);
+                if (proto.empty()) continue;
+
+                osg::BoundingBox protoBB;
+                osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array;
+                osg::ref_ptr<osg::Vec3Array> na = new osg::Vec3Array;
+                osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array;
+                va->reserve(proto.size()); na->reserve(proto.size()); ca->reserve(proto.size());
+                for (size_t k = 0; k < proto.size(); ++k)
+                {
+                    va->push_back(proto[k].p); na->push_back(proto[k].n); ca->push_back(proto[k].c);
+                    protoBB.expandBy(proto[k].p);
+                }
+                float radius = 1.0f;
+                if (protoBB.valid())
+                {
+                    osg::Vec3 size(protoBB.xMax() - protoBB.xMin(),
+                                   protoBB.yMax() - protoBB.yMin(),
+                                   protoBB.zMax() - protoBB.zMin());
+                    radius = size.length() * 0.5f;
+                }
+                osg::BoundingBox fullBB;
+                osg::ref_ptr<osg::Vec3Array> ta = new osg::Vec3Array;
+                osg::ref_ptr<osg::Vec4Array> ra = new osg::Vec4Array;
+                osg::ref_ptr<osg::Vec3Array> sa = new osg::Vec3Array;
+                ta->reserve(instances.size()); ra->reserve(instances.size()); sa->reserve(instances.size());
+                for (size_t k = 0; k < instances.size(); ++k)
+                {
+                    const FurnInstance& ins = instances[k];
+                    ta->push_back(ins.translation); ra->push_back(ins.rotation); sa->push_back(ins.scale);
+                    osg::Vec3 r(radius, radius, radius);
+                    fullBB.expandBy(ins.translation - r); fullBB.expandBy(ins.translation + r);
+                }
+
+                osg::Geometry* geom = newGeometry();
+                geom->setVertexArray(va.get());
+                geom->setNormalArray(na.get(), osg::Array::BIND_PER_VERTEX);
+                geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
+                geom->setVertexAttribArray((unsigned int)slots[0], ta.get(), osg::Array::BIND_PER_VERTEX);
+                geom->setVertexAttribArray((unsigned int)slots[1], ra.get(), osg::Array::BIND_PER_VERTEX);
+                geom->setVertexAttribArray((unsigned int)slots[2], sa.get(), osg::Array::BIND_PER_VERTEX);
+                osg::DrawArrays* da = new osg::DrawArrays(GL_TRIANGLES, 0, (GLsizei)proto.size());
+                da->setNumInstances((GLsizei)instances.size()); da->dirty();
+                geom->addPrimitiveSet(da);
+                if (fullBB.valid()) geom->setInitialBound(fullBB);
+                geom->setDrawCallback(s_callback.get());
+                osg::StateSet* ss = geom->getOrCreateStateSet();
+                ss->setDefine("VERSE_INSTANCING");
+                ss->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
+                result.push_back(geom);
+            }
+            size_t emitted = 0;
+            for (size_t i = 0; i < result.size(); ++i)
+            {
+                const osg::DrawArrays* da =
+                    dynamic_cast<const osg::DrawArrays*>(result[i]->getPrimitiveSet(0));
+                if (da) emitted += (size_t)da->getNumInstances();
+            }
+            OSG_NOTICE << "[Ctl1] furniture instancing: origin=(" << ox << "," << oz
+                       << ") groups=" << result.size() << " instances=" << emitted
+                       << "/" << n << std::endl;
+            return result;
+        }
+
+        // Baked fallback: keep the original merged path when instancing is
+        // disabled (the default), preserving the existing visual behaviour.
         std::vector<FurnVertex> all;
         all.reserve(n * 48);
         for (size_t i = 0; i < n; ++i)
@@ -1453,13 +1603,13 @@ namespace osgVerseCtl1
                 const FurnVertex& s = proto[k];
                 FurnVertex& d = all[base + k];
                 d.p = osg::Vec3((float)ox + x + s.p.x()*cs - s.p.y()*sn,
-                                -(float)oz - z + s.p.x()*sn + s.p.y()*cs, s.p.z());
+                                -(float)oz - z + s.p.x()*sn + s.p.y()*cs, y + s.p.z());
                 d.n = osg::Vec3(s.n.x()*cs - s.n.y()*sn, s.n.x()*sn + s.n.y()*cs, s.n.z());
                 d.c = s.c;
             }
         }
-        if (all.empty()) return NULL;
-        osg::ref_ptr<osg::Geometry> geom = newGeometry();
+        if (all.empty()) return result;
+        osg::Geometry* geom = newGeometry();
         osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array;
         osg::ref_ptr<osg::Vec3Array> na = new osg::Vec3Array;
         osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array;
@@ -1470,7 +1620,8 @@ namespace osgVerseCtl1
         geom->setNormalArray(na.get(), osg::Array::BIND_PER_VERTEX);
         geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
         geom->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, (GLsizei)all.size()));
-        return geom.release();
+        result.push_back(geom);
+        return result;
     }
 
     // ---- macro (far LoD) tiles --------------------------------------------------
@@ -1855,8 +2006,12 @@ namespace osgVerseCtl1
             geode->addDrawable(bldgs);
         }
 
-        osg::Geometry* furn = makeFurniture(tile);
-        if (furn) { furn->setName("furniture"); geode->addDrawable(furn); }
+        std::vector<osg::Geometry*> furniture = makeFurniture(tile);
+        for (size_t i = 0; i < furniture.size(); ++i)
+        {
+            furniture[i]->setName("furniture");
+            geode->addDrawable(furniture[i]);
+        }
 
         if (osgVerse::Ctl1ShaderManager::instance()->isRoadsEnabled())
         {

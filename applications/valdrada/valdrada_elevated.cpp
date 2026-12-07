@@ -1,4 +1,5 @@
 #include "valdrada_elevated.h"
+#include "valdrada_data.h"
 #include <osg/Array>
 #include <osg/Geode>
 #include <osg/Geometry>
@@ -157,7 +158,7 @@ namespace
         Bent() : x(0.0), z(0.0), rot(0.0), a(3.2), b(3.2), y0(3.4), y1(9.77) {}
     };
 
-    static void buildTracks(Batch& batch, const std::vector<Track>& tracks)
+    static void buildTracks(Batch& batch, const std::vector<Track>& tracks, bool detailed = true)
     {
         for (size_t ti = 0; ti < tracks.size(); ++ti)
         {
@@ -178,7 +179,7 @@ namespace
 
                 batch.boxRot(center + osg::Vec3(0.0f, 0.0f, -0.33f),
                              ext, 2.7f, 0.42f, rot, C_BED);
-                for (int sign = -1; sign <= 1; sign += 2)
+                if (detailed) for (int sign = -1; sign <= 1; sign += 2)
                 {
                     osg::Vec3 off = side * (1.25f * sign);
                     batch.boxRot(center + off + osg::Vec3(0.0f, 0.0f, -0.99f),
@@ -188,17 +189,18 @@ namespace
                                  ext, 0.07f, 0.14f, rot, C_RAIL);
                 }
                 // The NYC elevated uses a third rail, not an overhead catenary.
-                if (!isIrt && tr.svc.empty())
+                if (detailed && !isIrt && tr.svc.empty())
                     batch.boxRot(center + side * 1.55f + osg::Vec3(0.0f, 0.0f, -0.24f),
                                  ext, 0.08f, 0.10f, rot, C_THIRD);
             }
         }
     }
 
-    static void buildBents(Batch& batch, const std::vector<Bent>& bents)
+    static void buildBents(Batch& batch, const std::vector<Bent>& bents, bool detailed = true)
     {
         for (size_t i = 0; i < bents.size(); ++i)
         {
+            if (!detailed && (i % 4) != 0) continue;
             const Bent& b = bents[i];
             float h = (float)(b.y1 - b.y0);
             if (h < 3.0f) continue;
@@ -279,7 +281,7 @@ osg::Group* createValdradaElevated(const std::string& elevatedFile, bool withArc
     std::ifstream in(elevatedFile.c_str(), std::ios::in | std::ios::binary);
     if (!in.good())
     {
-        OSG_WARN << "[Valdrada] cannot open elevated file: " << elevatedFile << std::endl;
+        printValdradaDataHint(elevatedFile);
         return NULL;
     }
     std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -287,7 +289,7 @@ osg::Group* createValdradaElevated(const std::string& elevatedFile, bool withArc
     std::string err = picojson::parse(root, content);
     if (!err.empty() || !root.is<picojson::object>())
     {
-        OSG_WARN << "[Valdrada] failed to parse elevated.json: " << err << std::endl;
+        printValdradaDataHint(elevatedFile + " (invalid JSON: " + err + ")");
         return NULL;
     }
 
@@ -331,12 +333,16 @@ osg::Group* createValdradaElevated(const std::string& elevatedFile, bool withArc
         }
     }
 
+    // The client draws the whole railway in three merged meshes and has no LOD
+    // either; a single global LOD would switch to coarse whenever the camera is
+    // away from the city centre, so keep the full geometry until it is chunked.
     Batch batch;
-    buildTracks(batch, tracks);
-    buildBents(batch, bents);
+    buildTracks(batch, tracks, true);
+    buildBents(batch, bents, true);
     if (withArch) buildMVVArch(batch);
     osg::Geometry* geom = batch.finish();
     if (!geom) { return NULL; }
+    size_t triangles = geom->getPrimitiveSet(0)->getNumIndices() / 3;
 
     osg::Geode* geode = new osg::Geode;
     geode->setName("valdrada_elevated_railway");
@@ -349,6 +355,6 @@ osg::Group* createValdradaElevated(const std::string& elevatedFile, bool withArc
     group->addChild(geode);
     OSG_NOTICE << "[Valdrada] elevated built: " << tracks.size() << " tracks, "
                << bents.size() << " bents, arch=" << (withArch ? 1 : 0)
-               << ", triangles=" << geom->getPrimitiveSet(0)->getNumIndices() / 3 << std::endl;
+               << ", triangles=" << triangles << std::endl;
     return group;
 }

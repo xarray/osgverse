@@ -1,7 +1,9 @@
 #include "valdrada_bridges.h"
+#include "valdrada_data.h"
 #include <osg/Array>
 #include <osg/Geode>
 #include <osg/Geometry>
+#include <osg/LOD>
 #include <osg/Notify>
 #include <osg/PrimitiveSet>
 #include <osg/StateSet>
@@ -348,7 +350,7 @@ namespace
         return true;
     }
 
-    static void buildDeck(Batch& batch, const Bridge& b)
+    static void buildDeck(Batch& batch, const Bridge& b, bool detailed = true)
     {
         float hw = (float)(b.width * 0.5);
         float thickness = b.foot ? 0.8f : 2.2f;
@@ -366,7 +368,7 @@ namespace
             batch.quad(c, e, e + down, c + down, C_STEEL);
             batch.quad(d, a, a + down, d + down, C_STEEL);
 
-            if (!b.foot)
+            if (detailed && !b.foot)
             {
                 osg::Vec3 lw = side * (hw - 0.35f), le = -side * (hw - 0.35f);
                 osg::Vec3 lift(0.0f, 0.0f, 0.04f);
@@ -385,7 +387,7 @@ namespace
             }
         }
 
-        for (int sign = -1; sign <= 1; sign += 2)
+        if (detailed) for (int sign = -1; sign <= 1; sign += 2)
         {
             osg::Vec3 prev;
             bool hasPrev = false;
@@ -673,7 +675,7 @@ osg::Group* createValdradaBridges(const std::string& bridgesFile, const std::str
     std::ifstream in(bridgesFile.c_str(), std::ios::in | std::ios::binary);
     if (!in.good())
     {
-        OSG_WARN << "[Valdrada] cannot open bridges file: " << bridgesFile << std::endl;
+        printValdradaDataHint(bridgesFile);
         return NULL;
     }
     std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -681,7 +683,7 @@ osg::Group* createValdradaBridges(const std::string& bridgesFile, const std::str
     std::string err = picojson::parse(root, content);
     if (!err.empty() || !root.is<picojson::array>())
     {
-        OSG_WARN << "[Valdrada] failed to parse bridges.json: " << err << std::endl;
+        printValdradaDataHint(bridgesFile + " (invalid JSON: " + err + ")");
         return NULL;
     }
 
@@ -696,7 +698,7 @@ osg::Group* createValdradaBridges(const std::string& bridgesFile, const std::str
         ++total;
         if (!onlyKey.empty() && onlyKey != b.key) continue;
 
-        Batch batch;
+        Batch batch, coarse;
         bool gothic = b.tower == "gothic";
         bool suspension = b.type == "suspension";
         bool stayed = b.type == "cablestayed";
@@ -714,15 +716,35 @@ osg::Group* createValdradaBridges(const std::string& bridgesFile, const std::str
         else if (arch) buildArch(batch, b);
         if (truss) buildTruss(batch, b, b.type == "archRail" ? C_RED_STEEL : C_STEEL, cantilever);
 
+        // Coarse level keeps the deck/piers (and truss chords for cantilevers)
+        // but drops cables, hangers, rails and lane paint beyond 1300 m, as in
+        // client/src/city/bridgeKit.js:437-471.
+        buildDeck(coarse, b, false);
+        buildPiers(coarse, b);
+        if (cantilever || movable)
+            buildTruss(coarse, b, C_STEEL, cantilever);
+
         osg::Geometry* geom = batch.finish();
+        osg::Geometry* coarseGeom = coarse.finish();
         if (!geom) continue;
+        osg::LOD* lod = new osg::LOD;
+        lod->setName(std::string("valdrada_bridge_lod_") + b.key);
         osg::Geode* geode = new osg::Geode;
         geode->setName(std::string("valdrada_bridge_") + b.key);
         geode->addDrawable(geom);
-        osgVerse::Pipeline::setPipelineMask(*geode,
+        lod->addChild(geode, 0.0f, 1300.0f);
+        if (coarseGeom)
+        {
+            osg::Geode* cgeode = new osg::Geode;
+            cgeode->setName(std::string("valdrada_bridge_") + b.key + "_coarse");
+            cgeode->addDrawable(coarseGeom);
+            lod->addChild(cgeode, 1300.0f, 1e30f);
+            triangles += coarseGeom->getPrimitiveSet(0)->getNumIndices() / 3;
+        }
+        osgVerse::Pipeline::setPipelineMask(*lod,
             DEFERRED_SCENE_MASK | SHADOW_CASTER_MASK,
             osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
-        group->addChild(geode);
+        group->addChild(lod);
         triangles += geom->getPrimitiveSet(0)->getNumIndices() / 3;
         ++built;
     }

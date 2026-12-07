@@ -1,6 +1,6 @@
 SET(EXE_NAME osgVerse_Valdrada)
 SET(EXECUTABLE_FILES
-    valdrada_main.cpp valdrada_water.cpp valdrada_bridges.cpp valdrada_elevated.cpp
+    valdrada_main.cpp valdrada_water.cpp valdrada_bridges.cpp valdrada_elevated.cpp valdrada_landmarks.cpp valdrada_park.cpp
 )
 
 NEW_EXECUTABLE(${EXE_NAME} SHARED)
