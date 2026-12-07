@@ -21,6 +21,7 @@ ADD_SUBDIRECTORY(osgdb_3dgs)
 ADD_SUBDIRECTORY(osgdb_colmap)
 ADD_SUBDIRECTORY(osgdb_ept)
 ADD_SUBDIRECTORY(osgdb_potree)
+ADD_SUBDIRECTORY(osgdb_points)
 ADD_SUBDIRECTORY(osgdb_vdb)
 
 # vectors

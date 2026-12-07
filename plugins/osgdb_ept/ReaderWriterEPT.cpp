@@ -193,8 +193,7 @@ public:
     {
         supportsExtension("verse_ept", "Pseudo file extension, used to select Entwine point cloud");
         supportsExtension("eptile", "Entwine point cloud tileset");
-        supportsExtension("las", "Standard LAS format");
-        supportsExtension("laz", "Compressed LAS format");
+        // LAS/LAZ are handled by osgdb_points; .eptile data tiles still go through LASzip here.
     }
 
     virtual const char* className() const

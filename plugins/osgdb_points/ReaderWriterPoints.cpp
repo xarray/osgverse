@@ -1,0 +1,384 @@
+#include <osg/Geode>
+#include <osg/Geometry>
+#include <osg/MatrixTransform>
+#include <osg/NodeVisitor>
+#include <osg/PrimitiveSet>
+#include <osg/Version>
+#include <osgDB/FileNameUtils>
+#include <osgDB/Options>
+#include <osgDB/Registry>
+#include <osg/io_utils>
+
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
+#include "PclExport.h"
+#include "PclRead.h"
+
+using namespace pclio;
+
+namespace
+{
+ReadOptions optionsFromOSG(const osgDB::Options* options)
+{
+    ReadOptions result;
+    if (!options) return result;
+    std::string value = options->getPluginStringData("MaxPoints");
+    if (!value.empty()) result.maxPoints = std::max(0LL, (long long)std::atoll(value.c_str()));
+    value = options->getPluginStringData("SubsampleStep");
+    if (!value.empty()) result.subsampleStep = (unsigned int)std::max(1, std::atoi(value.c_str()));
+    value = options->getPluginStringData("NoTransform");
+    if (value == "1" || lowerCase(value) == "true") result.applyTransform = false;
+    result.textColumns = options->getPluginStringData("TextColumns");
+    result.textDelimiter = options->getPluginStringData("TextDelimiter");
+    value = options->getPluginStringData("TextCommentPrefix");
+    if (!value.empty()) result.textCommentPrefix = value;
+    value = options->getPluginStringData("TextCoordinateScale");
+    if (!value.empty()) result.textCoordinateScale = std::atof(value.c_str());
+    return result;
+}
+
+ExportOptions exportOptionsFromOSG(const osgDB::Options* options)
+{
+    ExportOptions result;
+    result.readOptions = optionsFromOSG(options);
+    if (!options) return result;
+    std::string value = options->getPluginStringData("Version");
+    if (!value.empty()) result.version = std::atoi(value.c_str());
+    value = options->getPluginStringData("PointFormat");
+    if (!value.empty()) result.pointFormat = std::atoi(value.c_str());
+    value = options->getPluginStringData("Scale");
+    if (!value.empty()) result.scale = std::atof(value.c_str());
+    value = options->getPluginStringData("Offset");
+    if (!value.empty())
+    {
+        std::vector<std::string> tokens = splitWhitespace(value);
+        if (tokens.size() == 3)
+        {
+            result.offset = Vec3(std::atof(tokens[0].c_str()), std::atof(tokens[1].c_str()),
+                                 std::atof(tokens[2].c_str()));
+            result.hasOffset = true;
+        }
+    }
+    value = options->getPluginStringData("WriteCoordinateSystem");
+    result.writeCoordinateSystem = (value == "1" || lowerCase(value) == "true");
+    return result;
+}
+
+class PointsCollector : public osg::NodeVisitor
+{
+public:
+    PointsCollector() : osg::NodeVisitor(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN),
+                        _matrix(osg::Matrixd::identity()) {}
+    std::vector<Point> points;
+
+    virtual void apply(osg::MatrixTransform& node)
+    {
+        osg::Matrixd previous = _matrix;
+        _matrix = node.getMatrix() * _matrix;
+        traverse(node);
+        _matrix = previous;
+    }
+
+    virtual void apply(osg::Geode& geode)
+    {
+        for (unsigned int i = 0; i < geode.getNumDrawables(); ++i)
+            collect(dynamic_cast<osg::Geometry*>(geode.getDrawable(i)));
+    }
+
+protected:
+    void appendIndex(const osg::Geometry* geometry, const osg::PrimitiveSet* primitive,
+                     unsigned int vertexCount, std::vector<unsigned int>& indices) const
+    {
+        const osg::DrawArrays* drawArrays = dynamic_cast<const osg::DrawArrays*>(primitive);
+        if (drawArrays)
+        {
+            unsigned int first = (unsigned int)drawArrays->getFirst();
+            unsigned int count = (unsigned int)drawArrays->getCount();
+            for (unsigned int i = 0; i < count && first + i < vertexCount; ++i) indices.push_back(first + i);
+            return;
+        }
+        const osg::DrawElementsUInt* elementsUInt = dynamic_cast<const osg::DrawElementsUInt*>(primitive);
+        if (elementsUInt)
+        {
+            for (size_t i = 0; i < elementsUInt->size(); ++i)
+                if ((*elementsUInt)[i] < vertexCount) indices.push_back((unsigned int)(*elementsUInt)[i]);
+            return;
+        }
+        const osg::DrawElementsUShort* elementsUShort = dynamic_cast<const osg::DrawElementsUShort*>(primitive);
+        if (elementsUShort)
+        {
+            for (size_t i = 0; i < elementsUShort->size(); ++i)
+                if ((*elementsUShort)[i] < vertexCount) indices.push_back((unsigned int)(*elementsUShort)[i]);
+            return;
+        }
+        const osg::DrawElementsUByte* elementsUByte = dynamic_cast<const osg::DrawElementsUByte*>(primitive);
+        if (elementsUByte)
+        {
+            for (size_t i = 0; i < elementsUByte->size(); ++i)
+                if ((*elementsUByte)[i] < vertexCount) indices.push_back((unsigned int)(*elementsUByte)[i]);
+        }
+    }
+
+    void collect(const osg::Geometry* geometry)
+    {
+        if (!geometry || geometry->getNumPrimitiveSets() == 0) return;
+        const osg::Array* vertices = geometry->getVertexArray();
+        if (!vertices) return;
+        unsigned int count = (unsigned int)vertices->getNumElements();
+        std::vector<unsigned int> indices;
+        for (unsigned int i = 0; i < geometry->getNumPrimitiveSets(); ++i)
+        {
+            const osg::PrimitiveSet* primitive = geometry->getPrimitiveSet(i);
+            if (primitive && primitive->getMode() == GL_POINTS) appendIndex(geometry, primitive, count, indices);
+        }
+        if (indices.empty()) return;
+
+        const osg::Vec3Array* va3 = dynamic_cast<const osg::Vec3Array*>(vertices);
+        const osg::Vec3dArray* vad3 = dynamic_cast<const osg::Vec3dArray*>(vertices);
+        const osg::Vec4Array* va4 = dynamic_cast<const osg::Vec4Array*>(vertices);
+        const osg::Vec4dArray* vad4 = dynamic_cast<const osg::Vec4dArray*>(vertices);
+        if (!va3 && !vad3 && !va4 && !vad4) return;
+
+        const osg::Array* colors = geometry->getColorArray();
+        const osg::Vec4Array* ca4 = dynamic_cast<const osg::Vec4Array*>(colors);
+        const osg::Vec3Array* ca3 = dynamic_cast<const osg::Vec3Array*>(colors);
+        const osg::Vec4ubArray* ca4ub = dynamic_cast<const osg::Vec4ubArray*>(colors);
+        const osg::Vec3ubArray* ca3ub = dynamic_cast<const osg::Vec3ubArray*>(colors);
+        const osg::Array* normals = geometry->getNormalArray();
+        const osg::Vec3Array* na3 = dynamic_cast<const osg::Vec3Array*>(normals);
+
+        for (size_t i = 0; i < indices.size(); ++i)
+        {
+            unsigned int index = indices[i];
+            osg::Vec3d local;
+            if (va3) local = (*va3)[index];
+            else if (vad3) local = (*vad3)[index];
+            else if (va4) local = osg::Vec3d((*va4)[index].x(), (*va4)[index].y(), (*va4)[index].z());
+            else local = osg::Vec3d((*vad4)[index].x(), (*vad4)[index].y(), (*vad4)[index].z());
+            osg::Vec3d world = osg::Vec3d(local) * _matrix;
+
+            Point point;
+            point.position = Vec3(world.x(), world.y(), world.z());
+            if (!finite(point.position)) continue;
+            if (ca4 || ca3 || ca4ub || ca3ub)
+            {
+                unsigned int colorIndex = (colors->getBinding() == osg::Array::BIND_PER_VERTEX &&
+                                           index < colors->getNumElements()) ? index : 0;
+                point.hasColor = true;
+                if (ca4)
+                {
+                    const osg::Vec4& c = (*ca4)[colorIndex];
+                    point.color = Color(clampByte(c.x() * 255.0), clampByte(c.y() * 255.0),
+                                        clampByte(c.z() * 255.0), clampByte(c.w() * 255.0));
+                }
+                else if (ca3)
+                {
+                    const osg::Vec3& c = (*ca3)[colorIndex];
+                    point.color = Color(clampByte(c.x() * 255.0), clampByte(c.y() * 255.0),
+                                        clampByte(c.z() * 255.0));
+                }
+                else if (ca4ub)
+                {
+                    const osg::Vec4ub& c = (*ca4ub)[colorIndex];
+                    point.color = Color(c.r(), c.g(), c.b(), c.a());
+                }
+                else
+                {
+                    const osg::Vec3ub& c = (*ca3ub)[colorIndex];
+                    point.color = Color(c.r(), c.g(), c.b());
+                }
+            }
+            if (na3 && index < na3->size())
+            {
+                const osg::Vec3& n = (*na3)[index];
+                point.hasNormal = true;
+                point.normal = Vec3(n.x(), n.y(), n.z());
+            }
+            point.index = (uint64_t)points.size();
+            points.push_back(point);
+        }
+    }
+
+    osg::Matrixd _matrix;
+};
+
+osg::Node* buildScene(const Document& document, const ReadOptions& options)
+{
+    std::vector<Point> points;
+    document.readAllPoints(points, options);
+    if (points.empty()) return NULL;
+
+    osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
+    osg::ref_ptr<osg::Vec3Array> normals = new osg::Vec3Array;
+    osg::ref_ptr<osg::Vec4ubArray> colors = new osg::Vec4ubArray;
+    vertices->reserve(points.size()); normals->reserve(points.size()); colors->reserve(points.size());
+    bool hasColors = false, hasNormals = false;
+    for (size_t i = 0; i < points.size(); ++i)
+    {
+        const Point& point = points[i];
+        vertices->push_back(osg::Vec3((float)point.position.x, (float)point.position.y,
+                                      (float)point.position.z));
+        if (point.hasColor)
+        {
+            hasColors = true;
+            colors->push_back(osg::Vec4ub(point.color.r, point.color.g, point.color.b, point.color.a));
+        }
+        if (point.hasNormal)
+        {
+            hasNormals = true;
+            normals->push_back(osg::Vec3((float)point.normal.x, (float)point.normal.y,
+                                         (float)point.normal.z));
+        }
+    }
+
+    osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
+    geometry->setName(document.filePath);
+    geometry->setUseDisplayList(false);
+    geometry->setUseVertexBufferObjects(true);
+    geometry->setVertexArray(vertices.get());
+#if OSG_VERSION_GREATER_THAN(3, 1, 8)
+    if (hasColors && colors->size() == vertices->size())
+        geometry->setColorArray(colors.get(), osg::Array::BIND_PER_VERTEX);
+    if (hasNormals && normals->size() == vertices->size())
+        geometry->setNormalArray(normals.get(), osg::Array::BIND_PER_VERTEX);
+#else
+    if (hasColors && colors->size() == vertices->size())
+    {
+        geometry->setColorArray(colors.get());
+        geometry->setColorBinding(osg::Geometry::BIND_PER_VERTEX);
+    }
+    if (hasNormals && normals->size() == vertices->size())
+    {
+        geometry->setNormalArray(normals.get());
+        geometry->setNormalBinding(osg::Geometry::BIND_PER_VERTEX);
+    }
+#endif
+    geometry->addPrimitiveSet(new osg::DrawArrays(GL_POINTS, 0, (GLsizei)vertices->size()));
+    osg::ref_ptr<osg::Geode> geode = new osg::Geode;
+    geode->addDrawable(geometry.get());
+    return geode.release();
+}
+}
+
+class ReaderWriterPoints : public osgDB::ReaderWriter
+{
+public:
+    ReaderWriterPoints()
+    {
+        supportsExtension("verse_points", "osgVerse pseudo-loader for point clouds");
+        supportsExtension("las", "ASPRS LAS point cloud");
+        supportsExtension("laz", "LASzip compressed point cloud");
+        supportsExtension("xyz", "Delimited text point cloud");
+        supportsExtension("asc", "Delimited text point cloud");
+        supportsExtension("txt", "Delimited text point cloud");
+        supportsExtension("csv", "Delimited text point cloud");
+        supportsExtension("pts", "Leica PTS point cloud");
+        supportsExtension("ply", "Stanford PLY point cloud");
+        supportsExtension("pcd", "Point Cloud Library PCD point cloud");
+        supportsExtension("json", "Point cloud metadata JSON");
+        supportsOption("MaxPoints=<n>", "Maximum number of points to read");
+        supportsOption("SubsampleStep=<n>", "Read every n-th point");
+        supportsOption("NoTransform=1", "Keep coordinates in the file's own system");
+        supportsOption("TextColumns=x,y,z,...", "Explicit delimited text column layout");
+        supportsOption("Version=2|4", "LAS version when writing");
+        supportsOption("PointFormat=2|6|7|8", "LAS point format when writing");
+        supportsOption("Scale=<v>", "LAS coordinate scale when writing");
+        supportsOption("Offset=<x> <y> <z>", "LAS coordinate offset when writing");
+    }
+
+    virtual const char* className() const { return "[osgVerse] Point Cloud Reader/Writer"; }
+
+    virtual ReadResult readNode(const std::string& path, const osgDB::Options* options) const
+    {
+        std::string ext;
+        std::string fileName = getRealFileName(path, ext, options);
+        if (fileName.empty()) return ReadResult::FILE_NOT_HANDLED;
+        try
+        {
+            Document document = pclio::open(fileName, optionsFromOSG(options));
+            osg::Node* node = buildScene(document, optionsFromOSG(options));
+            if (!node) return ReadResult::ERROR_IN_READING_FILE;
+            return node;
+        }
+        catch (const std::exception& e)
+        {
+            OSG_NOTICE << "[osgVerse] Cannot read point cloud " << path << ": " << e.what() << std::endl;
+            return ReadResult::ERROR_IN_READING_FILE;
+        }
+    }
+
+    virtual WriteResult writeNode(const osg::Node& node, const std::string& path,
+                                  const osgDB::Options* options) const
+    {
+        std::string ext;
+        std::string fileName = getRealFileName(path, ext, options);
+        if (fileName.empty()) return WriteResult::FILE_NOT_HANDLED;
+        if (ext != "las" && ext != "laz" && ext != "xyz" && ext != "pts" && ext != "json")
+            return WriteResult::FILE_NOT_HANDLED;
+
+        PointsCollector collector;
+        const_cast<osg::Node&>(node).accept(collector);
+        Document document;
+        document.filePath = fileName;
+        std::shared_ptr<CachedScan> scan(new CachedScan);
+        scan->id = "0"; scan->name = stemName(fileName);
+        scan->pointCount = (long long)collector.points.size();
+        scan->points = collector.points;
+        document.scans.push_back(scan);
+
+        size_t skipped = 0;
+        try
+        {
+            ExportOptions exportOptions = exportOptionsFromOSG(options);
+            if (ext == "las" || ext == "laz")
+                exportLas(document, fileName, ext == "laz", exportOptions, skipped);
+            else if (ext == "xyz")
+                exportXyz(document, fileName, exportOptions.readOptions, skipped);
+            else if (ext == "pts")
+                exportPts(document, fileName, exportOptions.readOptions, skipped);
+            else
+            {
+                long long maxSamples = 0;
+                if (options)
+                {
+                    std::string value = options->getPluginStringData("SamplePoints");
+                    if (!value.empty()) maxSamples = std::max(0LL, (long long)std::atoll(value.c_str()));
+                }
+                exportJson(document, fileName, maxSamples, exportOptions.readOptions, skipped);
+            }
+            if (skipped > 0)
+                OSG_NOTICE << "[osgVerse] Skipped " << skipped << " points with non-finite coordinates" << std::endl;
+        }
+        catch (const std::exception& e)
+        {
+            OSG_NOTICE << "[osgVerse] Cannot write point cloud " << path << ": " << e.what() << std::endl;
+            return WriteResult::ERROR_IN_WRITING_FILE;
+        }
+        return WriteResult::FILE_SAVED;
+    }
+
+protected:
+    std::string getRealFileName(const std::string& path, std::string& ext,
+                                const osgDB::Options* options) const
+    {
+        std::string fileName(path);
+        ext = osgDB::getLowerCaseFileExtension(path);
+        if (!acceptsExtension(ext)) return "";
+        if (ext == "verse_points")
+        {
+            fileName = osgDB::getNameLessExtension(path);
+            ext = osgDB::getLowerCaseFileExtension(fileName);
+            if (ext.empty())
+            {
+                ext = options ? options->getPluginStringData("Format") : "";
+                if (ext.empty()) ext = "las";
+            }
+        }
+        return fileName;
+    }
+};
+
+REGISTER_OSGPLUGIN(verse_points, ReaderWriterPoints)
