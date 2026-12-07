@@ -38,6 +38,11 @@
 - 典型瓦片：13.4 万三角形、134 个 drawable、249 个唯一纹理文件（约 51MB KTX2）；单张 1024² 转码 5-50ms。OSG 默认仅 2 个数据库线程，一次视角变化排队数十个请求，末尾瓦片被计入 5 位数 ms。
 - 本表新增 P1.0-P3.0 分页性能任务；原始 v4 数据与 MongoDB 测试库保留用于 A/B。
 
+#### 更新说明（2026-12-07，点云插件首批）
+- 新增 `plugins/osgdb_points`（用户批准的新插件）：从 `TODO/PclIO`（MIT）移植首批格式为 C++14，LAS/LAZ 复用 `3rdparty/laszip`；读取 LAS/LAZ、XYZ、PTS、PLY（ASCII/大小端二进制）、PCD（ASCII/binary/binary_compressed LZF），写出 LAS、LAZ、XYZ、PTS、JSON；统一用伪扩展名 `verse_points`。`pipeline/Utilities.cpp` 增加 las/laz/xyz/asc/txt/csv/pts/pcd → `verse_points` 别名；`osgdb_ept` 移除 las/laz 注册，其内部 `.eptile` 数据仍走 LASzip。
+- 验证：compat 编译通过，`osgdb_verse_ept`/`osgVersePipeline` 回归编译通过；`work/verify_points.ps1` 6 种读样本 + 5 种写格式 + LAS/LAZ 回读（3 点/颜色一致）全通过。laszip 两个坑：零初始化 header 交给 `laszip_set_header` 会在 `laszip_open_writer` 崩溃（改用内部 header 指针）；`laszip_update_inventory` 会把头部点数覆写为 1（已移除）。
+- 剩余 PclIO 格式（E57/ReCap/Leica/FARO/PinPoint/EdgeWise/SBF/CC BIN/PTG/3D Tiles）转为新 TODO 行；`osgdb_ept`/`osgdb_potree` 保持原样，不再重复注册 EPT/Potree 格式。
+
 #### TODO列表（当前工作，按优先级与工作量排序）
 - 优先级：`P<优先级>.<工作量>`。优先级 P0（最高）→ P3；工作量 0≈10 行、1≈50-100 行、2≈200-400 行、3≈500-800 行、4≈1000 行、5≈1000 行以上。
 - 已完成（100%）条目移至文末「历史完成项」；已完成的优化/除虫任务如需再次处理，仍在原行改动。原「valdrada 数字孪生」「数据连接器能力补齐」分组已并入本表统一排序。
@@ -46,7 +51,6 @@
 |---|---|---|---|---|---|---|
 | 系统 |  | 新增 |  | P0.2 | 自动化回归测试与持续集成 | `tests/CMakeLists.txt` 的 NEW_TEST/NEW_EXAMPLE 只生成手工程序，无 `enable_testing()/add_test()`，仓库无 GitHub Actions/其他 CI 配置；多平台提交无法自动验收 |
 | 渲染 | pipeline | 除虫 | 40% | P1.0 | NodeSelector 会被物体遮挡 | 原 100% 降级；`NodeSelector.cpp:133` 的 `Depth(ALWAYS)` 关键代码被注释，仅 ColorMask 处理不足以穿墙 |
-| 插件 | osgdb_ept | 除虫 |  | P1.0 | LAS/LAZ 直接扩展名读取 | 当前仅 `xxx.las.verse_ept` 伪扩展名会进入 `readNodeFromLaz`，直接 `.las/.laz` 返回 FILE_NOT_HANDLED；补扩展名分支即可，laszip 已内置 |
 | 插件 | osgdb_bim | 除虫 |  | P1.0 | 打通 MicroStation DGN 读取 | `bim_reader` 已有 `DgnReader.cpp`，但 `ReaderWriterBIM::acceptsExtension` 未含 `dgn`；补注册与格式分派即可，无新依赖 |
 | 数据读写 | readerwriter | 优化 |  | P1.0 | 倾斜摄影场景常驻预算与 LOD 调参（降低 --pager-max-lod、--lod-scale、--no-shadows） | 3655 个瓦片、单瓦片 10-14 万三角形；FPS 随加载量降到 10 以下 |
 | 系统 |  | 新增 |  | P1.1 | 编译器与平台矩阵自动构建 | 近期连续修 VS2015/VS2017/Windows lottie/MLT 问题，说明矩阵缺少 CI 闸门；至少覆盖 MSVC 2015/2017/最新版、MinGW、GCC/Clang、WASM、Android |
@@ -111,7 +115,8 @@
 | 编译 |  | 新增 |  | P2.3 | Docker 自动编译依赖库、OSG 与 osgVerse 多版本程序包 | 未开始 |
 | 渲染 | pipeline | 新增 |  | P2.3 | 间接光回退链第二级：探针 GI（DDGI 风格） | 回退链插槽已在 tonemapping 落地（screen-space → IBL），探针用于覆盖率低的像素替代/增强 IBL 漫反射回退 |
 | 插件 | osgdb_odbc | 优化 |  | P2.3 | 空间数据库连接器（PostGIS/Oracle Spatial/DB2/SAP HANA/SQL Server） | 扩展现有 ODBC 插件，通过各库 `ST_AsBinary`/`SDO_UTIL.TO_WKBGEOMETRY` 等取 WKB/EWKB 并转 FeatureCollection，运行时用各家 ODBC 驱动；不引入各数据库 SDK，PostGIS 可选 libpq（小） |
-| 插件 | osgdb_e57 | 新增 |  | P2.3 | E57 点云读取 | 写 mini_e57：XML 头 + CompressedVector 位流，先支持 XYZ/强度/颜色，不做全景图；避免 libE57Format（依赖 Xerces-C 等较重组件） |
+| 插件 | osgdb_points | 新增 |  | P2.3 | E57 点云读取（并入 PclIO 第二批） | 原计划新建 `osgdb_e57/mini_e57`；2026-12-07 起统一由 `osgdb_points` 承接，移植 `PclIO/Formats/E57/E57Document.cs` 与 `E57PacketReader.cs`：XML 头（禁 DTD）+ 位包 Cartesian/球坐标 + 8/16 位颜色与强度 + 有效性标志，不做全景图；沿用 PclIO 的 XML 32MiB/深度 64/元素数上限，不引入 libE57Format |
+| 插件 | osgdb_points | 新增 |  | P2.4 | PclIO 剩余格式移植（第二批）：ReCap `.rcs`/`.rcp`、Leica `.lgs`/`.lgsx`/`.ptg`、FARO `.fls`、PinPoint `.srf`/`.smf`、EdgeWise `.c3db`/`.c3ptx`、SBF、CC BIN、3D Tiles `.pnts`/`.glb`/`tileset.json` | 首批（LAS/LAZ/XYZ/PTS/PLY/PCD）已于 2026-12-07 落地；其余按 `TODO/PclIO`（MIT）各 `*Document.cs`/`*Scan.cs` 逐格式移植到 `plugins/osgdb_points/`，保留其 Limits、数据过滤与路径包含规则（引用文件不得越出项目目录）；`osgdb_ept`/`osgdb_potree` 不动，EPT/Potree/COPC 不在新插件重复注册 |
 | 数据读写 | readerwriter | 优化 |  | P2.3 | 倾斜摄影重新切块（更小三角预算）+ Draco 重导入 | 当前叶子 10-14 万三角形，建议 1-2 万并增加层数 |
 | 模型/动画 | animation | 新增 |  | P2.4 | PhysX 刚体、步行漫游与驾驶 | 当前是 Bullet 路线，未见 PhysX 接入 |
 | 脚本 | script | 新增 |  | P2.4 | SWIG 接入 C# 和 Python | 明确未开始；无 .i 文件与构建集成，`swig_interface_test.cpp` 实为 wrapper 序列化测试，命名易误导 |
@@ -147,6 +152,7 @@
 | 例程 | ai | 新增 | 20% | P3.2 | TrellisPipeline 测试程序 | `ggml_related_test.cpp` 只 include，未调用 generate |
 | 例程 | ui | 新增 | 40% | P3.2 | SpiderEditor 节点图编辑器测试 | 控件存在，但 uniform_serializer.cpp 的 createSpiderNode 仍返回 -1 |
 | 例程 | ui | 新增 | 60% | P3.2 | 常用 UI 组件（Label/Button/CheckBox/ComboBox/InputField/Slider/ListView）演示 | imgui_test 仅覆盖 Button/Checkbox 等部分 |
+| 插件 | osgdb_points | 新增 |  | P3.2 | 点云写出增强与真实样本回归：LAS 1.4 WKT/GeoTIFF CRS 记录、LAZ 分块/压缩参数、多扫描文档与真实 LAS/LAZ 合成样本 round-trip 自动测试 | 首批仅基础 PF2/6/7/8 与 XYZ/PTS/JSON 写出，`work/verify_points.ps1` 目前用 3 点合成样本；缺 CRS 记录与批量真实数据回归 |
 | 系统 |  | 新增 |  | P3.2 | 统一的输入设备抽象与手柄映射配置 | 现有窗口/UI 输入分散，XR 输入亦缺绑定配置 |
 | 数据读写 | readerwriter | 新增 |  | P3.2 | USD take 读取插件（TinyUSDZ）：解析 tools/ar34/export 导出的 <shot>.usda（含 dyn_<shot>_f<frame>.json 动态 draw set 与相机轨迹），离线回放验证外观后再接实时协议 | 可选路径（实时协议不需要 USD）；TinyUSDZ 无外部依赖、MIT，读 usda 足够，注意验证 sublayer/reference 支持度 |
 | 插件 | osgdb_mapinfo | 新增 |  | P3.3 | MapInfo TAB/MAP 二进制读取 | MAP 二进制需参考 MITAB/逆向，工作量大；建议先交付 MIF 文本格式 |
@@ -205,3 +211,4 @@
 | 例程 | pipeline | 新增 | 100% | - | NISUpscaler NVIDIA 图像上采样测试 | forward_pbr_test 已调用 |
 | 例程 | ui | 新增 | 100% | - | ImGuiManager 的 3D/RTT 模式（addToTexture）测试 | imgui_test 已覆盖 |
 | 数据读写 | readerwriter | 优化 | 100% | - | DatabasePager 线程数与 LOD/常驻参数可配（--pager-threads / --lod-scale / --pager-max-lod） | 已完成（2026-12-07）：viewer 增加 --pager-threads（默认 4，另加 1 个 HTTP 线程）与 VERSE_PAGER_THREADS；--lod-scale/--pager-max-lod/--no-shadows 原已存在。实测单瓦片读取 0.5-1.9s，OSG 默认仅 2+1 线程；排队即出现 5 位数 ms 加载时间 |
+| 插件 | osgdb_points | 除虫 | 100% | - | LAS/LAZ 直接扩展名读取 | 2026-12-07 完成：改由新插件 `osgdb_points` 统一承接，`pipeline/Utilities.cpp` 注册 las/laz → `verse_points` 别名，`osgdb_ept` 移除 las/laz 扩展名（内部 `.eptile` 仍用 LASzip）；compat 编译 + `work/verify_points.ps1` 写出回读验证通过 |
