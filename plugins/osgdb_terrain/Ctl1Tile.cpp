@@ -851,6 +851,134 @@ namespace osgVerseCtl1
         return geom.release();
     }
 
+    // P1.7: geometric micro relief. Only grass/soil/plaza get subdivided and
+    // displaced; roads and paving stay flat. The height is sampled in world
+    // coordinates and faded to zero near tile edges, so neighbouring tiles
+    // cannot crack even when their triangulations differ at the boundary.
+    static bool microReliefStyle(const char* name, float& amp)
+    {
+        if (!strcmp(name, "grass") || !strcmp(name, "grassU")) { amp = 1.0f; return true; }
+        if (!strcmp(name, "path")) { amp = 0.65f; return true; }
+        if (!strcmp(name, "plaza")) { amp = 0.45f; return true; }
+        return false;
+    }
+
+    static float microReliefHeight(float wx, float wy, unsigned int seed, float amp)
+    {
+        float broad = procFbm(wx * 0.075f, wy * 0.075f, seed, 3) - 0.5f;
+        float fine = procFbm(wx * 0.42f, wy * 0.42f, seed + 17u, 2) - 0.5f;
+        return (broad * 0.10f + fine * 0.035f) * amp;
+    }
+
+    static osg::Geometry* makeReliefTriSoup(const float* v, size_t count, const osg::Vec4& color,
+                                            double ox, double oz, int texKind, float repeat,
+                                            double lotAmp, const GroundAOField* ao,
+                                            unsigned int seed, float amp)
+    {
+        size_t n = count / 3;
+        if (n < 3 || repeat <= 0.0f) return NULL;
+        struct RVertex { osg::Vec3 p; float lx, lz; };
+
+        osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array;
+        osg::ref_ptr<osg::Vec3Array> na = new osg::Vec3Array;
+        osg::ref_ptr<osg::Vec2Array> ua = new osg::Vec2Array;
+        osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array;
+        osg::ref_ptr<osg::Vec4Array> ta = new osg::Vec4Array;
+        va->reserve(n * 4); na->reserve(n * 4); ua->reserve(n * 4);
+        ca->reserve(n * 4); ta->reserve(n * 4);
+
+        osg::Vec4 base = srgbToLinear(color);
+        auto midpoint = [](const RVertex& a, const RVertex& b)
+        {
+            RVertex m;
+            m.p = (a.p + b.p) * 0.5f; m.lx = (a.lx + b.lx) * 0.5f; m.lz = (a.lz + b.lz) * 0.5f;
+            return m;
+        };
+        auto emit = [&](const RVertex& rv, const osg::Vec3& faceN, const osg::Vec4& triColor)
+        {
+            float edge = osg::minimum(osg::minimum(rv.lx, 512.0f - rv.lx),
+                                      osg::minimum(rv.lz, 512.0f - rv.lz));
+            float t = osg::clampBetween(edge / 1.5f, 0.0f, 1.0f);
+            float fade = t * t * (3.0f - 2.0f * t);
+            float wx = (float)(ox + rv.lx), wy = (float)(-(oz + rv.lz));
+            float d = microReliefHeight(wx, wy, seed, amp) * fade;
+
+            osg::Vec3 p = rv.p; p.z() += d;
+            float sx = 0.0f, sy = 0.0f;
+            if (faceN.z() > 1e-4f)
+            { sx = -faceN.x() / faceN.z(); sy = -faceN.y() / faceN.z(); }
+            const float e = 0.5f;
+            float dx = (microReliefHeight(wx + e, wy, seed, amp) -
+                        microReliefHeight(wx - e, wy, seed, amp)) * fade / (2.0f * e);
+            float dy = (microReliefHeight(wx, wy + e, seed, amp) -
+                        microReliefHeight(wx, wy - e, seed, amp)) * fade / (2.0f * e);
+            osg::Vec3 nrm(-(sx + dx), -(sy + dy), 1.0f);
+            nrm.normalize();
+
+            va->push_back(p); na->push_back(nrm);
+            ua->push_back(osg::Vec2(p.x() / repeat, p.y() / repeat));
+            ca->push_back(ao ? osg::Vec4(triColor.r(), triColor.g(), triColor.b(),
+                                         ao->sample(p.x(), p.y())) : triColor);
+            ta->push_back(osg::Vec4(1.0f, 0.0f, 0.0f, 1.0f));
+        };
+
+        for (size_t i = 0; i + 2 < n; i += 3)
+        {
+            RVertex sv[3];
+            for (int q = 0; q < 3; ++q)
+            {
+                float lx = v[i * 3 + q * 3], lz = v[i * 3 + q * 3 + 2];
+                sv[q].lx = lx; sv[q].lz = lz;
+                sv[q].p.set((float)(ox + lx), (float)(-(oz + lz)), v[i * 3 + q * 3 + 1]);
+            }
+            osg::Vec3 faceN = (sv[1].p - sv[0].p) ^ (sv[2].p - sv[0].p);
+            if (faceN.z() < 0.0f) faceN = -faceN;
+            if (faceN.length() > 1e-8f) faceN.normalize(); else faceN.set(0.0f, 0.0f, 1.0f);
+
+            double cx = (sv[0].p.x() + sv[1].p.x() + sv[2].p.x()) / 3.0;
+            double cy = (sv[0].p.y() + sv[1].p.y() + sv[2].p.y()) / 3.0;
+            float lot = (lotAmp > 1.0001) ? (float)lotScale(cx, cy, 80.0, 11u, lotAmp) : 1.0f;
+            osg::Vec4 triColor(base.r() * lot, base.g() * lot, base.b() * lot, base.a());
+
+            float maxEdge2 = 0.0f;
+            for (int q = 0; q < 3; ++q)
+            {
+                const osg::Vec3& a = sv[q].p, &b = sv[(q + 1) % 3].p;
+                float dx = a.x() - b.x(), dy = a.y() - b.y();
+                maxEdge2 = osg::maximum(maxEdge2, dx * dx + dy * dy);
+            }
+            if (maxEdge2 > 1.5f * 1.5f)
+            {
+                RVertex ab = midpoint(sv[0], sv[1]), bc = midpoint(sv[1], sv[2]),
+                          ca = midpoint(sv[2], sv[0]);
+                emit(sv[0], faceN, triColor); emit(ab, faceN, triColor); emit(ca, faceN, triColor);
+                emit(ab, faceN, triColor); emit(sv[1], faceN, triColor); emit(bc, faceN, triColor);
+                emit(ca, faceN, triColor); emit(bc, faceN, triColor); emit(sv[2], faceN, triColor);
+                emit(ab, faceN, triColor); emit(bc, faceN, triColor); emit(ca, faceN, triColor);
+            }
+            else
+            {
+                emit(sv[0], faceN, triColor); emit(sv[1], faceN, triColor); emit(sv[2], faceN, triColor);
+            }
+        }
+        if (va->empty()) return NULL;
+
+        osg::Geometry* geom = newGeometry();
+        geom->setVertexArray(va.get()); geom->setNormalArray(na.get(), osg::Array::BIND_PER_VERTEX);
+        geom->setTexCoordArray(0, ua.get(), osg::Array::BIND_PER_VERTEX);
+        geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
+        geom->setVertexAttribArray(6, ta.get(), osg::Array::BIND_PER_VERTEX);
+        geom->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, (GLsizei)va->size()));
+
+        if (texKind > 0)
+        {
+            osg::StateSet* ss = geom->getOrCreateStateSet();
+            ss->setTextureAttributeAndModes(0, getGroundTexture(texKind, false), osg::StateAttribute::ON);
+            ss->setTextureAttributeAndModes(3, getGroundTexture(texKind, true), osg::StateAttribute::ON);
+        }
+        return geom;
+    }
+
     // Ear clipping for a simple ring (input: CCW in the XY plane), returns triangle indices
     static std::vector<unsigned int> triangulateRing(const std::vector<osg::Vec2>& ring)
     {
@@ -2290,8 +2418,14 @@ namespace osgVerseCtl1
             const GroundStyle& st = GROUND_STYLES[i];
             size_t count = 0; const float* v = tile.data<float>(st.name, count);
             if (!v) continue;
-            osg::Geometry* geom = makeTriSoup(v, count, st.color, tile.origin[0], tile.origin[1],
-                                              st.texKind, st.repeat, st.lotAmp, ao);
+            float reliefAmp = 0.0f;
+            bool relief = manager->isGroundReliefEnabled() && microReliefStyle(st.name, reliefAmp);
+            osg::Geometry* geom = relief
+                ? makeReliefTriSoup(v, count, st.color, tile.origin[0], tile.origin[1],
+                                    st.texKind, st.repeat, st.lotAmp, ao,
+                                    901u + (unsigned int)i * 37u, reliefAmp)
+                : makeTriSoup(v, count, st.color, tile.origin[0], tile.origin[1],
+                              st.texKind, st.repeat, st.lotAmp, ao);
             if (geom)
             {
                 geom->setName(st.name);

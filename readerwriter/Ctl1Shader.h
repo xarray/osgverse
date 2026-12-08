@@ -76,6 +76,9 @@ namespace osgVerse
         /** Low-frequency dry/lush patches on grass and soil trails. */
         void setGroundPatchesEnabled(bool on) { _groundPatchesEnabled = on; }
         bool isGroundPatchesEnabled() const { return _groundPatchesEnabled; }
+        /** Subdivided grass/soil/plaza geometry with 2-8 cm world-space relief. */
+        void setGroundReliefEnabled(bool on) { _groundReliefEnabled = on; }
+        bool isGroundReliefEnabled() const { return _groundReliefEnabled; }
         /** Asphalt repair patches, wet oil stains and POM-height bump. */
         void setAsphaltRecipeEnabled(bool on) { _asphaltRecipeEnabled = on; }
         bool isAsphaltRecipeEnabled() const { return _asphaltRecipeEnabled; }
@@ -104,7 +107,8 @@ namespace osgVerse
         Ctl1ShaderManager() : _smokeTest(false), _pomScale(0.012f), _buildingDetail(true),
                               _roadsEnabled(true), _groundPropsEnabled(true), _groundAOEnabled(true),
                               _sidewalkDetail(true), _groundPatchesEnabled(true),
-                              _asphaltRecipeEnabled(true), _bumpScale(16.0f),
+                              _groundReliefEnabled(true), _asphaltRecipeEnabled(true),
+                              _bumpScale(16.0f),
                               _landmarksEnabled(true), _furnInstancing(false),
                               _furnSlots{ -1, -1, -1 } {}
         virtual ~Ctl1ShaderManager() {}
@@ -119,6 +123,7 @@ namespace osgVerse
         bool _groundAOEnabled;
         bool _sidewalkDetail;
         bool _groundPatchesEnabled;
+        bool _groundReliefEnabled;
         bool _asphaltRecipeEnabled;
         float _bumpScale;
         bool _landmarksEnabled;

@@ -315,12 +315,14 @@ int main(int argc, char** argv)
     bool noGroundAO = arguments.read("--no-ground-ao");
     bool noSidewalkDetail = arguments.read("--no-sidewalk-detail");
     bool noGroundPatches = arguments.read("--no-ground-patches");
+    bool noGroundRelief = arguments.read("--no-ground-relief");
     bool noAsphaltRecipe = arguments.read("--no-asphalt-recipe");
     if (noLandmarks) osgVerse::Ctl1ShaderManager::instance()->setLandmarksEnabled(false);
     if (noGroundProps) osgVerse::Ctl1ShaderManager::instance()->setGroundPropsEnabled(false);
     if (noGroundAO) osgVerse::Ctl1ShaderManager::instance()->setGroundAOEnabled(false);
     if (noSidewalkDetail) osgVerse::Ctl1ShaderManager::instance()->setSidewalkDetail(false);
     if (noGroundPatches) osgVerse::Ctl1ShaderManager::instance()->setGroundPatchesEnabled(false);
+    if (noGroundRelief) osgVerse::Ctl1ShaderManager::instance()->setGroundReliefEnabled(false);
     if (noAsphaltRecipe) osgVerse::Ctl1ShaderManager::instance()->setAsphaltRecipeEnabled(false);
     bool furnInstancing = arguments.read("--furn-instancing");
     if (furnInstancing) osgVerse::Pipeline::setInstancingEnabled(true);
