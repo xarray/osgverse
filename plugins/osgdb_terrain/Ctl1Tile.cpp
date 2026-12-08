@@ -482,13 +482,157 @@ namespace osgVerseCtl1
         return slot.get();
     }
 
+    // Baked ground AO: a small 2D segment/point field in world XY. Ground
+    // vertices sample it once at build time and store the result in colour
+    // alpha; Ctl1Shader's DETAIL_AO variant turns that into a diffuse multiply.
+    // The clamp stays above std_gbuffer's 0.1 alpha discard threshold.
+    struct GroundAOSegment
+    {
+        float ax, ay, bx, by, invLen2, radius, strength;
+    };
+    class GroundAOField
+    {
+    public:
+        typedef std::pair<int, int> CellKey;
+
+        static float cellSize() { return 8.0f; }
+
+        void addSegment(float ax, float ay, float bx, float by, float radius, float strength)
+        {
+            if (radius <= 0.0f || strength <= 0.0f) return;
+            GroundAOSegment s;
+            s.ax = ax; s.ay = ay; s.bx = bx; s.by = by;
+            s.radius = radius; s.strength = strength;
+            float dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+            s.invLen2 = (l2 > 1e-6f) ? 1.0f / l2 : 0.0f;
+            _segments.push_back(s);
+
+            float c = cellSize();
+            int i0 = (int)floorf((osg::minimum(ax, bx) - radius) / c);
+            int i1 = (int)floorf((osg::maximum(ax, bx) + radius) / c);
+            int j0 = (int)floorf((osg::minimum(ay, by) - radius) / c);
+            int j1 = (int)floorf((osg::maximum(ay, by) + radius) / c);
+            for (int j = j0; j <= j1; ++j)
+                for (int i = i0; i <= i1; ++i)
+                    _cells[CellKey(i, j)].push_back(_segments.size() - 1);
+        }
+
+        void addPoint(float x, float y, float radius, float strength)
+        { addSegment(x, y, x, y, radius, strength); }
+
+        bool empty() const { return _segments.empty(); }
+
+        float sample(float x, float y) const
+        {
+            if (_segments.empty()) return 1.0f;
+            float c = cellSize();
+            std::map<CellKey, std::vector<size_t> >::const_iterator itr =
+                _cells.find(CellKey((int)floorf(x / c), (int)floorf(y / c)));
+            if (itr == _cells.end()) return 1.0f;
+
+            float occlusion = 0.0f;
+            const std::vector<size_t>& ids = itr->second;
+            for (size_t k = 0; k < ids.size(); ++k)
+            {
+                const GroundAOSegment& s = _segments[ids[k]];
+                float t = 0.0f;
+                if (s.invLen2 > 0.0f)
+                {
+                    t = ((x - s.ax) * (s.bx - s.ax) + (y - s.ay) * (s.by - s.ay)) * s.invLen2;
+                    t = osg::clampBetween(t, 0.0f, 1.0f);
+                }
+                float dx = x - (s.ax + (s.bx - s.ax) * t);
+                float dy = y - (s.ay + (s.by - s.ay) * t);
+                float d = sqrtf(dx * dx + dy * dy);
+                if (d >= s.radius) continue;
+                float f = 1.0f - d / s.radius;
+                occlusion += s.strength * f * f * (3.0f - 2.0f * f);
+            }
+            return osg::clampBetween(1.0f - occlusion, 0.48f, 1.0f);
+        }
+
+    protected:
+        std::vector<GroundAOSegment> _segments;
+        std::map<CellKey, std::vector<size_t> > _cells;
+    };
+
+    // Occluders mirror what the tile actually draws: building footprints,
+    // tree trunks/crowns and the deduplicated curb edges. A tile is only 512m
+    // wide, so this stays cheap even for the unindexed ground triangle soups.
+    static void buildGroundAOField(const Tile& tile, GroundAOField& field)
+    {
+        const double ox = tile.origin[0], oz = tile.origin[1];
+        size_t xzCount = 0; const float* xz = tile.data<float>("bldgXZ", xzCount);
+        size_t metaCount = 0; const unsigned char* meta = tile.data<unsigned char>("bldg", metaCount);
+        if (xz && meta && metaCount >= 44)
+        {
+            const size_t bldgCount = metaCount / 44;
+            for (size_t b = 0; b < bldgCount; ++b)
+            {
+                const unsigned char* rec = meta + b * 44;
+                unsigned int start = readU32LE(rec);
+                unsigned int len = (unsigned int)rec[4] | ((unsigned int)rec[5] << 8);
+                float height = *(const float*)(rec + 12);
+                if (len < 3 || height <= 0.0f || start * 2 + (size_t)len * 2 > xzCount) continue;
+                float radius = osg::clampBetween(2.0f + height * 0.075f, 3.0f, 9.5f);
+                float strength = osg::clampBetween(0.20f + height * 0.005f, 0.22f, 0.40f);
+                for (unsigned int k = 0; k < len; ++k)
+                {
+                    unsigned int k2 = (k + 1) % len;
+                    float ax = (float)(ox + xz[(size_t)(start + k) * 2]);
+                    float ay = (float)(-(oz + xz[(size_t)(start + k) * 2 + 1]));
+                    float bx = (float)(ox + xz[(size_t)(start + k2) * 2]);
+                    float by = (float)(-(oz + xz[(size_t)(start + k2) * 2 + 1]));
+                    field.addSegment(ax, ay, bx, by, radius, strength);
+                }
+            }
+        }
+
+        size_t furnCount = 0; const unsigned char* furn = tile.data<unsigned char>("furn", furnCount);
+        if (furn && furnCount >= 20)
+            for (size_t i = 0; i + 20 <= furnCount; i += 20)
+            {
+                const unsigned char* p = furn + i;
+                if (p[0] != 1) continue;  // TREE
+                float x = (float)(ox + *(const float*)(p + 4));
+                float y = (float)(-(oz + *(const float*)(p + 12)));
+                field.addPoint(x, y, 1.1f, 0.32f);
+                field.addPoint(x, y, 4.2f, 0.11f);
+            }
+
+        size_t curbCount = 0; const float* curb = tile.data<float>("curb", curbCount);
+        if (curb && curbCount >= 9)
+        {
+            typedef std::pair<long long, long long> QPoint;
+            typedef std::pair<QPoint, QPoint> EdgeKey;
+            std::set<EdgeKey> seen;
+            auto quant = [](float v) -> long long
+            { return (long long)floorf(v * 20.0f + 0.5f); };
+            for (size_t i = 0; i + 8 < curbCount; i += 9)
+            {
+                osg::Vec2 wp[3];
+                for (int q = 0; q < 3; ++q)
+                    wp[q].set((float)(ox + curb[i + q * 3]),
+                              (float)(-(oz + curb[i + q * 3 + 2])));
+                for (int q = 0; q < 3; ++q)
+                {
+                    const osg::Vec2& a = wp[q]; const osg::Vec2& b = wp[(q + 1) % 3];
+                    if (fabsf(a.x() - b.x()) + fabsf(a.y() - b.y()) < 0.05f) continue;
+                    QPoint qa(quant(a.x()), quant(a.y())), qb(quant(b.x()), quant(b.y()));
+                    if (qb < qa) std::swap(qa, qb);
+                    if (!seen.insert(EdgeKey(qa, qb)).second) continue;
+                    field.addSegment(a.x(), a.y(), b.x(), b.y(), 1.6f, 0.11f);
+                }
+            }
+        }
+    }
 
     // Carved terrain heightfield: (res+1)^2 grid over the 512m tile
     // TL26 lowering helper (defined after GROUND_STYLES below)
     static void lowerTerrainUnderSections(const Tile& tile, const float* grid,
                                           std::vector<float>& terrDraw, int res);
 
-    static osg::Geometry* makeTerrain(const Tile& tile)
+    static osg::Geometry* makeTerrain(const Tile& tile, const GroundAOField* ao = NULL)
     {
         size_t count = 0; const float* grid = tile.data<float>("terrain", count);
         if (!grid) return NULL;
@@ -531,7 +675,8 @@ namespace osgVerseCtl1
                 (*ua)[k] = osg::Vec2((float)(wx / 2.0), (float)(wy / 2.0));
                 double lt = lotScale(wx, wy, 80.0, 17u, 1.12);   // mild lot on the soil
                 (*ca)[k] = osg::Vec4((float)(base.r() * lt), (float)(base.g() * lt),
-                                     (float)(base.b() * lt), 1.0f);
+                                     (float)(base.b() * lt),
+                                     ao ? ao->sample((float)wx, (float)wy) : 1.0f);
             }
         geom->setTexCoordArray(0, ua.get(), osg::Array::BIND_PER_VERTEX);
         geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
@@ -622,7 +767,8 @@ namespace osgVerseCtl1
 
     static osg::Geometry* makeTriSoup(const float* v, size_t count, const osg::Vec4& color,
                                       double ox, double oz, int texKind = 0,
-                                      float repeat = 2.0f, double lotAmp = 1.0)
+                                      float repeat = 2.0f, double lotAmp = 1.0,
+                                      const GroundAOField* ao = NULL)
     {
         size_t n = count / 3;
         if (n < 3) return NULL;
@@ -655,18 +801,26 @@ namespace osgVerseCtl1
         }
 
         osg::Vec4 base = srgbToLinear(color);
-        if (lotAmp > 1.0001)
+        bool perVertexColors = (lotAmp > 1.0001) || (ao != NULL && !ao->empty());
+        if (perVertexColors)
         {
             // GT13 lot: flat per triangle (sampled at its centroid), so a block
-            // face keeps one pour tone and the joints stay crisp
+            // face keeps one pour tone and the joints stay crisp. AO is finer
+            // grained and therefore sampled per vertex in the same array.
             osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(n);
             for (size_t i = 0; i + 2 < n; i += 3)
             {
                 double cx = ((ox + v[i * 3]) + (ox + v[i * 3 + 3]) + (ox + v[i * 3 + 6])) / 3.0;
                 double cy = (-(oz + v[i * 3 + 2]) + -(oz + v[i * 3 + 5]) + -(oz + v[i * 3 + 8])) / 3.0;
-                double k = lotScale(cx, cy, 80.0, 11u, lotAmp);
-                osg::Vec4 c((float)(base.r() * k), (float)(base.g() * k), (float)(base.b() * k), base.a());
-                (*ca)[i] = c; (*ca)[i + 1] = c; (*ca)[i + 2] = c;
+                double k = (lotAmp > 1.0001) ? lotScale(cx, cy, 80.0, 11u, lotAmp) : 1.0;
+                osg::Vec4 c((float)(base.r() * k), (float)(base.g() * k),
+                            (float)(base.b() * k), base.a());
+                for (int q = 0; q < 3; ++q)
+                {
+                    size_t vi = i + q;
+                    (*ca)[vi] = ao ? osg::Vec4(c.r(), c.g(), c.b(),
+                                               ao->sample((*va)[vi].x(), (*va)[vi].y())) : c;
+                }
             }
             geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
         }
@@ -2108,8 +2262,18 @@ namespace osgVerseCtl1
             return geode.release();
         }
 
-        osg::Geometry* terr = makeTerrain(tile);
-        if (terr) geode->addDrawable(terr);
+        osgVerse::Ctl1ShaderManager* manager = osgVerse::Ctl1ShaderManager::instance();
+        GroundAOField aoField;
+        if (manager->isGroundAOEnabled()) buildGroundAOField(tile, aoField);
+        const GroundAOField* ao = aoField.empty() ? NULL : &aoField;
+
+        osg::Geometry* terr = makeTerrain(tile, ao);
+        if (terr)
+        {
+            terr->setName("terrain");
+            osgVerse::applyCtl1GroundShader(terr->getOrCreateStateSet(), "terrain");
+            geode->addDrawable(terr);
+        }
 
         for (size_t i = 0; i < sizeof(GROUND_STYLES) / sizeof(GroundStyle); ++i)
         {
@@ -2117,7 +2281,7 @@ namespace osgVerseCtl1
             size_t count = 0; const float* v = tile.data<float>(st.name, count);
             if (!v) continue;
             osg::Geometry* geom = makeTriSoup(v, count, st.color, tile.origin[0], tile.origin[1],
-                                              st.texKind, st.repeat, st.lotAmp);
+                                              st.texKind, st.repeat, st.lotAmp, ao);
             if (geom)
             {
                 geom->setName(st.name);
@@ -2141,13 +2305,13 @@ namespace osgVerseCtl1
             geode->addDrawable(furniture[i]);
         }
 
-        if (osgVerse::Ctl1ShaderManager::instance()->isRoadsEnabled())
+        if (manager->isRoadsEnabled())
         {
             osg::Geometry* roads = makeRoads(tile);
             if (roads) { roads->setName("roads_centreline"); geode->addDrawable(roads); }
         }
 
-        if (osgVerse::Ctl1ShaderManager::instance()->isGroundPropsEnabled())
+        if (manager->isGroundPropsEnabled())
         {
             osg::Geometry* props = makeGroundProps(tile);
             if (props) { props->setName("ground_props"); geode->addDrawable(props); }

@@ -34,7 +34,8 @@ namespace osgVerse
             DETAIL_OIL = 4,
             DETAIL_CRACK = 8,
             DETAIL_ALL = DETAIL_WHEEL | DETAIL_RUBBER | DETAIL_OIL | DETAIL_CRACK,
-            DETAIL_BUILDING = 16
+            DETAIL_BUILDING = 16,
+            DETAIL_AO = 32
         };
 
         static Ctl1ShaderManager* instance();
@@ -63,6 +64,9 @@ namespace osgVerse
         /** Tree pits and signalised-intersection crosswalks baked into tile geometry. */
         void setGroundPropsEnabled(bool on) { _groundPropsEnabled = on; }
         bool isGroundPropsEnabled() const { return _groundPropsEnabled; }
+        /** Baked contact AO packed into ground vertex colour alpha. */
+        void setGroundAOEnabled(bool on) { _groundAOEnabled = on; }
+        bool isGroundAOEnabled() const { return _groundAOEnabled; }
         /** When landmarks are drawn separately, skip positive-lmId tile massing. */
         void setLandmarksEnabled(bool on) { _landmarksEnabled = on; }
         bool isLandmarksEnabled() const { return _landmarksEnabled; }
@@ -83,7 +87,7 @@ namespace osgVerse
 
     protected:
         Ctl1ShaderManager() : _smokeTest(false), _pomScale(0.012f), _buildingDetail(true),
-                              _roadsEnabled(true), _groundPropsEnabled(true),
+                              _roadsEnabled(true), _groundPropsEnabled(true), _groundAOEnabled(true),
                               _landmarksEnabled(true), _furnInstancing(false),
                               _furnSlots{ -1, -1, -1 } {}
         virtual ~Ctl1ShaderManager() {}
@@ -95,6 +99,7 @@ namespace osgVerse
         bool _buildingDetail;
         bool _roadsEnabled;
         bool _groundPropsEnabled;
+        bool _groundAOEnabled;
         bool _landmarksEnabled;
         bool _furnInstancing;
         int _furnSlots[3];

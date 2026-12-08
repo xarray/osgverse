@@ -312,8 +312,10 @@ int main(int argc, char** argv)
     std::string landmarksFile; arguments.read("--landmarks-file", landmarksFile);
     bool noPark = arguments.read("--no-park");
     bool noGroundProps = arguments.read("--no-ground-props");
+    bool noGroundAO = arguments.read("--no-ground-ao");
     if (noLandmarks) osgVerse::Ctl1ShaderManager::instance()->setLandmarksEnabled(false);
     if (noGroundProps) osgVerse::Ctl1ShaderManager::instance()->setGroundPropsEnabled(false);
+    if (noGroundAO) osgVerse::Ctl1ShaderManager::instance()->setGroundAOEnabled(false);
     bool furnInstancing = arguments.read("--furn-instancing");
     if (furnInstancing) osgVerse::Pipeline::setInstancingEnabled(true);
 

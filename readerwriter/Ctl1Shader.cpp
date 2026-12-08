@@ -141,6 +141,12 @@ static const char* s_ctlFragMain =
     "    }\n"
     "}\n";
 
+// Baked contact AO is packed in ground vertex colour alpha by Ctl1Tile. Keep
+// it above the std_gbuffer discard threshold (see GroundAOField clamp) and
+// multiply diffuse only, so alpha still works as the material opacity source.
+static const char* s_ctlAoFragMain =
+    "{ diffuse.rgb *= color.a; }\n";
+
 // Building facade/roof material, injected into FRAGMENT func(0). The params
 // arrive through the standard texCoord0/texCoord1 vec4 varyings (see
 // Ctl1Tile.cpp): uv0=(u, v, style|memb, faceKind), uv1=(winW, floorH, wallLen,
@@ -287,13 +293,15 @@ osg::Program* Ctl1ShaderManager::getOrCreateProgram(unsigned int detailMask)
             prog->addSegment(osg::Shader::FRAGMENT, 0, s_ctlBuildingFragMain);
             prog->setName("Ctl1BuildingGBuffer");
         }
-        else
+        else if (detailMask != DETAIL_NONE)
         {
             prog->addDefinitions(osg::Shader::VERTEX, s_ctlVertDefs);
             prog->addDefinitions(osg::Shader::FRAGMENT, s_ctlFragDefs);
             prog->addSegment(osg::Shader::VERTEX, 0, s_ctlVertMain);
-            if (detailMask != DETAIL_NONE)
+            if (detailMask & DETAIL_ALL)
                 prog->addSegment(osg::Shader::FRAGMENT, 0, s_ctlFragMain);
+            if (detailMask & DETAIL_AO)
+                prog->addSegment(osg::Shader::FRAGMENT, 0, s_ctlAoFragMain);
         }
     }
 
@@ -301,25 +309,45 @@ osg::Program* Ctl1ShaderManager::getOrCreateProgram(unsigned int detailMask)
     return prog.get();
 }
 
+// The retrofit visitor walks every drawable in a geode. Only these names are
+// baked ground geometry with a colour-alpha channel prepared by Ctl1Tile;
+// attaching the ground variant to furniture/far city/water breaks their MRT
+// outputs (bright green fragments in the deferred buffers).
+static bool isCtl1GroundName(const std::string& name)
+{
+    static const char* s_names[] =
+    {
+        "terrain", "asphalt", "sidewalk", "curb", "paintW", "paintY", "paintG",
+        "grass", "grassU", "path", "brick", "gutter", "busred", "warn", "warnIron",
+        "plaza", "gravel", "apron", "rsteel", "rbal", "rtop", "rtopA", "rwall", NULL
+    };
+    for (int i = 0; s_names[i] != NULL; ++i)
+        if (name == s_names[i]) return true;
+    return false;
+}
+
 void osgVerse::applyCtl1GroundShader(osg::StateSet* ss, const std::string& styleName)
 {
-    if (!ss) return;
+    if (!ss || !isCtl1GroundName(styleName)) return;
     Ctl1ShaderManager* manager = Ctl1ShaderManager::instance();
     if (!manager->isReady()) return;
 
     unsigned int mask = Ctl1ShaderManager::DETAIL_NONE;
     if (manager->isSmokeTest())
         mask = Ctl1ShaderManager::DETAIL_ALL;
-    else if (styleName == "asphalt")
-        mask = Ctl1ShaderManager::DETAIL_ALL;
+    else
+    {
+        if (styleName == "asphalt") mask |= Ctl1ShaderManager::DETAIL_ALL;
+        if (manager->isGroundAOEnabled()) mask |= Ctl1ShaderManager::DETAIL_AO;
+    }
 
     if (mask == Ctl1ShaderManager::DETAIL_NONE) return;
     osg::Program* program = manager->getOrCreateProgram(mask);
     if (program)
     {
         ss->setAttribute(program, osg::StateAttribute::ON);
-        // Only asphalt receives a program variant, and its roughness texture
-        // alpha holds the height field that ctlParallaxOcclusion() marches.
+        // Asphalt roughness alpha holds the height field that ctlParallaxOcclusion()
+        // marches; AO-only variants simply ignore the uniform.
         ss->addUniform(new osg::Uniform("ctlPomScale",
             manager->isSmokeTest() ? 0.0f : manager->getPomScale()));
     }
