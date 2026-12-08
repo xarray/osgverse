@@ -680,6 +680,12 @@ namespace osgVerseCtl1
             }
         geom->setTexCoordArray(0, ua.get(), osg::Array::BIND_PER_VERTEX);
         geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
+        // osg_Tangent (attribute 6) keeps the GBuffer's normal-mapping path alive
+        // for the height-derived asphalt bump; a flat +X basis is enough here.
+        osg::ref_ptr<osg::Vec4Array> ta = new osg::Vec4Array(n * n);
+        for (size_t k = 0; k < ta->size(); ++k)
+            (*ta)[k] = osg::Vec4(1.0f, 0.0f, 0.0f, 1.0f);
+        geom->setVertexAttribArray(6, ta.get(), osg::Array::BIND_PER_VERTEX);
         osg::StateSet* ss = geom->getOrCreateStateSet();
         ss->setTextureAttributeAndModes(0, getGroundTexture(4, false), osg::StateAttribute::ON);
         ss->setTextureAttributeAndModes(3, getGroundTexture(4, true), osg::StateAttribute::ON);
@@ -789,6 +795,10 @@ namespace osgVerseCtl1
         }
         osg::ref_ptr<osg::Geometry> geom = newGeometry();
         geom->setVertexArray(va.get()); geom->setNormalArray(na.get(), osg::Array::BIND_PER_VERTEX);
+        osg::ref_ptr<osg::Vec4Array> ta = new osg::Vec4Array(n);
+        for (size_t i = 0; i < ta->size(); ++i)
+            (*ta)[i] = osg::Vec4(1.0f, 0.0f, 0.0f, 1.0f);
+        geom->setVertexAttribArray(6, ta.get(), osg::Array::BIND_PER_VERTEX);
 
         // Planar world-space UVs: one texture address space for the whole city,
         // so the grain never repeats with the tile grid
