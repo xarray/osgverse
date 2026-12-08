@@ -35,7 +35,10 @@ namespace osgVerse
             DETAIL_CRACK = 8,
             DETAIL_ALL = DETAIL_WHEEL | DETAIL_RUBBER | DETAIL_OIL | DETAIL_CRACK,
             DETAIL_BUILDING = 16,
-            DETAIL_AO = 32
+            DETAIL_AO = 32,
+            DETAIL_SIDEWALK = 64,
+            DETAIL_GROUND_PATCH = 128,
+            DETAIL_ASPHALT_RECIPE = 256
         };
 
         static Ctl1ShaderManager* instance();
@@ -67,6 +70,18 @@ namespace osgVerse
         /** Baked contact AO packed into ground vertex colour alpha. */
         void setGroundAOEnabled(bool on) { _groundAOEnabled = on; }
         bool isGroundAOEnabled() const { return _groundAOEnabled; }
+        /** Sidewalk/plaza slab joints, per-slab tone and wear scuffs. */
+        void setSidewalkDetail(bool on) { _sidewalkDetail = on; }
+        bool isSidewalkDetail() const { return _sidewalkDetail; }
+        /** Low-frequency dry/lush patches on grass and soil trails. */
+        void setGroundPatchesEnabled(bool on) { _groundPatchesEnabled = on; }
+        bool isGroundPatchesEnabled() const { return _groundPatchesEnabled; }
+        /** Asphalt repair patches, wet oil stains and POM-height bump. */
+        void setAsphaltRecipeEnabled(bool on) { _asphaltRecipeEnabled = on; }
+        bool isAsphaltRecipeEnabled() const { return _asphaltRecipeEnabled; }
+        /** Bump strength derived from the roughness-height field (0 disables). */
+        void setBumpScale(float s) { _bumpScale = s; }
+        float getBumpScale() const { return _bumpScale; }
         /** When landmarks are drawn separately, skip positive-lmId tile massing. */
         void setLandmarksEnabled(bool on) { _landmarksEnabled = on; }
         bool isLandmarksEnabled() const { return _landmarksEnabled; }
@@ -88,6 +103,8 @@ namespace osgVerse
     protected:
         Ctl1ShaderManager() : _smokeTest(false), _pomScale(0.012f), _buildingDetail(true),
                               _roadsEnabled(true), _groundPropsEnabled(true), _groundAOEnabled(true),
+                              _sidewalkDetail(true), _groundPatchesEnabled(true),
+                              _asphaltRecipeEnabled(true), _bumpScale(16.0f),
                               _landmarksEnabled(true), _furnInstancing(false),
                               _furnSlots{ -1, -1, -1 } {}
         virtual ~Ctl1ShaderManager() {}
@@ -100,6 +117,10 @@ namespace osgVerse
         bool _roadsEnabled;
         bool _groundPropsEnabled;
         bool _groundAOEnabled;
+        bool _sidewalkDetail;
+        bool _groundPatchesEnabled;
+        bool _asphaltRecipeEnabled;
+        float _bumpScale;
         bool _landmarksEnabled;
         bool _furnInstancing;
         int _furnSlots[3];

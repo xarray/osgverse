@@ -79,6 +79,16 @@ static const char* s_ctlFragDefs =
     "    float beforeDepth = (1.0 - VERSE_TEX2D(ShininessMap, prevUV).a) - curDepth + layerDepth;\n"
     "    float w = afterDepth / max(afterDepth - beforeDepth, 1e-5);\n"
     "    return mix(curUV, prevUV, clamp(w, 0.0, 1.0));\n"
+    "}\n"
+    "uniform float ctlBumpScale;\n"
+    "vec2 ctlHeightGrad(vec2 uv)\n"
+    "{\n"
+    "    float e = 1.0 / 256.0;\n"
+    "    float l = VERSE_TEX2D(ShininessMap, uv - vec2(e, 0.0)).a;\n"
+    "    float r = VERSE_TEX2D(ShininessMap, uv + vec2(e, 0.0)).a;\n"
+    "    float d = VERSE_TEX2D(ShininessMap, uv - vec2(0.0, e)).a;\n"
+    "    float u = VERSE_TEX2D(ShininessMap, uv + vec2(0.0, e)).a;\n"
+    "    return vec2(r - l, u - d);\n"
     "}\n";
 
 // FRAGMENT func(0): right after diffuse/normal/emission/specular/metalRough have
@@ -103,6 +113,7 @@ static const char* s_ctlFragMain =
     "        normalValue = VERSE_TEX2D(NormalMap, useUV);\n"
     "        metalRough = VERSE_TEX2D(ShininessMap, useUV).rgb;\n"
     "    }\n"
+    "    normalValue = vec4(0.5, 0.5, 1.0, 1.0);\n"
     "    float wheel = smoothstep(0.60, 0.86, ctlStreak(gG, 0.02, 0.62, 7.1)) * gMid;\n"
     "    diffuse.rgb *= 1.0 + wheel * 0.30;\n"
     "    float oilLine = smoothstep(0.72, 0.93, ctlStreak(gG, 0.035, 0.55, 3.7)) * gMid;\n"
@@ -146,6 +157,83 @@ static const char* s_ctlFragMain =
 // multiply diffuse only, so alpha still works as the material opacity source.
 static const char* s_ctlAoFragMain =
     "{ diffuse.rgb *= color.a; }\n";
+
+// Sidewalk/plaza material: world-space slab joints plus per-slab tone and
+// soft wear. Everything is fwidth()-faded so distant paving keeps its average
+// colour instead of turning into a shimmering grid (the RS30 rule).
+static const char* s_ctlSidewalkFragMain =
+    "{\n"
+    "    vec2 slab = vCtlWorldPos.xy / vec2(1.20, 0.90);\n"
+    "    vec2 cell = fract(slab);\n"
+    "    vec2 aa = max(fwidth(slab), vec2(0.004));\n"
+    "    float fw = max(aa.x, aa.y);\n"
+    "    float fade = 1.0 - smoothstep(0.14, 0.70, fw);\n"
+    "    float seamX = 1.0 - smoothstep(0.0, 0.055 + aa.x, min(cell.x, 1.0 - cell.x));\n"
+    "    float seamY = 1.0 - smoothstep(0.0, 0.055 + aa.y, min(cell.y, 1.0 - cell.y));\n"
+    "    float seam = max(seamX, seamY) * fade;\n"
+    "    float tone = 0.88 + 0.20 * ctlHash12(floor(slab) + 7.3);\n"
+    "    float wear = ctlFbm(vCtlWorldPos.xy * 0.32 + 17.0) * 0.70 +\n"
+    "                 ctlNoise(vCtlWorldPos.xy * 1.7 + 3.0) * 0.30;\n"
+    "    float scuff = smoothstep(0.52, 0.82, wear) * fade;\n"
+    "    diffuse.rgb *= 1.0 + (tone - 1.0) * fade;\n"
+    "    diffuse.rgb *= 1.0 - seam * 0.42 - scuff * 0.18;\n"
+    "}\n";
+
+// Grass/soil material: metre-scale dry/lush patches plus a mild grain, all in
+// world space so neighbouring tiles line up. The fwidth fade is wider than the
+// paving rule because the patches are low frequency and survive further away.
+static const char* s_ctlGroundPatchFragMain =
+    "{\n"
+    "    vec2 pp = vCtlWorldPos.xy;\n"
+    "    float fw = max(fwidth(pp.x), fwidth(pp.y));\n"
+    "    float fade = 1.0 - smoothstep(1.2, 4.5, fw);\n"
+    "    float broad = ctlFbm(pp * 0.035 + 27.0) * 0.68 +\n"
+    "                  ctlNoise(pp * 0.13 + 11.0) * 0.32;\n"
+    "    float dry = smoothstep(0.52, 0.82, broad);\n"
+    "    float lush = 1.0 - smoothstep(0.30, 0.58, broad);\n"
+    "    float grain = ctlNoise(pp * 1.15 + 5.0) - 0.5;\n"
+    "    diffuse.rgb *= 1.0 + (lush * 0.12 - dry * 0.18) * fade;\n"
+    "    diffuse.rgb *= 1.0 + grain * 0.10 * fade;\n"
+    "    metalRough.g = clamp(metalRough.g + dry * 0.06, 0.0, 1.0);\n"
+    "}\n";
+
+// CTL1 ground has no normal map bound. With tangents supplied, the default
+// white NormalMap would decode to (1,1,1) and break lighting, so reset it to
+// a flat tangent-space normal for every ground variant.
+static const char* s_ctlGroundNormalNeutral =
+    "{ normalValue = vec4(0.5, 0.5, 1.0, 1.0); }\n";
+
+// Asphalt recipe: repair patches, wet oil stains and bump derived from the
+// POM height field packed in ShininessMap.a (no new sampler or texture unit).
+static const char* s_ctlAsphaltRecipeFragMain =
+    "{\n"
+    "    vec2 pp = vCtlWorldPos.xy;\n"
+    "    float fw = max(fwidth(pp.x), fwidth(pp.y));\n"
+    "    float fade = 1.0 - smoothstep(0.25, 1.20, fw);\n"
+    "    vec2 patchCell = pp / vec2(11.0, 7.0);\n"
+    "    vec2 pid = floor(patchCell), pf = fract(patchCell);\n"
+    "    if (ctlHash12(pid + 53.0) < 0.24)\n"
+    "    {\n"
+    "        float pad = 0.10 + 0.10 * ctlHash12(pid + 2.7);\n"
+    "        float inside = step(pad, pf.x) * step(pf.x, 1.0 - pad) *\n"
+    "                       step(pad, pf.y) * step(pf.y, 1.0 - pad);\n"
+    "        float edge = 1.0 - smoothstep(0.0, 0.025 + fwidth(pf.x),\n"
+    "                                      min(min(pf.x, 1.0 - pf.x), min(pf.y, 1.0 - pf.y)));\n"
+    "        float mottled = 0.55 + 0.45 * ctlNoise(pp * 0.7 + pid);\n"
+    "        diffuse.rgb = mix(diffuse.rgb, diffuse.rgb * vec3(0.46, 0.44, 0.42),\n"
+    "                          inside * mottled * 0.55 * fade);\n"
+    "        diffuse.rgb *= 1.0 - edge * 0.24 * fade;\n"
+    "    }\n"
+    "    float wet = smoothstep(0.63, 0.86, ctlFbm(pp * 0.11 + 61.0)) * fade;\n"
+    "    diffuse.rgb *= 1.0 - wet * 0.26;\n"
+    "    metalRough.g = clamp(metalRough.g - wet * 0.35, 0.05, 1.0);\n"
+    "    if (ctlBumpScale > 0.0 && fade > 0.01)\n"
+    "    {\n"
+    "        vec2 grad = ctlHeightGrad(uv0);\n"
+    "        vec3 tsN = normalize(vec3(-grad * ctlBumpScale, 1.0));\n"
+    "        normalValue = vec4(tsN * 0.5 + 0.5, 1.0);\n"
+    "    }\n"
+    "}\n";
 
 // Building facade/roof material, injected into FRAGMENT func(0). The params
 // arrive through the standard texCoord0/texCoord1 vec4 varyings (see
@@ -298,10 +386,17 @@ osg::Program* Ctl1ShaderManager::getOrCreateProgram(unsigned int detailMask)
             prog->addDefinitions(osg::Shader::VERTEX, s_ctlVertDefs);
             prog->addDefinitions(osg::Shader::FRAGMENT, s_ctlFragDefs);
             prog->addSegment(osg::Shader::VERTEX, 0, s_ctlVertMain);
+            prog->addSegment(osg::Shader::FRAGMENT, 0, s_ctlGroundNormalNeutral);
             if (detailMask & DETAIL_ALL)
                 prog->addSegment(osg::Shader::FRAGMENT, 0, s_ctlFragMain);
             if (detailMask & DETAIL_AO)
                 prog->addSegment(osg::Shader::FRAGMENT, 0, s_ctlAoFragMain);
+            if (detailMask & DETAIL_SIDEWALK)
+                prog->addSegment(osg::Shader::FRAGMENT, 0, s_ctlSidewalkFragMain);
+            if (detailMask & DETAIL_GROUND_PATCH)
+                prog->addSegment(osg::Shader::FRAGMENT, 0, s_ctlGroundPatchFragMain);
+            if (detailMask & DETAIL_ASPHALT_RECIPE)
+                prog->addSegment(osg::Shader::FRAGMENT, 0, s_ctlAsphaltRecipeFragMain);
         }
     }
 
@@ -337,7 +432,19 @@ void osgVerse::applyCtl1GroundShader(osg::StateSet* ss, const std::string& style
         mask = Ctl1ShaderManager::DETAIL_ALL;
     else
     {
-        if (styleName == "asphalt") mask |= Ctl1ShaderManager::DETAIL_ALL;
+        if (styleName == "asphalt")
+        {
+            mask |= Ctl1ShaderManager::DETAIL_ALL;
+            if (manager->isAsphaltRecipeEnabled())
+                mask |= Ctl1ShaderManager::DETAIL_ASPHALT_RECIPE;
+        }
+        // Plaza paving uses the same poured-slab family as sidewalk in CTL1;
+        // including it makes the joints visible at intersections and open squares.
+        if ((styleName == "sidewalk" || styleName == "plaza") && manager->isSidewalkDetail())
+            mask |= Ctl1ShaderManager::DETAIL_SIDEWALK;
+        if ((styleName == "grass" || styleName == "grassU" || styleName == "path") &&
+            manager->isGroundPatchesEnabled())
+            mask |= Ctl1ShaderManager::DETAIL_GROUND_PATCH;
         if (manager->isGroundAOEnabled()) mask |= Ctl1ShaderManager::DETAIL_AO;
     }
 
@@ -347,9 +454,11 @@ void osgVerse::applyCtl1GroundShader(osg::StateSet* ss, const std::string& style
     {
         ss->setAttribute(program, osg::StateAttribute::ON);
         // Asphalt roughness alpha holds the height field that ctlParallaxOcclusion()
-        // marches; AO-only variants simply ignore the uniform.
+        // marches and ctlHeightGrad() derives bump from; other variants ignore them.
         ss->addUniform(new osg::Uniform("ctlPomScale",
             manager->isSmokeTest() ? 0.0f : manager->getPomScale()));
+        ss->addUniform(new osg::Uniform("ctlBumpScale",
+            manager->isSmokeTest() ? 0.0f : manager->getBumpScale()));
     }
 }
 

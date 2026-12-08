@@ -313,9 +313,15 @@ int main(int argc, char** argv)
     bool noPark = arguments.read("--no-park");
     bool noGroundProps = arguments.read("--no-ground-props");
     bool noGroundAO = arguments.read("--no-ground-ao");
+    bool noSidewalkDetail = arguments.read("--no-sidewalk-detail");
+    bool noGroundPatches = arguments.read("--no-ground-patches");
+    bool noAsphaltRecipe = arguments.read("--no-asphalt-recipe");
     if (noLandmarks) osgVerse::Ctl1ShaderManager::instance()->setLandmarksEnabled(false);
     if (noGroundProps) osgVerse::Ctl1ShaderManager::instance()->setGroundPropsEnabled(false);
     if (noGroundAO) osgVerse::Ctl1ShaderManager::instance()->setGroundAOEnabled(false);
+    if (noSidewalkDetail) osgVerse::Ctl1ShaderManager::instance()->setSidewalkDetail(false);
+    if (noGroundPatches) osgVerse::Ctl1ShaderManager::instance()->setGroundPatchesEnabled(false);
+    if (noAsphaltRecipe) osgVerse::Ctl1ShaderManager::instance()->setAsphaltRecipeEnabled(false);
     bool furnInstancing = arguments.read("--furn-instancing");
     if (furnInstancing) osgVerse::Pipeline::setInstancingEnabled(true);
 
@@ -617,6 +623,9 @@ int main(int argc, char** argv)
         float pomScale = 0.012f;
         if (arguments.read("--ctl-pom", pomScale))
             osgVerse::Ctl1ShaderManager::instance()->setPomScale(pomScale);
+        float bumpScale = 16.0f;
+        if (arguments.read("--ctl-bump", bumpScale))
+            osgVerse::Ctl1ShaderManager::instance()->setBumpScale(bumpScale);
         osgVerse::retrofitCtl1GroundShaders(root.get());
     }
 
