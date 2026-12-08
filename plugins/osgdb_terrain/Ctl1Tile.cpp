@@ -556,6 +556,72 @@ namespace osgVerseCtl1
         std::map<CellKey, std::vector<size_t> > _cells;
     };
 
+    // P1.7 puddle mask from the carved terrain heightfield. A local depression
+    // relative to a 2 m neighbourhood becomes a puddle; a world-space fbm breaks
+    // up the edge. The mask is delivered to the shader in texCoord1.y, so it
+    // costs a vertex attribute but no sampler or texture unit.
+    class PuddleField
+    {
+    public:
+        PuddleField() : _res(0), _cell(1.0), _ox(0.0), _oz(0.0) {}
+        explicit PuddleField(const Tile& tile) { init(tile); }
+
+        bool empty() const { return _grid.empty(); }
+
+        void init(const Tile& tile)
+        {
+            size_t count = 0; const float* grid = tile.data<float>("terrain", count);
+            int n = tile.res + 1;
+            _res = tile.res;
+            _ox = tile.origin[0]; _oz = tile.origin[1];
+            if (_res < 1) { _grid.clear(); return; }
+            _cell = 512.0 / (double)_res;
+            if (!grid || (int)count != n * n) { _grid.clear(); return; }
+            _grid.assign(grid, grid + count);
+        }
+
+        float sample(float wx, float wy) const
+        {
+            if (_grid.empty()) return 0.0f;
+            float h = sampleHeight(wx, wy);
+            float ring = 0.25f * (sampleHeight(wx + 4.0f, wy) + sampleHeight(wx - 4.0f, wy) +
+                                  sampleHeight(wx, wy + 4.0f) + sampleHeight(wx, wy - 4.0f));
+            float depth = ring - h;
+            float d = osg::clampBetween((depth - 0.005f) / 0.07f, 0.0f, 1.0f);
+            float dip = d * d * (3.0f - 2.0f * d);
+            // Low absolute elevation keeps puddles along the waterfront and in
+            // sunken parks; the noise threshold breaks them into irregular
+            // patches instead of one continuous shiny sheet.
+            float e = osg::clampBetween((h - 0.5f) / 8.0f, 0.0f, 1.0f);
+            float low = 1.0f - e * e * (3.0f - 2.0f * e);
+            float n = procFbm(wx * 0.09f, wy * 0.09f, 211u, 3) * 0.6f +
+                      procFbm(wx * 0.42f, wy * 0.42f, 227u, 2) * 0.4f;
+            float q = osg::clampBetween((n - 0.48f) / 0.20f, 0.0f, 1.0f);
+            float patch = q * q * (3.0f - 2.0f * q);
+            return osg::clampBetween(low * patch * 0.85f + dip * 0.30f, 0.0f, 1.0f);
+        }
+
+    protected:
+        float sampleHeight(float wx, float wy) const
+        {
+            int n = _res + 1;
+            float lx = (float)((wx - _ox) / _cell), lz = (float)((-wy - _oz) / _cell);
+            lx = osg::clampBetween(lx, 0.0f, (float)_res);
+            lz = osg::clampBetween(lz, 0.0f, (float)_res);
+            int i = osg::minimum((int)floorf(lx), _res - 1);
+            int j = osg::minimum((int)floorf(lz), _res - 1);
+            float u = lx - (float)i, v = lz - (float)j;
+            float h00 = _grid[(size_t)(j * n + i)], h10 = _grid[(size_t)(j * n + i + 1)];
+            float h01 = _grid[(size_t)((j + 1) * n + i)], h11 = _grid[(size_t)((j + 1) * n + i + 1)];
+            return (h00 * (1.0f - u) + h10 * u) * (1.0f - v) +
+                   (h01 * (1.0f - u) + h11 * u) * v;
+        }
+
+        int _res;
+        double _cell, _ox, _oz;
+        std::vector<float> _grid;
+    };
+
     // Occluders mirror what the tile actually draws: building footprints,
     // tree trunks/crowns and the deduplicated curb edges. A tile is only 512m
     // wide, so this stays cheap even for the unindexed ground triangle soups.
@@ -632,7 +698,8 @@ namespace osgVerseCtl1
     static void lowerTerrainUnderSections(const Tile& tile, const float* grid,
                                           std::vector<float>& terrDraw, int res);
 
-    static osg::Geometry* makeTerrain(const Tile& tile, const GroundAOField* ao = NULL)
+    static osg::Geometry* makeTerrain(const Tile& tile, const GroundAOField* ao = NULL,
+                                      const PuddleField* puddles = NULL)
     {
         size_t count = 0; const float* grid = tile.data<float>("terrain", count);
         if (!grid) return NULL;
@@ -667,6 +734,7 @@ namespace osgVerseCtl1
         osg::Vec4 base = srgbToLinear(osg::Vec4(0.431f, 0.447f, 0.376f, 1.0f));  // #6E7260 urban soil
         osg::ref_ptr<osg::Vec2Array> ua = new osg::Vec2Array(n * n);
         osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array(n * n);
+        osg::ref_ptr<osg::Vec4Array> pua = puddles ? new osg::Vec4Array(n * n) : NULL;
         for (int j = 0; j < n; ++j)
             for (int i = 0; i < n; ++i)
             {
@@ -677,8 +745,10 @@ namespace osgVerseCtl1
                 (*ca)[k] = osg::Vec4((float)(base.r() * lt), (float)(base.g() * lt),
                                      (float)(base.b() * lt),
                                      ao ? ao->sample((float)wx, (float)wy) : 1.0f);
+                if (pua.get()) (*pua)[k] = osg::Vec4(0.0f, puddles->sample((float)wx, (float)wy), 0.0f, 1.0f);
             }
         geom->setTexCoordArray(0, ua.get(), osg::Array::BIND_PER_VERTEX);
+        if (pua.get()) geom->setTexCoordArray(1, pua.get(), osg::Array::BIND_PER_VERTEX);
         geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
         // osg_Tangent (attribute 6) keeps the GBuffer's normal-mapping path alive
         // for the height-derived asphalt bump; a flat +X basis is enough here.
@@ -774,7 +844,8 @@ namespace osgVerseCtl1
     static osg::Geometry* makeTriSoup(const float* v, size_t count, const osg::Vec4& color,
                                       double ox, double oz, int texKind = 0,
                                       float repeat = 2.0f, double lotAmp = 1.0,
-                                      const GroundAOField* ao = NULL)
+                                      const GroundAOField* ao = NULL,
+                                      const PuddleField* puddles = NULL)
     {
         size_t n = count / 3;
         if (n < 3) return NULL;
@@ -808,6 +879,13 @@ namespace osgVerseCtl1
             for (size_t i = 0; i < n; ++i)
                 (*ua)[i] = osg::Vec2((float)((ox + v[i * 3]) / repeat), (float)(-(oz + v[i * 3 + 2]) / repeat));
             geom->setTexCoordArray(0, ua.get(), osg::Array::BIND_PER_VERTEX);
+        }
+        if (puddles)
+        {
+            osg::ref_ptr<osg::Vec4Array> pua = new osg::Vec4Array(n);
+            for (size_t i = 0; i < n; ++i)
+                (*pua)[i] = osg::Vec4(0.0f, puddles->sample((*va)[i].x(), (*va)[i].y()), 0.0f, 1.0f);
+            geom->setTexCoordArray(1, pua.get(), osg::Array::BIND_PER_VERTEX);
         }
 
         osg::Vec4 base = srgbToLinear(color);
@@ -873,6 +951,7 @@ namespace osgVerseCtl1
     static osg::Geometry* makeReliefTriSoup(const float* v, size_t count, const osg::Vec4& color,
                                             double ox, double oz, int texKind, float repeat,
                                             double lotAmp, const GroundAOField* ao,
+                                            const PuddleField* puddles,
                                             unsigned int seed, float amp)
     {
         size_t n = count / 3;
@@ -884,8 +963,10 @@ namespace osgVerseCtl1
         osg::ref_ptr<osg::Vec2Array> ua = new osg::Vec2Array;
         osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array;
         osg::ref_ptr<osg::Vec4Array> ta = new osg::Vec4Array;
+        osg::ref_ptr<osg::Vec4Array> pua = puddles ? new osg::Vec4Array : NULL;
         va->reserve(n * 4); na->reserve(n * 4); ua->reserve(n * 4);
         ca->reserve(n * 4); ta->reserve(n * 4);
+        if (pua.get()) pua->reserve(n * 4);
 
         osg::Vec4 base = srgbToLinear(color);
         auto midpoint = [](const RVertex& a, const RVertex& b)
@@ -920,6 +1001,7 @@ namespace osgVerseCtl1
             ca->push_back(ao ? osg::Vec4(triColor.r(), triColor.g(), triColor.b(),
                                          ao->sample(p.x(), p.y())) : triColor);
             ta->push_back(osg::Vec4(1.0f, 0.0f, 0.0f, 1.0f));
+            if (pua.get()) pua->push_back(osg::Vec4(0.0f, puddles->sample(p.x(), p.y()), 0.0f, 1.0f));
         };
 
         for (size_t i = 0; i + 2 < n; i += 3)
@@ -966,6 +1048,7 @@ namespace osgVerseCtl1
         osg::Geometry* geom = newGeometry();
         geom->setVertexArray(va.get()); geom->setNormalArray(na.get(), osg::Array::BIND_PER_VERTEX);
         geom->setTexCoordArray(0, ua.get(), osg::Array::BIND_PER_VERTEX);
+        if (pua.get()) geom->setTexCoordArray(1, pua.get(), osg::Array::BIND_PER_VERTEX);
         geom->setColorArray(ca.get(), osg::Array::BIND_PER_VERTEX);
         geom->setVertexAttribArray(6, ta.get(), osg::Array::BIND_PER_VERTEX);
         geom->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, (GLsizei)va->size()));
@@ -2256,10 +2339,9 @@ namespace osgVerseCtl1
         return geom.release();
     }
 
-    // Cheap high-impact ground detail: tree pits from the furn pool and zebra
-    // crossings/stop lines at signalised header nodes. Both are flat authored
-    // quads a few centimetres above the baked ground, so they need no new shader
-    // or texture and keep the paged-tile build cost negligible.
+    // Cheap high-impact ground detail: tree pits from the furn pool. The
+    // dataset's own baked zebra crossings are left untouched; an old procedural
+    // crossing layer is available behind --synthetic-crosswalks for A/B only.
     static osg::Geometry* makeGroundProps(const Tile& tile)
     {
         struct PropVertex { osg::Vec3 p, n; osg::Vec4 c; };
@@ -2308,56 +2390,64 @@ namespace osgVerseCtl1
             }
         }
 
-        size_t recBytes = 0, vertCount = 0;
-        const unsigned char* recs = tile.data<unsigned char>("roads", recBytes);
-        const float* verts = tile.data<float>("roadVerts", vertCount);
-        osg::Vec4 white = srgbToLinear(GROUND_STYLES[3].color);
-        if (recs && verts && recBytes >= 24 && vertCount)
+        // The compiled dataset already paints zebra crossings into the ground
+        // soup. Procedural copies stacked several sets on top of the baked
+        // markings and read as a white grid at intersections. Keep the old
+        // layer as an explicit A/B opt-in for regression comparisons only.
+        if (osgVerse::Ctl1ShaderManager::instance()->isSyntheticCrosswalksEnabled())
         {
-            const size_t nRec = recBytes / 24;
-            for (size_t ni = 0; ni < tile.nodes.size(); ++ni)
+            size_t recBytes = 0, vertCount = 0;
+            const unsigned char* recs = tile.data<unsigned char>("roads", recBytes);
+            const float* verts = tile.data<float>("roadVerts", vertCount);
+            osg::Vec4 white = srgbToLinear(GROUND_STYLES[3].color);
+            if (recs && verts && recBytes >= 24 && vertCount)
             {
-                const std::vector<double>& nd = tile.nodes[ni];
-                if (nd.size() < 3 || nd[2] == 0.0) continue;
-                osg::Vec3 node = worldPoint((float)nd[0], (float)nd[1], 0.0f);
-                std::set<int> used;
-                for (size_t r = 0; r < nRec; ++r)
+                const size_t nRec = recBytes / 24;
+                for (size_t ni = 0; ni < tile.nodes.size(); ++ni)
                 {
-                    const unsigned char* p = recs + r*24;
-                    if (p[6] & 0x80) continue;
-                    unsigned int start = readU32LE(p), len = (unsigned int)p[4] | ((unsigned int)p[5] << 8);
-                    if (len < 2 || (size_t)(start + len) > vertCount) continue;
-                    osg::Vec3 pStart = worldPoint(verts[start*3], verts[start*3+2], verts[start*3+1]);
-                    unsigned int endIdx = start + len - 1;
-                    osg::Vec3 pEnd = worldPoint(verts[endIdx*3], verts[endIdx*3+2], verts[endIdx*3+1]);
-                    auto near = [&node](const osg::Vec3& q)
-                    { float dx = q.x() - node.x(), dy = q.y() - node.y(); return dx*dx + dy*dy < 196.0f; };
-                    bool atStart = near(pStart), atEnd = !atStart && near(pEnd);
-                    if (!atStart && !atEnd) continue;
-                    unsigned int other = atStart ? start + 1 : endIdx - 1;
-                    if (other >= vertCount) continue;
-                    osg::Vec3 a = atStart ? pStart : pEnd;
-                    osg::Vec3 b = worldPoint(verts[other*3], verts[other*3+2], verts[other*3+1]);
-                    osg::Vec3 dir = b - a; dir.z() = 0.0f;
-                    if (dir.length() < 0.5f) continue;
-                    dir.normalize();
-                    int angleKey = (int)floorf(atan2f(dir.y(), dir.x()) * 3.819719f + 0.5f);
-                    if (!used.insert(angleKey).second) continue;
-
-                    float width = 0.0f;
-                    memcpy(&width, p + 8, 4);
-                    if (width <= 0.0f || width > 30.0f) width = 8.0f;
-                    width = osg::clampBetween(width, 6.0f, 22.0f);
-                    osg::Vec3 perp(-dir.y(), dir.x(), 0.0f);
-                    osg::Vec3 stop = node + dir*3.0f; stop.z() = a.z() + 0.070f;
-                    emitQuad(stop, dir, perp, 0.18f, width*0.50f, white);
-                    for (int k = 0; k < 5; ++k)
+                    const std::vector<double>& nd = tile.nodes[ni];
+                    if (nd.size() < 3 || nd[2] == 0.0) continue;
+                    osg::Vec3 node = worldPoint((float)nd[0], (float)nd[1], 0.0f);
+                    std::set<int> used;
+                    for (size_t r = 0; r < nRec; ++r)
                     {
-                        osg::Vec3 c = node + dir*(4.1f + k*0.85f);
-                        c.z() = a.z() + 0.080f;
-                        emitQuad(c, dir, perp, 0.24f, width*0.48f, white);
+                        const unsigned char* p = recs + r*24;
+                        if (p[6] & 0x80) continue;
+                        unsigned int start = readU32LE(p), len = (unsigned int)p[4] | ((unsigned int)p[5] << 8);
+                        if (len < 2 || (size_t)(start + len) > vertCount) continue;
+                        osg::Vec3 pStart = worldPoint(verts[start*3], verts[start*3+2], verts[start*3+1]);
+                        unsigned int endIdx = start + len - 1;
+                        osg::Vec3 pEnd = worldPoint(verts[endIdx*3], verts[endIdx*3+2], verts[endIdx*3+1]);
+                        auto near = [&node](const osg::Vec3& q)
+                        { float dx = q.x() - node.x(), dy = q.y() - node.y(); return dx*dx + dy*dy < 196.0f; };
+                        bool atStart = near(pStart), atEnd = !atStart && near(pEnd);
+                        if (!atStart && !atEnd) continue;
+                        unsigned int other = atStart ? start + 1 : endIdx - 1;
+                        if (other >= vertCount) continue;
+                        osg::Vec3 a = atStart ? pStart : pEnd;
+                        osg::Vec3 b = worldPoint(verts[other*3], verts[other*3+2], verts[other*3+1]);
+                        osg::Vec3 dir = b - a; dir.z() = 0.0f;
+                        if (dir.length() < 0.5f) continue;
+                        dir.normalize();
+                        int angleKey = (int)floorf(atan2f(dir.y(), dir.x()) * 3.819719f + 0.5f);
+                        if (!used.insert(angleKey).second) continue;
+
+                        float width = 0.0f;
+                        memcpy(&width, p + 8, 4);
+                        if (width <= 0.0f || width > 30.0f) width = 8.0f;
+                        width = osg::clampBetween(width, 6.0f, 22.0f);
+                        osg::Vec3 perp(-dir.y(), dir.x(), 0.0f);
+                        float edge = width*0.5f + 1.2f;
+                        osg::Vec3 stop = node + dir*edge; stop.z() = a.z() + 0.070f;
+                        emitQuad(stop, dir, perp, 0.18f, width*0.50f, white);
+                        for (int k = 0; k < 5; ++k)
+                        {
+                            osg::Vec3 c = node + dir*(edge + 1.4f + k*0.85f);
+                            c.z() = a.z() + 0.080f;
+                            emitQuad(c, dir, perp, 0.24f, width*0.48f, white);
+                        }
+                        ++crossings;
                     }
-                    ++crossings;
                 }
             }
         }
@@ -2404,8 +2494,11 @@ namespace osgVerseCtl1
         GroundAOField aoField;
         if (manager->isGroundAOEnabled()) buildGroundAOField(tile, aoField);
         const GroundAOField* ao = aoField.empty() ? NULL : &aoField;
+        PuddleField puddleField;
+        if (manager->isPuddlesEnabled()) puddleField.init(tile);
+        const PuddleField* puddles = puddleField.empty() ? NULL : &puddleField;
 
-        osg::Geometry* terr = makeTerrain(tile, ao);
+        osg::Geometry* terr = makeTerrain(tile, ao, puddles);
         if (terr)
         {
             terr->setName("terrain");
@@ -2422,10 +2515,10 @@ namespace osgVerseCtl1
             bool relief = manager->isGroundReliefEnabled() && microReliefStyle(st.name, reliefAmp);
             osg::Geometry* geom = relief
                 ? makeReliefTriSoup(v, count, st.color, tile.origin[0], tile.origin[1],
-                                    st.texKind, st.repeat, st.lotAmp, ao,
+                                    st.texKind, st.repeat, st.lotAmp, ao, puddles,
                                     901u + (unsigned int)i * 37u, reliefAmp)
                 : makeTriSoup(v, count, st.color, tile.origin[0], tile.origin[1],
-                              st.texKind, st.repeat, st.lotAmp, ao);
+                              st.texKind, st.repeat, st.lotAmp, ao, puddles);
             if (geom)
             {
                 geom->setName(st.name);

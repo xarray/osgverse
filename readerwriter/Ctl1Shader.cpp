@@ -81,6 +81,7 @@ static const char* s_ctlFragDefs =
     "    return mix(curUV, prevUV, clamp(w, 0.0, 1.0));\n"
     "}\n"
     "uniform float ctlBumpScale;\n"
+    "uniform float ctlPuddleStrength;\n"
     "vec2 ctlHeightGrad(vec2 uv)\n"
     "{\n"
     "    float e = 1.0 / 256.0;\n"
@@ -232,6 +233,21 @@ static const char* s_ctlAsphaltRecipeFragMain =
     "        vec2 grad = ctlHeightGrad(uv0);\n"
     "        vec3 tsN = normalize(vec3(-grad * ctlBumpScale, 1.0));\n"
     "        normalValue = vec4(tsN * 0.5 + 0.5, 1.0);\n"
+    "    }\n"
+    "}\n";
+
+// Puddles: the mask is generated from the terrain heightfield on the CPU and
+// delivered in texCoord1.y, so no new sampler/texture unit is needed. Lowering
+// roughness and nudging metallic lets the existing PBR/IBL path produce a weak
+// reflection; ctlPuddleStrength is raised for night scenes by the app.
+static const char* s_ctlPuddleFragMain =
+    "{\n"
+    "    float pm = clamp(texCoord1.y, 0.0, 1.0);\n"
+    "    if (pm > 0.01)\n"
+    "    {\n"
+    "        pm *= 0.85 + 0.15 * ctlFbm(vCtlWorldPos.xy * 2.3 + 91.0);\n"
+    "        metalRough.g = clamp(metalRough.g - pm * ctlPuddleStrength * 0.80, 0.035, 1.0);\n"
+    "        metalRough.b = clamp(metalRough.b + pm * ctlPuddleStrength * 0.12, 0.0, 1.0);\n"
     "    }\n"
     "}\n";
 
@@ -397,6 +413,8 @@ osg::Program* Ctl1ShaderManager::getOrCreateProgram(unsigned int detailMask)
                 prog->addSegment(osg::Shader::FRAGMENT, 0, s_ctlGroundPatchFragMain);
             if (detailMask & DETAIL_ASPHALT_RECIPE)
                 prog->addSegment(osg::Shader::FRAGMENT, 0, s_ctlAsphaltRecipeFragMain);
+            if (detailMask & DETAIL_PUDDLE)
+                prog->addSegment(osg::Shader::FRAGMENT, 0, s_ctlPuddleFragMain);
         }
     }
 
@@ -445,6 +463,10 @@ void osgVerse::applyCtl1GroundShader(osg::StateSet* ss, const std::string& style
         if ((styleName == "grass" || styleName == "grassU" || styleName == "path") &&
             manager->isGroundPatchesEnabled())
             mask |= Ctl1ShaderManager::DETAIL_GROUND_PATCH;
+        if (manager->isPuddlesEnabled() &&
+            (styleName == "asphalt" || styleName == "terrain" ||
+             styleName == "path" || styleName == "plaza"))
+            mask |= Ctl1ShaderManager::DETAIL_PUDDLE;
         if (manager->isGroundAOEnabled()) mask |= Ctl1ShaderManager::DETAIL_AO;
     }
 
@@ -459,6 +481,8 @@ void osgVerse::applyCtl1GroundShader(osg::StateSet* ss, const std::string& style
             manager->isSmokeTest() ? 0.0f : manager->getPomScale()));
         ss->addUniform(new osg::Uniform("ctlBumpScale",
             manager->isSmokeTest() ? 0.0f : manager->getBumpScale()));
+        ss->addUniform(new osg::Uniform("ctlPuddleStrength",
+            manager->isSmokeTest() ? 0.0f : manager->getPuddleStrength()));
     }
 }
 

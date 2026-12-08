@@ -1,8 +1,10 @@
 #include PREPENDED_HEADER
 #include <osg/io_utils>
 #include <osg/ComputeBoundsVisitor>
+#include <osg/CullSettings>
 #include <osg/MatrixTransform>
 #include <osg/PagedLOD>
+#include <cmath>
 #include <osgDB/ReadFile>
 #include <osgDB/FileUtils>
 #include <osgDB/DatabasePager>
@@ -37,6 +39,54 @@ USE_OSG_PLUGINS()
 USE_VERSE_PLUGINS()
 USE_VERSE_WRAPPERS()
 #endif
+
+// The pipeline recalculates global near/far once per frame and remaps every
+// stage projection from that result. Setting the camera projection once is not
+// enough: the next cull pass restores the old near plane. This clamp is passed
+// to DeferredRenderCallback by setupStandardPipeline(), so the calculated near
+// plane itself keeps the requested minimum.
+class MinimumNearClamp : public osg::CullSettings::ClampProjectionMatrixCallback
+{
+public:
+    explicit MinimumNearClamp(double nearPlane) : _nearPlane(nearPlane) {}
+
+    template<class MatrixType>
+    bool clamp(MatrixType& proj, double& znear, double& zfar) const
+    {
+        if (_nearPlane <= 0.0 || znear >= _nearPlane || zfar <= _nearPlane)
+            return true;
+        const double epsilon = 1e-6;
+        if (fabs(proj(0, 3)) < epsilon && fabs(proj(1, 3)) < epsilon &&
+            fabs(proj(2, 3)) < epsilon)
+        {
+            proj(2, 2) = -2.0 / (zfar - _nearPlane);
+            proj(3, 2) = -(zfar + _nearPlane) / (zfar - _nearPlane);
+        }
+        else
+        {
+            double tNear = (-_nearPlane*proj(2, 2) + proj(3, 2))
+                         / (-_nearPlane*proj(2, 3) + proj(3, 3));
+            double tFar = (-zfar*proj(2, 2) + proj(3, 2))
+                        / (-zfar*proj(2, 3) + proj(3, 3));
+            double scale = fabs(2.0 / (tNear - tFar));
+            double center = -(tNear + tFar) * 0.5;
+            proj.postMult(MatrixType(1.0, 0.0, 0.0, 0.0,
+                                     0.0, 1.0, 0.0, 0.0,
+                                     0.0, 0.0, scale, 0.0,
+                                     0.0, 0.0, center*scale, 1.0));
+        }
+        znear = _nearPlane;
+        return true;
+    }
+
+    virtual bool clampProjectionMatrixImplementation(osg::Matrixf& p, double& zn, double& zf) const
+    { return clamp(p, zn, zf); }
+    virtual bool clampProjectionMatrixImplementation(osg::Matrixd& p, double& zn, double& zf) const
+    { return clamp(p, zn, zf); }
+
+protected:
+    double _nearPlane;
+};
 
 // valdrada city viewer: streams the compiled city tiles of the valdrada dataset
 // (D:/Projects/osgVerse/TODO/valdrada/client/public/tiles). Every tile is a
@@ -290,6 +340,8 @@ int main(int argc, char** argv)
     arguments.read("--tile", centerTx, centerTz);
     double nearR = 1024.0, macroR = 6144.0;
     arguments.read("--near-r", nearR); arguments.read("--macro-r", macroR);
+    double nearPlane = 0.05;
+    arguments.read("--near-plane", nearPlane);
 
     // The center of near tile (tx, tz) in osgVerse Z-up world coordinates
     double cx = centerTx * 512.0 + 256.0, cy = -(centerTz * 512.0 + 256.0);
@@ -317,13 +369,20 @@ int main(int argc, char** argv)
     bool noGroundPatches = arguments.read("--no-ground-patches");
     bool noGroundRelief = arguments.read("--no-ground-relief");
     bool noAsphaltRecipe = arguments.read("--no-asphalt-recipe");
+    bool noPuddles = arguments.read("--no-puddles");
+    bool syntheticCrosswalks = arguments.read("--synthetic-crosswalks");
     if (noLandmarks) osgVerse::Ctl1ShaderManager::instance()->setLandmarksEnabled(false);
     if (noGroundProps) osgVerse::Ctl1ShaderManager::instance()->setGroundPropsEnabled(false);
+    // The dataset already bakes zebra crossings into the ground soups. The old
+    // procedural copies overlapped them into a white grid; keep the old layer
+    // available only as an explicit A/B opt-in.
+    if (syntheticCrosswalks) osgVerse::Ctl1ShaderManager::instance()->setSyntheticCrosswalksEnabled(true);
     if (noGroundAO) osgVerse::Ctl1ShaderManager::instance()->setGroundAOEnabled(false);
     if (noSidewalkDetail) osgVerse::Ctl1ShaderManager::instance()->setSidewalkDetail(false);
     if (noGroundPatches) osgVerse::Ctl1ShaderManager::instance()->setGroundPatchesEnabled(false);
     if (noGroundRelief) osgVerse::Ctl1ShaderManager::instance()->setGroundReliefEnabled(false);
     if (noAsphaltRecipe) osgVerse::Ctl1ShaderManager::instance()->setAsphaltRecipeEnabled(false);
+    if (noPuddles) osgVerse::Ctl1ShaderManager::instance()->setPuddlesEnabled(false);
     bool furnInstancing = arguments.read("--furn-instancing");
     if (furnInstancing) osgVerse::Pipeline::setInstancingEnabled(true);
 
@@ -562,7 +621,26 @@ int main(int argc, char** argv)
     if (arguments.read("--no-bloom")) params.enableBloom = false;
     if (arguments.read("--no-exposure")) params.enableExposure = false;
     if (arguments.read("--no-sky")) { params.useDeferredSky = false; postCamera->removeChild(skybox.get()); }
+
+    // The deferred near/far pass derives near from far * nearFarRatio. With the
+    // city's far range the OSG default (1e-4) puts the near plane tens of metres
+    // in front of the eye and slices nearby pavement. Install the clamp before
+    // setupStandardPipeline(), which forwards a main-camera clamp callback to
+    // the per-frame calculation used by every stage. --near-plane 0 restores
+    // the old behaviour for A/B.
+    if (nearPlane > 0.0 && viewer.getCamera())
+    {
+        const double farPlane = 200000.0;
+        double fov = 30.0, aspect = 16.0 / 9.0, znear = 0.0, zfar = 0.0;
+        if (!viewer.getCamera()->getProjectionMatrixAsPerspective(fov, aspect, znear, zfar))
+            zfar = farPlane;
+        viewer.getCamera()->setProjectionMatrixAsPerspective(fov, aspect, nearPlane, farPlane);
+        viewer.getCamera()->setNearFarRatio(nearPlane / farPlane);
+        viewer.getCamera()->setClampProjectionMatrixCallback(new MinimumNearClamp(nearPlane));
+        OSG_NOTICE << "[Valdrada] minimum near plane = " << nearPlane << " m" << std::endl;
+    }
     setupStandardPipeline(pipeline.get(), &viewer, params);
+
     int furnSlots[3] = { osgVerse::Pipeline::getInstancingAttributeSlot(0),
                          osgVerse::Pipeline::getInstancingAttributeSlot(1),
                          osgVerse::Pipeline::getInstancingAttributeSlot(2) };
@@ -628,6 +706,11 @@ int main(int argc, char** argv)
         float bumpScale = 16.0f;
         if (arguments.read("--ctl-bump", bumpScale))
             osgVerse::Ctl1ShaderManager::instance()->setBumpScale(bumpScale);
+        float puddleStrength = 0.25f;
+        if (arguments.read("--puddle-strength", puddleStrength))
+            osgVerse::Ctl1ShaderManager::instance()->setPuddleStrength(puddleStrength);
+        if (arguments.read("--night-puddles"))
+            osgVerse::Ctl1ShaderManager::instance()->setPuddleStrength(1.0f);
         osgVerse::retrofitCtl1GroundShaders(root.get());
     }
 

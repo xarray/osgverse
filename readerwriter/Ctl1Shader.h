@@ -38,7 +38,8 @@ namespace osgVerse
             DETAIL_AO = 32,
             DETAIL_SIDEWALK = 64,
             DETAIL_GROUND_PATCH = 128,
-            DETAIL_ASPHALT_RECIPE = 256
+            DETAIL_ASPHALT_RECIPE = 256,
+            DETAIL_PUDDLE = 512
         };
 
         static Ctl1ShaderManager* instance();
@@ -64,9 +65,12 @@ namespace osgVerse
         bool isBuildingDetail() const { return _buildingDetail; }
         void setRoadsEnabled(bool on) { _roadsEnabled = on; }
         bool isRoadsEnabled() const { return _roadsEnabled; }
-        /** Tree pits and signalised-intersection crosswalks baked into tile geometry. */
+        /** Tree pits baked into tile geometry. The dataset already contains zebra
+            crossings; procedural copies are a debug-only A/B opt-in. */
         void setGroundPropsEnabled(bool on) { _groundPropsEnabled = on; }
         bool isGroundPropsEnabled() const { return _groundPropsEnabled; }
+        void setSyntheticCrosswalksEnabled(bool on) { _syntheticCrosswalksEnabled = on; }
+        bool isSyntheticCrosswalksEnabled() const { return _syntheticCrosswalksEnabled; }
         /** Baked contact AO packed into ground vertex colour alpha. */
         void setGroundAOEnabled(bool on) { _groundAOEnabled = on; }
         bool isGroundAOEnabled() const { return _groundAOEnabled; }
@@ -85,6 +89,11 @@ namespace osgVerse
         /** Bump strength derived from the roughness-height field (0 disables). */
         void setBumpScale(float s) { _bumpScale = s; }
         float getBumpScale() const { return _bumpScale; }
+        /** Low-area puddles: mask packed in texCoord1.y, daylight strength default. */
+        void setPuddlesEnabled(bool on) { _puddlesEnabled = on; }
+        bool isPuddlesEnabled() const { return _puddlesEnabled; }
+        void setPuddleStrength(float s) { _puddleStrength = s; }
+        float getPuddleStrength() const { return _puddleStrength; }
         /** When landmarks are drawn separately, skip positive-lmId tile massing. */
         void setLandmarksEnabled(bool on) { _landmarksEnabled = on; }
         bool isLandmarksEnabled() const { return _landmarksEnabled; }
@@ -105,10 +114,11 @@ namespace osgVerse
 
     protected:
         Ctl1ShaderManager() : _smokeTest(false), _pomScale(0.012f), _buildingDetail(true),
-                              _roadsEnabled(true), _groundPropsEnabled(true), _groundAOEnabled(true),
+                              _roadsEnabled(true), _groundPropsEnabled(true),
+                              _syntheticCrosswalksEnabled(false), _groundAOEnabled(true),
                               _sidewalkDetail(true), _groundPatchesEnabled(true),
                               _groundReliefEnabled(true), _asphaltRecipeEnabled(true),
-                              _bumpScale(16.0f),
+                              _bumpScale(16.0f), _puddlesEnabled(true), _puddleStrength(0.25f),
                               _landmarksEnabled(true), _furnInstancing(false),
                               _furnSlots{ -1, -1, -1 } {}
         virtual ~Ctl1ShaderManager() {}
@@ -120,12 +130,15 @@ namespace osgVerse
         bool _buildingDetail;
         bool _roadsEnabled;
         bool _groundPropsEnabled;
+        bool _syntheticCrosswalksEnabled;
         bool _groundAOEnabled;
         bool _sidewalkDetail;
         bool _groundPatchesEnabled;
         bool _groundReliefEnabled;
         bool _asphaltRecipeEnabled;
         float _bumpScale;
+        bool _puddlesEnabled;
+        float _puddleStrength;
         bool _landmarksEnabled;
         bool _furnInstancing;
         int _furnSlots[3];

@@ -20,6 +20,13 @@
   when the feature is unavailable, skip it entirely instead of creating a stub target.
 - Violating this rule is a build-system regression, even if the code compiles.
 
+## Git commit messages
+
+- All commit messages in this repository MUST be written in English. Do not use
+  Chinese prose in commit subjects or bodies. This applies to commits created by
+  AI agents as well as commits prepared for the user.
+- Use concise imperative subjects, e.g. `Fix near-plane clipping in Valdrada`.
+
 ## Technology Stack
 
 ### Core Technologies
