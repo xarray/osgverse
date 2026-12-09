@@ -1,8 +1,8 @@
 //
-// osgVerse on WebGPU: the smallest possible scene.
+// osgVerse on WebGPU: the smallest possible scene graph.
 //
-// Draws an osg::Geometry triangle (or, when WEBGPU_SIMPLE_MODEL is defined, an
-// online glTF model) through
+// Draws assets/models/Sponza.osgb (preloaded into the page's virtual file
+// system) through
 //
 //     osgViewer -> GraphicsWindowWGPU -> EGL -> gles-on-webgpu -> WebGPU
 //
@@ -10,34 +10,44 @@
 // osgVerse/OSG code: the only WebGPU-specific statement is the windowing system
 // preference on the traits.
 //
-// Build with -DWEBGPU_SIMPLE_MODEL="http://host/path/model.glb" to load a model;
-// its textures use unit 0, which is what GraphicsWindowWGPU's context supports
-// out of the box.
+// Build with -DWEBGPU_SIMPLE_MODEL="http://host/path/model.glb" to load another
+// model instead; its textures use unit 0, which is what GraphicsWindowWGPU's
+// context supports out of the box.
 //
 
+#include <osg/Camera>
+#include <osg/ComputeBoundsVisitor>
 #include <osg/Geode>
 #include <osg/Geometry>
 #include <osg/Group>
+#include <osg/Image>
 #include <osg/MatrixTransform>
 #include <osg/Notify>
 #include <osg/Program>
 #include <osg/Shader>
+#include <osg/Texture2D>
+#include <osg/Uniform>
 #include <osgGA/TrackballManipulator>
 #include <osgDB/ReadFile>
 #include <osgViewer/GraphicsWindow>
 #include <osgViewer/Viewer>
 
 #include <pipeline/Utilities.h>
+#include <readerwriter/Utilities.h>
 
 #include <emscripten.h>
 #include <emscripten/html5.h>
 
-#include <cmath>
+#include <algorithm>
 #include <cstdio>
-#include <string>
 
 USE_OSG_PLUGINS()
 USE_VERSE_PLUGINS()
+// USE_OSG_PLUGINS() leaves out plug-ins with external dependencies; these two
+// are needed to decode the images embedded in Sponza.osgb.
+USE_OSGPLUGIN(png)
+// Decodes the KTX blobs embedded in Sponza.osgb ("*.ktx.verse_ktx").
+USE_OSGPLUGIN(verse_ktx)
 // Registers osgVerse::GraphicsWindowWGPU under the "WGPU" windowing system name.
 USE_GRAPICSWINDOW_IMPLEMENTATION(WGPU)
 
@@ -51,6 +61,8 @@ osg::ref_ptr<osgViewer::Viewer> gViewer;
 int gFrameCount = 0;
 
 // --------------------------------------------------------------- scene -----
+// The fallback scene. It is only used when Sponza.osgb is not available, so the
+// page still shows that the context works.
 osg::Node *CreateTriangle()
 {
     osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
@@ -87,7 +99,7 @@ void main() { fragColor = vColor; }
 
     osg::StateSet *ss = geometry->getOrCreateStateSet();
     ss->setAttributeAndModes(program.get(), osg::StateAttribute::ON);
-    ss->setMode(GL_DEPTH_TEST, osg::StateAttribute::OFF);
+    ss->setMode(GL_DEPTH_TEST, osg::StateAttribute::ON);
 
     osg::ref_ptr<osg::Geode> geode = new osg::Geode;
     geode->addDrawable(geometry.get());
@@ -95,25 +107,59 @@ void main() { fragColor = vColor; }
     return geode.release();
 }
 
-// Spins the MatrixTransform the triangle is attached to. It has to be attached
-// to that node: a callback that casts its node to MatrixTransform must not be
-// put on the Geode, or setMatrix() writes past the end of the object.
-class SpinCallback : public osg::NodeCallback
+// Sponza.osgb stores no shaders, and GLES 3 has no fixed-function pipeline, so
+// a minimal program is attached to the root: one texture unit, one directional
+// light. Drawables overriding the program (or unit 0) keep their own settings.
+osg::Program *CreateSimpleProgram()
 {
-public:
-    void operator()(osg::Node *node, osg::NodeVisitor *nv) override
-    {
-        const double now = emscripten_get_now();
-        if (mStart < 0.0) mStart = now;
+    osg::ref_ptr<osg::Program> program = new osg::Program;
+    program->addShader(new osg::Shader(osg::Shader::VERTEX, R"(#version 300 es
+precision highp float;
+in vec4 osg_Vertex;
+in vec3 osg_Normal;
+in vec2 osg_MultiTexCoord0;
+uniform mat4 osg_ModelViewProjectionMatrix;
+uniform mat4 osg_ModelViewMatrix;
+out vec3 vNormal;
+out vec2 vTexCoord;
+void main()
+{
+    vNormal = mat3(osg_ModelViewMatrix) * osg_Normal;
+    vTexCoord = osg_MultiTexCoord0;
+    gl_Position = osg_ModelViewProjectionMatrix * osg_Vertex;
+}
+)"));
+    program->addShader(new osg::Shader(osg::Shader::FRAGMENT, R"(#version 300 es
+precision mediump float;
+in vec3 vNormal;
+in vec2 vTexCoord;
+uniform sampler2D diffuseMap;
+out vec4 fragColor;
+void main()
+{
+    vec4 albedo = texture(diffuseMap, vTexCoord);
+    vec3 lightDir = normalize(vec3(0.45, 0.55, 0.85));
+    float ndl = max(dot(normalize(vNormal), lightDir), 0.0);
+    fragColor = vec4(albedo.rgb * (0.35 + 0.65 * ndl), 1.0);
+}
+)"));
+    return program.release();
+}
 
-        osg::MatrixTransform *transform = static_cast<osg::MatrixTransform *>(node);
-        transform->setMatrix(osg::Matrix::rotate((now - mStart) / 1000.0 * 0.8, osg::Z_AXIS));
-        traverse(node, nv);
-    }
+// Geometry without a texture still samples unit 0; a white pixel keeps it lit
+// instead of black.
+osg::Texture2D *CreateWhiteTexture()
+{
+    osg::ref_ptr<osg::Image> image = new osg::Image;
+    image->allocateImage(1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE);
+    unsigned char *pixel = image->data();
+    pixel[0] = pixel[1] = pixel[2] = pixel[3] = 255;
 
-private:
-    double mStart = -1.0;
-};
+    osg::ref_ptr<osg::Texture2D> texture = new osg::Texture2D(image.get());
+    texture->setFilter(osg::Texture2D::MIN_FILTER, osg::Texture2D::LINEAR);
+    texture->setFilter(osg::Texture2D::MAG_FILTER, osg::Texture2D::LINEAR);
+    return texture.release();
+}
 
 // --------------------------------------------------------------- input -----
 // osgVerse's SDL window feeds these through SDL; the canvas surface has no SDL,
@@ -157,25 +203,34 @@ EM_BOOL OnMouse(int eventType, const EmscriptenMouseEvent *e, void *userData)
     const bool isDown = eventType == EMSCRIPTEN_EVENT_MOUSEDOWN;
     const bool isUp   = eventType == EMSCRIPTEN_EVENT_MOUSEUP;
     gInput.viewer = gViewer.get();
-    gInput.lastX = e->canvasX; gInput.lastY = e->canvasY;
+    gInput.lastX = e->targetX; gInput.lastY = e->targetY;
 
+    // Emscripten stopped filling canvasX/canvasY, so they stay 0 and every event
+    // used to arrive at the same point. targetX/targetY are the pointer position
+    // relative to the canvas (top-left origin), and OSG expects a bottom-left
+    // origin, hence the flipped y.
+    const float x = float(e->targetX);
+    const float y = float(kHeight - e->targetY);
+
+    // The DOM reports the currently pressed buttons as 1 = left, 2 = right,
+    // 4 = middle; osgGA::TrackballManipulator picks its drag mode from this mask.
     unsigned int mask = 0;
-    if (isDown) mask = (e->button == 2) ? osgGA::GUIEventAdapter::RIGHT_MOUSE_BUTTON
-                  : (e->button == 1) ? osgGA::GUIEventAdapter::MIDDLE_MOUSE_BUTTON
-                                     : osgGA::GUIEventAdapter::LEFT_MOUSE_BUTTON;
+    if (e->buttons & 1) mask |= osgGA::GUIEventAdapter::LEFT_MOUSE_BUTTON;
+    if (e->buttons & 4) mask |= osgGA::GUIEventAdapter::MIDDLE_MOUSE_BUTTON;
+    if (e->buttons & 2) mask |= osgGA::GUIEventAdapter::RIGHT_MOUSE_BUTTON;
 
     if (isDown)
     {
         gInput.button = (e->button == 2) ? 3 : (e->button == 1 ? 2 : 1);
-        gInput.send(osgGA::GUIEventAdapter::PUSH, float(e->canvasX), float(e->canvasY), mask);
+        gInput.send(osgGA::GUIEventAdapter::PUSH, x, y, mask);
     }
     else if (isUp)
     {
-        gInput.send(osgGA::GUIEventAdapter::RELEASE, float(e->canvasX), float(e->canvasY), mask);
+        gInput.send(osgGA::GUIEventAdapter::RELEASE, x, y, mask);
     }
     else
     {
-        gInput.send(osgGA::GUIEventAdapter::DRAG, float(e->canvasX), float(e->canvasY), mask);
+        gInput.send(osgGA::GUIEventAdapter::DRAG, x, y, mask);
     }
     return EM_TRUE;
 }
@@ -185,7 +240,7 @@ EM_BOOL OnWheel(int, const EmscriptenWheelEvent *e, void *)
     gInput.viewer = gViewer.get();
     gInput.sendWheel(e->deltaY > 0 ? osgGA::GUIEventAdapter::SCROLL_UP
                                    : osgGA::GUIEventAdapter::SCROLL_DOWN,
-                     float(e->mouse.canvasX), float(e->mouse.canvasY));
+                     float(e->mouse.targetX), float(kHeight - e->mouse.targetY));
     return EM_TRUE;
 }
 
@@ -199,47 +254,70 @@ void Tick()
     }
 
     ++gFrameCount;
-    const double t = emscripten_get_now() / 1000.0;
-    gViewer->getCamera()->setClearColor(
-        osg::Vec4(0.25f + 0.40f * float(0.5 + 0.5 * std::sin(t * 1.7)),
-                  0.25f + 0.40f * float(0.5 + 0.5 * std::sin(t * 1.1 + 2.0)),
-                  0.25f + 0.40f * float(0.5 + 0.5 * std::sin(t * 0.7 + 4.0)), 1.0f));
-
     gViewer->frame();
 
     if (gFrameCount == 1) std::printf("[wgpu_simple_demo] first frame submitted\n");
-    else if (gFrameCount % 300 == 0) std::printf("[wgpu_simple_demo] frame %d\n", gFrameCount);
+    else if (gFrameCount % 300 == 0)
+        std::printf("[wgpu_simple_demo] frame %d submitted\n", gFrameCount);
 }
 
 }  // namespace
 
 int main(int argc, char **argv)
 {
-    osgVerse::globalInitialize(argc, argv);
+    // Let the read-file callback strip Sponza's fixed-function state
+    // (GL_TEXTURE_2D, GL_NORMALIZE, materials and so on) while the model is
+    // loaded: GLES 3 rejects those modes with GL_INVALID_ENUM.
+    osgVerse::InitParameters params =
+        osgVerse::defaultInitParameters(osgVerse::FixedFunctionRemoval);
+    osgVerse::globalInitialize(argc, argv, params);
 
     osg::ref_ptr<osg::Group> root = new osg::Group;
+    osg::ref_ptr<osg::Node> scene;
+    bool fallbackTriangle = false;
 #ifdef WEBGPU_SIMPLE_MODEL
-    osg::ref_ptr<osg::Node> scene = osgDB::readNodeFile(WEBGPU_SIMPLE_MODEL);
-    if (scene.valid()) root->addChild(scene.get());
-    else std::printf("[wgpu_simple_demo] could not read %s\n", WEBGPU_SIMPLE_MODEL);
+    scene = osgDB::readNodeFile(WEBGPU_SIMPLE_MODEL);
+    if (!scene.valid())
+        std::printf("[wgpu_simple_demo] could not read %s\n", WEBGPU_SIMPLE_MODEL);
 #else
-    osg::ref_ptr<osg::Node> triangle = CreateTriangle();
-    osg::ref_ptr<osg::MatrixTransform> rotator = new osg::MatrixTransform;
-    rotator->addChild(triangle.get());
-    rotator->setUpdateCallback(new SpinCallback);
-    root->addChild(rotator.get());
+    scene = osgDB::readNodeFile("assets/models/Sponza.osgb");
+    if (!scene.valid())
+        std::printf("[wgpu_simple_demo] could not read assets/models/Sponza.osgb\n");
 #endif
+    if (!scene.valid())
+    {
+        scene = CreateTriangle();
+        fallbackTriangle = true;
+    }
+    root->addChild(scene.get());
+
+    // One texture unit is enough for the current WebGPU context: unit 0 is the
+    // base color of every Sponza drawable (units 1 and 3 are ORM / normal maps
+    // and are ignored by the simple program).
+    osg::StateSet *states = root->getOrCreateStateSet();
+    states->setAttributeAndModes(CreateSimpleProgram(), osg::StateAttribute::ON);
+    states->addUniform(new osg::Uniform("diffuseMap", 0));
+    states->setTextureAttributeAndModes(0, CreateWhiteTexture(), osg::StateAttribute::ON);
+
+    const osg::BoundingSphere bound = root->getBound();
+    const double radius = std::max(double(bound.radius()), 1.0);
 
     osg::ref_ptr<osgViewer::Viewer> viewer = new osgViewer::Viewer;
     viewer->setThreadingModel(osgViewer::Viewer::SingleThreaded);
     viewer->setSceneData(root.get());
 
-    // OSG's default home position looks from -Y with +Z up, which puts a scene
-    // drawn in the XY plane edge-on to the camera, so an explicit one is used.
+    // Sponza is Z-up and much longer along X, so a three-quarter view from one
+    // end of the courtyard reads better than OSG's default -Y home position.
+    osg::Vec3d homeEye(0.0, 0.0, 2.6), homeCenter(0.0, 0.0, 0.0), homeUp(0.0, 1.0, 0.0);
+    if (!fallbackTriangle)
+    {
+        homeEye = bound.center() + osg::Vec3d(-radius * 2.4, -radius * 0.6, radius * 0.7);
+        homeCenter = bound.center(); homeUp.set(0.0, 0.0, 1.0);
+    }
+
     osg::ref_ptr<osgGA::TrackballManipulator> manipulator = new osgGA::TrackballManipulator;
     manipulator->setAutoComputeHomePosition(false);
-    manipulator->setHomePosition(osg::Vec3d(0.0, 0.0, 2.6), osg::Vec3d(0.0, 0.0, 0.0),
-                                 osg::Vec3d(0.0, 1.0, 0.0));
+    manipulator->setHomePosition(homeEye, homeCenter, homeUp);
     viewer->setCameraManipulator(manipulator);
 
     osg::ref_ptr<osg::GraphicsContext::Traits> traits = new osg::GraphicsContext::Traits;
@@ -259,9 +337,10 @@ int main(int argc, char **argv)
     osg::Camera *camera = viewer->getCamera();
     camera->setGraphicsContext(gc.get());
     camera->setViewport(0, 0, traits->width, traits->height);
-    camera->setProjectionMatrixAsPerspective(45.0, double(traits->width) / traits->height, 0.1, 100.0);
-    camera->setViewMatrixAsLookAt(osg::Vec3(0.0f, 0.0f, 2.6f), osg::Vec3(0.0f, 0.0f, 0.0f),
-                                 osg::Vec3(0.0f, 1.0f, 0.0f));
+    camera->setProjectionMatrixAsPerspective(45.0, double(traits->width) / traits->height,
+                                             radius * 0.01, radius * 20.0);
+    camera->setClearColor(osg::Vec4(0.18f, 0.20f, 0.24f, 1.0f));
+
     viewer->realize();
     gViewer = viewer;
 

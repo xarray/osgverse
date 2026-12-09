@@ -302,7 +302,7 @@ fi
 
 # Compile 3rdparty libraries
 ThirdPartyBuildDir="$CurrentDir/build/3rdparty"
-if [ "$BuildMode" = '3' ] || [ "$BuildMode" = '4' ] || [ "$BuildMode" = '6' ]; then
+if [ "$BuildMode" = '3' ] || [ "$BuildMode" = '4' ] || [ "$BuildMode" = '6' ] || [ "$BuildMode" = '7' ]; then
     if [ "$QuietMode" = 0 ] && [ "$BuildMode" != '7' ]; then
         read -p "Would you like to use WASM 64bit (experimental, default: no)? (y/n) > " Wasm64Flag
         if [ "$Wasm64Flag" = 'y' ]; then
@@ -403,6 +403,10 @@ if [ "$SkipOsgBuild" = 0 ]; then
     PatchFileSafely 's/ADD_PLUGIN_DIRECTORY(obj)/#ADD_PLUGIN_DIRECTORY(#obj)/g' "$OpenSceneGraphRoot/src/osgPlugins/CMakeLists.txt"
     PatchFileSafely 's/ADD_PLUGIN_DIRECTORY(ffmpeg)/#ADD_PLUGIN_DIRECTORY(#ffmpeg)/g' "$OpenSceneGraphRoot/src/osgPlugins/CMakeLists.txt"
     PatchFileSafely 's/TIFF_FOUND AND OSG_CPP_EXCEPTIONS_AVAILABLE/TIFF_FOUND/g' "$OpenSceneGraphRoot/src/osgPlugins/CMakeLists.txt"
+    # PNG textures are embedded in .osgb files as inline files (Sponza.osgb has one). The
+    # png plug-in itself guards all throw/catch with OSG_CPP_EXCEPTIONS_AVAILABLE, so it
+    # builds fine when Emscripten disables exceptions.
+    PatchFileSafely 's/PNG_FOUND AND OSG_CPP_EXCEPTIONS_AVAILABLE/PNG_FOUND/g' "$OpenSceneGraphRoot/src/osgPlugins/CMakeLists.txt"
     PatchFileSafely 's/ANDROID_3RD_PARTY()/#ANDROID_3RD_PARTY(#)/g' "$OpenSceneGraphRoot/CMakeLists.txt"
 
     # Fix OpenSceneGraph build warnings and errors
@@ -560,7 +564,9 @@ elif [ "$BuildMode" = '7' ]; then
     if [ "$SkipOsgBuild" = 0 ]; then
         cd $CurrentDir/build/osg_webgpu
         if [ "$SkipCMakeConfig" = 0 ]; then
-            $CMakeExe $ExtraOptions $CurrentDir/helpers/osg_builder/webgpu
+            # ThirdDepOptions also lets OSG build its png/jpeg plugins, which the
+            # textures embedded in Sponza.osgb need at read time
+            $CMakeExe $ThirdDepOptions $ExtraOptions $CurrentDir/helpers/osg_builder/webgpu
         fi
         cmake --build . -j8 --target install --config Release || exit 1
     fi
@@ -673,7 +679,7 @@ elif [ "$BuildMode" = '7' ]; then
         -DCMAKE_C_FLAGS="-I$AngleWasmRoot/include" \
         -DCMAKE_CXX_FLAGS="-I$AngleWasmRoot/include" \
         -DOSG_ROOT="$OsgRootLocation" $ThirdDepOptions $ExtraOptions $CurrentDir
-    cmake --build . -j8 --config Release --target $VerseLibraryTargets || exit 1
+    cmake --build . -j8 --config Release --target $VerseLibraryTargets osgdb_verse_ktx || exit 1
 
     if [ ! -f "$CurrentDir/build/verse_wasm_webgpu/lib/libosgVersePipeline.a" ]; then
         echo "osgVerse libraries were not produced in build/verse_wasm_webgpu/lib"

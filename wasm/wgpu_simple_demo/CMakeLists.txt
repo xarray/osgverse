@@ -90,6 +90,12 @@ SET(_verse_libs
     "${VERSE_BUILD}/lib/libosgVerseAI.a"
     "${VERSE_BUILD}/lib/libosgVerseDependency.a")
 
+# The textures of Sponza.osgb are embedded in the .osgb as raw KTX blobs under
+# pseudo names ("*.ktx.verse_ktx"). OSG decodes such inline files by asking the
+# reader registered for that extension, which is this osgVerse plugin.
+SET(_verse_plugins
+    "${VERSE_BUILD}/lib/libosgdb_verse_ktx.a")
+
 ADD_EXECUTABLE(osgVerse_WebGPUSimple
     webgpu_simple.cpp)
 
@@ -100,7 +106,7 @@ ADD_EXECUTABLE(osgVerse_WebGPUSimple
 FILE(GLOB _osg_plugin_dirs "${OSG_SDK}/lib/osgPlugins-*")
 LIST(GET _osg_plugin_dirs 0 _osg_plugin_dir)
 SET(_osg_static_plugins "")
-FOREACH(_plugin glsl trans rot scale osg rgb bmp
+FOREACH(_plugin glsl trans rot scale osg rgb bmp png
                 deprecated_osg deprecated_osgsim deprecated_osgtext
                 deprecated_osgviewer deprecated_osgterrain
                 serializers_osg serializers_osgtext serializers_osgterrain
@@ -128,10 +134,12 @@ TARGET_COMPILE_OPTIONS(osgVerse_WebGPUSimple PRIVATE -pthread)
 # The libraries are listed dependent-first and the cycle-carrying groups twice
 # (wasm-ld has no link groups). Everything is static at this point.
 TARGET_LINK_LIBRARIES(osgVerse_WebGPUSimple PRIVATE
+    ${_verse_plugins}
     ${_verse_libs}
     ${_osg_libs}
     ${_thirdparty_libs}
     ${_angle_libs}
+    ${_verse_plugins}
     ${_verse_libs}
     ${_osg_libs}
     ${_thirdparty_libs}
@@ -147,6 +155,9 @@ TARGET_LINK_OPTIONS(osgVerse_WebGPUSimple PRIVATE
     "--shell-file=${CMAKE_CURRENT_BINARY_DIR}/shell.html"
     # osgVerse loads its GLSL modules from /assets/shaders at run time.
     "--preload-file=${OSGVERSE_SRC}/assets/shaders@assets/shaders"
+    # The default scene. Its textures are stored inside the .osgb, so this single
+    # file is all the page needs; the folder of jpg files is not used at runtime.
+    "--preload-file=${OSGVERSE_SRC}/assets/models/Sponza.osgb@assets/models/Sponza.osgb"
     "--use-port=emdawnwebgpu"
     "-sASYNCIFY"
     "-sALLOW_MEMORY_GROWTH"
@@ -161,7 +172,14 @@ TARGET_LINK_OPTIONS(osgVerse_WebGPUSimple PRIVATE
 SET_PROPERTY(TARGET osgVerse_WebGPUSimple APPEND PROPERTY LINK_DEPENDS
              "${CMAKE_CURRENT_SOURCE_DIR}/shell.html.in")
 
-# Optional model instead of the triangle:
+# -DWEBGPU_DEBUG=ON builds a symbolized binary with Emscripten assertions,
+# which gives readable stack traces for memory errors in the WebGPU/GLES bridge.
+IF(WEBGPU_DEBUG)
+    TARGET_COMPILE_OPTIONS(osgVerse_WebGPUSimple PRIVATE -O0 -g)
+    TARGET_LINK_OPTIONS(osgVerse_WebGPUSimple PRIVATE "-g" "-sASSERTIONS=2")
+ENDIF(WEBGPU_DEBUG)
+
+# Optional model instead of the preloaded Sponza.osgb:
 #   -DWEBGPU_SIMPLE_MODEL="http://host/path/model.glb"
 IF(WEBGPU_SIMPLE_MODEL)
     TARGET_COMPILE_DEFINITIONS(osgVerse_WebGPUSimple PRIVATE

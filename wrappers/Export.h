@@ -26,7 +26,7 @@
     USE_SERIALIZER_WRAPPER(DynamicPointLine) \
     USE_SERIALIZER_WRAPPER(DynamicPolyline) \
     USE_SERIALIZER_WRAPPER(DynamicPolygon) \
-    USE_SERIALIZER_WRAPPER(IndirectCommandDrawElements) \
+    USE_SERIALIZER_WRAPPER(verse_IndirectCommandDrawElements) \
     USE_SERIALIZER_WRAPPER(CSGNode) \
     USE_SERIALIZER_WRAPPER(LightDrawable) \
     USE_SERIALIZER_WRAPPER(LightCullCallback) \

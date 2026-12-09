@@ -39,11 +39,16 @@ static bool writeCommands(osgDB::OutputStream& os, const IndirectCommandDrawElem
     return true;
 }
 
-REGISTER_OBJECT_WRAPPER(IndirectCommandDrawElements,
-                        new osgVerse::IndirectCommandDrawElements,
-                        osgVerse::IndirectCommandDrawElements,
-                        "osg::Object osg::BufferData osg::IndirectCommandDrawElements "
-                        "osgVerse::IndirectCommandDrawElements")
+// OSG 3.7+ ships its own osg::IndirectCommandDrawElements wrapper with the same
+// short name. A unique link name is used here (REGISTER_OBJECT_WRAPPER2 keeps the
+// wrapper registered as "osgVerse::IndirectCommandDrawElements"), otherwise
+// static builds linking osgdb_serializers_osg report a duplicate symbol.
+REGISTER_OBJECT_WRAPPER2(verse_IndirectCommandDrawElements,
+                         new osgVerse::IndirectCommandDrawElements,
+                         osgVerse::IndirectCommandDrawElements,
+                         "osgVerse::IndirectCommandDrawElements",
+                         "osg::Object osg::BufferData osg::IndirectCommandDrawElements "
+                         "osgVerse::IndirectCommandDrawElements")
 {
     ADD_USER_SERIALIZER(Commands);
 }
