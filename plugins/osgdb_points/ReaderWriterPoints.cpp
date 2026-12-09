@@ -72,6 +72,10 @@ ExportOptions exportOptionsFromOSG(const osgDB::Options* options)
     }
     value = options->getPluginStringData("WriteCoordinateSystem");
     result.writeCoordinateSystem = (value == "1" || lowerCase(value) == "true");
+    value = options->getPluginStringData("PlyFormat");
+    if (!value.empty()) result.plyFormat = value;
+    value = options->getPluginStringData("PcdFormat");
+    if (!value.empty()) result.pcdFormat = value;
     return result;
 }
 
@@ -312,6 +316,8 @@ public:
         supportsOption("ExcludeFilteredPoints=1", "Exclude PinPoint filtered points");
         supportsOption("EdgeWiseCoordinateScale=<v>", "EdgeWise cluster coordinate scale");
         supportsOption("MaxCoordinateMagnitude=<v>", "PinPoint coordinate plausibility limit");
+        supportsOption("PlyFormat=ascii|binary_little_endian|binary_big_endian", "PLY export format");
+        supportsOption("PcdFormat=ascii|binary", "PCD export format");
     }
 
     virtual const char* className() const { return "[osgVerse] Point Cloud Reader/Writer"; }
@@ -341,7 +347,9 @@ public:
         std::string ext;
         std::string fileName = getRealFileName(path, ext, options);
         if (fileName.empty()) return WriteResult::FILE_NOT_HANDLED;
-        if (ext != "las" && ext != "laz" && ext != "xyz" && ext != "pts" && ext != "json")
+        if (ext != "las" && ext != "laz" && ext != "xyz" && ext != "pts" && ext != "json" &&
+            ext != "ply" && ext != "pcd" && ext != "c3db" && ext != "c3ptx" &&
+            ext != "sbf" && ext != "srf" && ext != "smf")
             return WriteResult::FILE_NOT_HANDLED;
 
         PointsCollector collector;
@@ -364,6 +372,16 @@ public:
                 exportXyz(document, fileName, exportOptions.readOptions, skipped);
             else if (ext == "pts")
                 exportPts(document, fileName, exportOptions.readOptions, skipped);
+            else if (ext == "ply")
+                exportPly(document, fileName, exportOptions, skipped);
+            else if (ext == "pcd")
+                exportPcd(document, fileName, exportOptions, skipped);
+            else if (ext == "c3db" || ext == "c3ptx")
+                exportEdgeWise(document, fileName, exportOptions, skipped);
+            else if (ext == "sbf")
+                exportSbf(document, fileName, exportOptions, skipped);
+            else if (ext == "srf" || ext == "smf")
+                exportPinPoint(document, fileName, exportOptions, skipped);
             else
             {
                 long long maxSamples = 0;

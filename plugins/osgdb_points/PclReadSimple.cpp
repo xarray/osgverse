@@ -900,13 +900,13 @@ public:
                 if ((pointIndex - 1) % (long long)step != 0) continue;
                 const unsigned char* record = &rawBuffer[p * (size_t)recordSize];
 
-                float x = readF32(record, _header.bigEndian);
-                float y = readF32(record + 4, _header.bigEndian);
-                float z = readF32(record + 8, _header.bigEndian);
+                float x = readF32(record, !_header.bigEndian);
+                float y = readF32(record + 4, !_header.bigEndian);
+                float z = readF32(record + 8, !_header.bigEndian);
                 if (!finite((double)x) || !finite((double)y) || !finite((double)z)) continue;
 
                 for (int s = 0; s < _header.sfCount; ++s)
-                    scalarBuffer[s] = readF32(record + 12 + s * 4, _header.bigEndian);
+                    scalarBuffer[s] = readF32(record + 12 + s * 4, !_header.bigEndian);
 
                 Point point;
                 point.position = Vec3(x, y, z);
