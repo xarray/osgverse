@@ -1,4 +1,5 @@
 #include "PclRead.h"
+#include "PclSupport.h"
 
 #include <algorithm>
 #include <sstream>
@@ -251,17 +252,111 @@ bool isXyzHeader(const std::vector<unsigned char>& data, const std::string& ext)
     }
     return true;
 }
+bool isCcBinStructure(const std::vector<unsigned char>& data, size_t fileSize)
+{
+    if (data.size() < 24 || fileSize < 24) return false;
+    if (!startsWith(std::string((const char*)&data[0], 4), "CCB2")) return false;
+
+    uint32_t entityType = readU32(&data[8], true);
+    uint32_t zero = readU32(&data[12], true);
+    if (entityType != 257 && entityType != 1) return false;
+    if (zero != 0) return false;
+    uint32_t nameLength = readU32(&data[20], false);
+    return nameLength == 0xffffffff || (nameLength <= 2048 && (nameLength % 2) == 0);
+}
+
+bool isPtgBinary(const std::vector<unsigned char>& data)
+{
+    return data.size() >= 8 && data[0] == 'P' && data[1] == 'T' && data[2] == 'G' &&
+           data[3] == '\0' && readU32(&data[4], true) == 0x928fa3c7u;
+}
+
+bool isPtgIndex(const std::vector<unsigned char>& data)
+{
+    if (data.empty()) return false;
+    if (std::find(data.begin(), data.end(), '\0') != data.end()) return false;
+    std::string text((const char*)&data[0], data.size());
+    std::string first = trim(text.substr(0, text.find('\n')));
+    if (startsWith(first, "PTG index")) return true;
+    if (first.empty()) return false;
+    std::vector<std::string> lines = splitWhitespace(text);
+    for (size_t i = 0; i < lines.size(); ++i)
+        if (!endsWithIgnoreCase(lines[i], ".ptg")) return false;
+    return true;
+}
+
+bool isSbfDataHeader(const std::vector<unsigned char>& data, size_t fileSize,
+                     const std::string& extension)
+{
+    if (data.size() < 12) return false;
+    if (data[0] == '[' && startsWith(std::string((const char*)&data[0], data.size()), "[SBF]"))
+        return true;
+    if (data[0] != 0x2a || data[1] != 0x2a) return false;
+
+    uint64_t countBE = readU64(&data[2], false);
+    uint16_t fieldsBE = readU16(&data[10], false);
+    uint64_t countLE = readU64(&data[2], true);
+    uint16_t fieldsLE = readU16(&data[10], true);
+    if (fieldsBE > 1024 || fieldsLE > 1024) return false;
+    uint64_t beSize = 64 + countBE * (uint64_t)(12 + 4 * fieldsBE);
+    uint64_t leSize = 64 + countLE * (uint64_t)(12 + 4 * fieldsLE);
+    if ((uint64_t)fileSize == beSize || (uint64_t)fileSize == leSize) return true;
+    if ((extension == ".data" || extension == ".sbf") && countBE > 0 &&
+        beSize < (uint64_t)fileSize) return true;
+    return false;
+}
+
+FileKind detectLeicaKind(std::istream& stream, const std::string& extension)
+{
+    const size_t FooterSize = 32;
+    stream.seekg(0, std::ios::end);
+    std::streamoff length = stream.tellg();
+    stream.seekg(0, std::ios::beg);
+    if (length > (std::streamoff)FooterSize)
+    {
+        std::vector<unsigned char> footer(FooterSize);
+        stream.seekg(length - (std::streamoff)FooterSize, std::ios::beg);
+        if (stream.read((char*)&footer[0], FooterSize))
+        {
+            std::string text((const char*)&footer[0], 19);
+            if (text == "Leica Project File ")
+                return footer[19] == '*' ? FileKind::LeicaLgs : FileKind::LeicaLgsx;
+        }
+        stream.seekg(0, std::ios::beg);
+    }
+    return extension == ".lgs" ? FileKind::LeicaLgs : FileKind::LeicaLgsx;
+}
 }
 
 FileKind detectKind(std::istream& stream, const std::string& extension)
 {
     std::string ext = normalizeExtension(extension);
+    stream.seekg(0, std::ios::end);
+    std::streamoff streamSize = stream.tellg();
+    size_t fileSize = streamSize > 0 ? (size_t)streamSize : 0;
     std::vector<unsigned char> data(DetectBufferSize);
     stream.seekg(0, std::ios::beg);
     stream.read((char*)&data[0], data.size());
     size_t length = (size_t)stream.gcount();
     data.resize(length);
     stream.seekg(0, std::ios::beg);
+
+    if (isCcBinStructure(data, fileSize)) return FileKind::CcBin;
+    if (isPtgBinary(data) || (ext == ".ptg" && isPtgIndex(data))) return FileKind::LeicaPtg;
+    if (startsWith(std::string((const char*)&data[0], std::min(length, (size_t)16)), "wild::geosystems"))
+        return detectLeicaKind(stream, ext);
+    if (startsWith(std::string((const char*)&data[0], std::min(length, (size_t)5)), "ADOCT"))
+        return FileKind::RecapScan;
+    if (length >= 8 && data[0] == 0xd0 && data[1] == 0xcf && data[2] == 0x11 &&
+        data[3] == 0xe0 && data[4] == 0xa1 && data[5] == 0xb1 && data[6] == 0x1a &&
+        data[7] == 0xe1 && ext == ".fls") return FileKind::FaroFls;
+    if (startsWith(std::string((const char*)&data[0], std::min(length, (size_t)4)), "PK\x03\x04") &&
+        ext == ".rcp") return FileKind::RecapProject;
+    if (startsWith(std::string((const char*)&data[0], std::min(length, (size_t)1)), "{") &&
+        (ext == ".smf" || ext == ".srf")) return FileKind::PinPoint;
+    if (ext == ".c3db" || ext == ".c3ptx") return FileKind::EdgeWise;
+    std::string textHead((const char*)&data[0], std::min(length, (size_t)16));
+    if (startsWith(textHead, "2\r\n _Tr") || startsWith(textHead, "_Tree")) return FileKind::EdgeWise;
 
     if (startsWith(std::string((const char*)&data[0], std::min(length, (size_t)4)), "LASF"))
     {
@@ -273,12 +368,21 @@ FileKind detectKind(std::istream& stream, const std::string& extension)
     if (isPcdHeader(data)) return FileKind::Pcd;
     if (isPlyHeader(data)) return FileKind::Ply;
     if (isPtsHeader(data, ext)) return FileKind::Pts;
+    if (isSbfDataHeader(data, fileSize, ext)) return FileKind::Sbf;
     if (isXyzHeader(data, ext)) return FileKind::Xyz;
     return FileKind::Unknown;
 }
 
 FileKind detectKind(const std::string& path)
 {
+    if (directoryExists(path))
+    {
+        if (pathExists(joinPath(path, "Scans/1/Params"))) return FileKind::FaroFls;
+        if (pathExists(joinPath(path, "ScanProject.json")) ||
+            !listFiles(path, ".smf", 1, 1).empty() || !listFiles(path, ".srf", 1, 1).empty())
+            return FileKind::PinPoint;
+        throw PclError("Unsupported or unrecognized point cloud directory: " + path);
+    }
     if (!fileExists(path)) throw PclError("Point cloud file not found: " + path);
     std::ifstream in(path.c_str(), std::ios::in | std::ios::binary);
     if (!in) throw PclError("Cannot open point cloud file: " + path);
@@ -306,6 +410,16 @@ Document open(const std::string& path, const ReadOptions& options)
     case FileKind::Pts: return openPts(path, options);
     case FileKind::Ply: return openPly(path, options);
     case FileKind::Pcd: return openPcd(path, options);
+    case FileKind::RecapScan: return openRecapScan(path, options);
+    case FileKind::RecapProject: return openRecapProject(path, options);
+    case FileKind::LeicaLgs: return openLeicaLgs(path, options);
+    case FileKind::LeicaLgsx: return openLeicaLgsx(path, options);
+    case FileKind::LeicaPtg: return openLeicaPtg(path, options);
+    case FileKind::FaroFls: return openFaro(path, options);
+    case FileKind::PinPoint: return openPinPoint(path, options);
+    case FileKind::EdgeWise: return openEdgeWise(path, options);
+    case FileKind::Sbf: return openSbf(path, options);
+    case FileKind::CcBin: return openCcBin(path, options);
     default: break;
     }
     throw PclError("Unsupported or unrecognized point cloud file: " + path);

@@ -15,6 +15,16 @@ Document openXyz(const std::string& path, const ReadOptions& options);
 Document openPts(const std::string& path, const ReadOptions& options);
 Document openPly(const std::string& path, const ReadOptions& options);
 Document openPcd(const std::string& path, const ReadOptions& options);
+Document openRecapScan(const std::string& path, const ReadOptions& options);
+Document openRecapProject(const std::string& path, const ReadOptions& options);
+Document openLeicaLgs(const std::string& path, const ReadOptions& options);
+Document openLeicaLgsx(const std::string& path, const ReadOptions& options);
+Document openLeicaPtg(const std::string& path, const ReadOptions& options);
+Document openFaro(const std::string& path, const ReadOptions& options);
+Document openPinPoint(const std::string& path, const ReadOptions& options);
+Document openEdgeWise(const std::string& path, const ReadOptions& options);
+Document openSbf(const std::string& path, const ReadOptions& options);
+Document openCcBin(const std::string& path, const ReadOptions& options);
 }
 
 #endif

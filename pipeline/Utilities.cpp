@@ -355,6 +355,17 @@ namespace osgVerse
         regObject->addFileExtensionAlias("csv", "verse_points");
         regObject->addFileExtensionAlias("pts", "verse_points");
         regObject->addFileExtensionAlias("pcd", "verse_points");
+        regObject->addFileExtensionAlias("rcs", "verse_points");
+        regObject->addFileExtensionAlias("rcp", "verse_points");
+        regObject->addFileExtensionAlias("lgs", "verse_points");
+        regObject->addFileExtensionAlias("lgsx", "verse_points");
+        regObject->addFileExtensionAlias("ptg", "verse_points");
+        regObject->addFileExtensionAlias("fls", "verse_points");
+        regObject->addFileExtensionAlias("srf", "verse_points");
+        regObject->addFileExtensionAlias("smf", "verse_points");
+        regObject->addFileExtensionAlias("c3db", "verse_points");
+        regObject->addFileExtensionAlias("c3ptx", "verse_points");
+        regObject->addFileExtensionAlias("sbf", "verse_points");
         regObject->addFileExtensionAlias("fbx", "verse_fbx");
         regObject->addFileExtensionAlias("vdb", "verse_vdb");
         regObject->addFileExtensionAlias("gltf", "verse_gltf");

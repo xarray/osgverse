@@ -37,6 +37,14 @@ ReadOptions optionsFromOSG(const osgDB::Options* options)
     if (!value.empty()) result.textCommentPrefix = value;
     value = options->getPluginStringData("TextCoordinateScale");
     if (!value.empty()) result.textCoordinateScale = std::atof(value.c_str());
+    value = options->getPluginStringData("Strict");
+    result.strict = (value == "1" || lowerCase(value) == "true");
+    value = options->getPluginStringData("ExcludeFilteredPoints");
+    result.excludeFilteredPoints = (value == "1" || lowerCase(value) == "true");
+    value = options->getPluginStringData("EdgeWiseCoordinateScale");
+    if (!value.empty()) result.edgeWiseCoordinateScale = std::atof(value.c_str());
+    value = options->getPluginStringData("MaxCoordinateMagnitude");
+    if (!value.empty()) result.maxCoordinateMagnitude = std::atof(value.c_str());
     return result;
 }
 
@@ -279,6 +287,19 @@ public:
         supportsExtension("ply", "Stanford PLY point cloud");
         supportsExtension("pcd", "Point Cloud Library PCD point cloud");
         supportsExtension("json", "Point cloud metadata JSON");
+        supportsExtension("rcs", "Autodesk ReCap scan");
+        supportsExtension("rcp", "Autodesk ReCap project");
+        supportsExtension("lgs", "Leica Cyclone LGS project");
+        supportsExtension("lgsx", "Leica Cyclone LGSx project");
+        supportsExtension("ptg", "Leica Cyclone PTG point grid");
+        supportsExtension("fls", "FARO FLS scan");
+        supportsExtension("srf", "PinPoint project manifest");
+        supportsExtension("smf", "PinPoint scan manifest");
+        supportsExtension("c3db", "EdgeWise cluster database");
+        supportsExtension("c3ptx", "EdgeWise cluster file");
+        supportsExtension("sbf", "SBF point cloud companion header");
+        supportsExtension("data", "SBF binary point cloud data");
+        supportsExtension("bin", "CloudCompare CC BIN point cloud");
         supportsOption("MaxPoints=<n>", "Maximum number of points to read");
         supportsOption("SubsampleStep=<n>", "Read every n-th point");
         supportsOption("NoTransform=1", "Keep coordinates in the file's own system");
@@ -287,6 +308,10 @@ public:
         supportsOption("PointFormat=2|6|7|8", "LAS point format when writing");
         supportsOption("Scale=<v>", "LAS coordinate scale when writing");
         supportsOption("Offset=<x> <y> <z>", "LAS coordinate offset when writing");
+        supportsOption("Strict=1", "Reject incomplete Leica/PinPoint point data");
+        supportsOption("ExcludeFilteredPoints=1", "Exclude PinPoint filtered points");
+        supportsOption("EdgeWiseCoordinateScale=<v>", "EdgeWise cluster coordinate scale");
+        supportsOption("MaxCoordinateMagnitude=<v>", "PinPoint coordinate plausibility limit");
     }
 
     virtual const char* className() const { return "[osgVerse] Point Cloud Reader/Writer"; }

@@ -43,6 +43,10 @@
 - 验证：compat 编译通过，`osgdb_verse_ept`/`osgVersePipeline` 回归编译通过；`work/verify_points.ps1` 6 种读样本 + 5 种写格式 + LAS/LAZ 回读（3 点/颜色一致）全通过。laszip 两个坑：零初始化 header 交给 `laszip_set_header` 会在 `laszip_open_writer` 崩溃（改用内部 header 指针）；`laszip_update_inventory` 会把头部点数覆写为 1（已移除）。
 - 剩余 PclIO 格式（E57/ReCap/Leica/FARO/PinPoint/EdgeWise/SBF/CC BIN/PTG/3D Tiles）转为新 TODO 行；`osgdb_ept`/`osgdb_potree` 保持原样，不再重复注册 EPT/Potree 格式。
 
+#### 更新说明（2026-12-09，点云插件第二批）
+- 在 `plugins/osgdb_points` 完成 ReCap（`.rcs`/`.rcp`）、Leica（老式 `.lgs`/`.lgsx`/`.ptg`）、FARO（`.fls` OLE2 与工程目录、gzip/delta 半平面）、PinPoint（`.srf`/`.smf` 清单 + packed/table 通道 + Snappy）、EdgeWise（`.c3db`/`.c3ptx`）、SBF、CC BIN；新增 `PclSupport` 统一 SafePath、ZIP/DEFLATE/gzip、zstd、Snappy 辅助，`pipeline/Utilities.cpp` 注册第二批扩展名别名。E57 与 3D Tiles 按用户要求留到下一步。
+- 验证：compat 下 `osgdb_verse_points`/`osgVersePipeline`/`osgVerseReaderWriter` 编译通过；`work/verify_points_batch2.py` 12/12 合成用例读回通过（含 RCS/RCP 变换、PTG 矩阵、老式 LGS 体素中心、LGSx 平面与 v22 解码路径、SBF 全局变换、CC BIN 八面体法线、FARO OLE2 与目录布局、PinPoint Snappy 通道）；第一批 `work/verify_points.ps1` 回归通过。
+
 #### 更新说明（2026-12-08，Valdrada 近平面与斑马线）
 - **近距离地面裁切**：根因不是单次相机投影，而是管线的全局 near/far 每帧重算并覆盖 stage 投影；旧 near/far ratio 在低机位把近平面推到十几米，前景地面被直线切掉。修复在 `setupStandardPipeline()` 之前给主相机装 `MinimumNearClamp`，由 `DeferredRenderCallback` 在每帧全局计算里保留最小 near；默认 0.05 m，`--near-plane N` 可调，`--near-plane 0` 复现旧行为。A/B 机位公园低视角（eye z=8）：新行为地面连续到底，旧行为画面下部出现笔直切断线并露出底面。
 - **路口白色网格**：数据集本身已把斑马线烘焙进地面 soup；`makeGroundProps()` 又按道路边界生成一套程序化斑马线，多节点/多方向叠加后与烘焙线组成白色网格。修复默认不再生成程序化斑马线，仅保留树池；旧层移入显式 A/B 开关 `--synthetic-crosswalks`。街口对照：默认只显示原有平行斑马线，开关打开可复现叠加网格。
@@ -124,8 +128,9 @@
 | 编译 |  | 新增 |  | P2.3 | Docker 自动编译依赖库、OSG 与 osgVerse 多版本程序包 | 未开始 |
 | 渲染 | pipeline | 新增 |  | P2.3 | 间接光回退链第二级：探针 GI（DDGI 风格） | 回退链插槽已在 tonemapping 落地（screen-space → IBL），探针用于覆盖率低的像素替代/增强 IBL 漫反射回退 |
 | 插件 | osgdb_odbc | 优化 |  | P2.3 | 空间数据库连接器（PostGIS/Oracle Spatial/DB2/SAP HANA/SQL Server） | 扩展现有 ODBC 插件，通过各库 `ST_AsBinary`/`SDO_UTIL.TO_WKBGEOMETRY` 等取 WKB/EWKB 并转 FeatureCollection，运行时用各家 ODBC 驱动；不引入各数据库 SDK，PostGIS 可选 libpq（小） |
-| 插件 | osgdb_points | 新增 |  | P2.3 | E57 点云读取（并入 PclIO 第二批） | 原计划新建 `osgdb_e57/mini_e57`；2026-12-07 起统一由 `osgdb_points` 承接，移植 `PclIO/Formats/E57/E57Document.cs` 与 `E57PacketReader.cs`：XML 头（禁 DTD）+ 位包 Cartesian/球坐标 + 8/16 位颜色与强度 + 有效性标志，不做全景图；沿用 PclIO 的 XML 32MiB/深度 64/元素数上限，不引入 libE57Format |
-| 插件 | osgdb_points | 新增 |  | P2.4 | PclIO 剩余格式移植（第二批）：ReCap `.rcs`/`.rcp`、Leica `.lgs`/`.lgsx`/`.ptg`、FARO `.fls`、PinPoint `.srf`/`.smf`、EdgeWise `.c3db`/`.c3ptx`、SBF、CC BIN、3D Tiles `.pnts`/`.glb`/`tileset.json` | 首批（LAS/LAZ/XYZ/PTS/PLY/PCD）已于 2026-12-07 落地；其余按 `TODO/PclIO`（MIT）各 `*Document.cs`/`*Scan.cs` 逐格式移植到 `plugins/osgdb_points/`，保留其 Limits、数据过滤与路径包含规则（引用文件不得越出项目目录）；`osgdb_ept`/`osgdb_potree` 不动，EPT/Potree/COPC 不在新插件重复注册 |
+| 插件 | osgdb_points | 新增 |  | P2.5 | E57 点云读取（第二批完成后下一步） | 原计划新建 `osgdb_e57/mini_e57`；统一由 `osgdb_points` 承接，移植 `PclIO/Formats/E57/E57Document.cs` 与 `E57PacketReader.cs`：XML 头（禁 DTD）+ 位包 Cartesian/球坐标 + 8/16 位颜色与强度 + 有效性标志，不做全景图；沿用 PclIO 的 XML 32MiB/深度 64/元素数上限，不引入 libE57Format |
+| 插件 | osgdb_points | 新增 | 100% | P2.4 | PclIO 第二批格式移植：ReCap `.rcs`/`.rcp`、Leica `.lgs`/`.lgsx`/`.ptg`、FARO `.fls`、PinPoint `.srf`/`.smf`、EdgeWise `.c3db`/`.c3ptx`、SBF、CC BIN | 2026-12-09 完成：按 `TODO/PclIO`（MIT）各 `*Document.cs`/`*Scan.cs` 移植，保留 Limits、过滤与 SafePath 词法包含；复用仓库 zstd/zlib、rapidxml/rapidjson，不引入新依赖；`work/verify_points_batch2.py` 12/12 合成用例通过。E57 与 3D Tiles 另列下一步；`osgdb_ept`/`osgdb_potree` 不动 |
+| 插件 | osgdb_points | 新增 |  | P2.5 | 3D Tiles 点云读取（第二批完成后下一步） | 移植 `PclIO/Formats/Tiles3d` 的 `.pnts`/`.glb`/`tileset.json` 点云路径；注意与现有 `osgdb_3dtiles` 的网格/场景职责边界，避免重复注册冲突 |
 | 数据读写 | readerwriter | 优化 |  | P2.3 | 倾斜摄影重新切块（更小三角预算）+ Draco 重导入 | 当前叶子 10-14 万三角形，建议 1-2 万并增加层数 |
 | 模型/动画 | animation | 新增 |  | P2.4 | PhysX 刚体、步行漫游与驾驶 | 当前是 Bullet 路线，未见 PhysX 接入 |
 | 脚本 | script | 新增 |  | P2.4 | SWIG 接入 C# 和 Python | 明确未开始；无 .i 文件与构建集成，`swig_interface_test.cpp` 实为 wrapper 序列化测试，命名易误导 |

@@ -22,7 +22,17 @@ enum class FileKind
     Pts,
     Xyz,
     Laz,
-    Copc
+    Copc,
+    RecapScan,
+    RecapProject,
+    LeicaLgs,
+    LeicaLgsx,
+    LeicaPtg,
+    FaroFls,
+    PinPoint,
+    EdgeWise,
+    Sbf,
+    CcBin
 };
 
 class PclError : public std::runtime_error
@@ -37,6 +47,10 @@ struct Vec3
     Vec3() : x(0.0), y(0.0), z(0.0) {}
     Vec3(double vx, double vy, double vz) : x(vx), y(vy), z(vz) {}
     bool isZero() const { return x == 0.0 && y == 0.0 && z == 0.0; }
+    Vec3 operator+(const Vec3& v) const { return Vec3(x + v.x, y + v.y, z + v.z); }
+    Vec3 operator-(const Vec3& v) const { return Vec3(x - v.x, y - v.y, z - v.z); }
+    Vec3 operator*(double s) const { return Vec3(x * s, y * s, z * s); }
+    Vec3 operator/(double s) const { return Vec3(x / s, y / s, z / s); }
 };
 
 struct Color
@@ -85,34 +99,57 @@ struct Point
 
 struct Transform
 {
-    Vec3 translation, scale;
+    Vec3 translation, rotation, scale;
     double matrix[16];
+    double uniformScaleDivisor;
     bool hasMatrix;
-    Transform() : scale(1.0, 1.0, 1.0), hasMatrix(false)
+    Transform() : scale(1.0, 1.0, 1.0), uniformScaleDivisor(1.0), hasMatrix(false)
     {
         for (int i = 0; i < 16; ++i) matrix[i] = (i % 5 == 0) ? 1.0 : 0.0;
     }
     bool isIdentity() const
     {
+        if (uniformScaleDivisor != 1.0) return false;
         if (hasMatrix)
         {
             for (int i = 0; i < 16; ++i)
                 if (matrix[i] != (i % 5 == 0 ? 1.0 : 0.0)) return false;
-            return true;
+            return translation.isZero() && rotation.isZero();
         }
-        return translation.isZero() && scale.x == 1.0 && scale.y == 1.0 && scale.z == 1.0;
+        return translation.isZero() && rotation.isZero() && scale.x == 1.0 &&
+               scale.y == 1.0 && scale.z == 1.0;
     }
     Vec3 apply(const Vec3& v) const
     {
         if (hasMatrix)
         {
             const double* m = matrix;
-            return Vec3(v.x*m[0] + v.y*m[1] + v.z*m[2] + m[3],
-                        v.x*m[4] + v.y*m[5] + v.z*m[6] + m[7],
-                        v.x*m[8] + v.y*m[9] + v.z*m[10] + m[11]);
+            double x = v.x*m[0] + v.y*m[1] + v.z*m[2] + m[3];
+            double y = v.x*m[4] + v.y*m[5] + v.z*m[6] + m[7];
+            double z = v.x*m[8] + v.y*m[9] + v.z*m[10] + m[11];
+            if (uniformScaleDivisor != 1.0)
+                return Vec3(x, y, z) / uniformScaleDivisor + translation;
+            return Vec3(x, y, z);
         }
+        if (uniformScaleDivisor != 1.0) return v / uniformScaleDivisor + translation;
         return Vec3(v.x*scale.x + translation.x, v.y*scale.y + translation.y,
                     v.z*scale.z + translation.z);
+    }
+    Vec3 applyVector(const Vec3& v) const
+    {
+        double sign = uniformScaleDivisor < 0.0 ? -1.0 : 1.0;
+        if (hasMatrix)
+        {
+            const double* m = matrix;
+            Vec3 result(v.x*m[0] + v.y*m[1] + v.z*m[2],
+                        v.x*m[4] + v.y*m[5] + v.z*m[6],
+                        v.x*m[8] + v.y*m[9] + v.z*m[10]);
+            double length = std::sqrt(result.x*result.x + result.y*result.y + result.z*result.z);
+            return length > 0.0 ? result * (sign / length) : v;
+        }
+        Vec3 result(v.x*scale.x, v.y*scale.y, v.z*scale.z);
+        double length = std::sqrt(result.x*result.x + result.y*result.y + result.z*result.z);
+        return length > 0.0 ? result * (sign / length) : v;
     }
 };
 
@@ -120,11 +157,13 @@ struct ReadOptions
 {
     long long maxPoints;
     unsigned int subsampleStep;
-    bool applyTransform, strict;
+    bool applyTransform, strict, excludeFilteredPoints;
     std::string textColumns, textDelimiter, textCommentPrefix;
     double textCoordinateScale;
+    double edgeWiseCoordinateScale, maxCoordinateMagnitude;
     ReadOptions() : maxPoints(-1), subsampleStep(1), applyTransform(true), strict(false),
-                    textCommentPrefix("#"), textCoordinateScale(1.0) {}
+                    excludeFilteredPoints(false), textCommentPrefix("#"), textCoordinateScale(1.0),
+                    edgeWiseCoordinateScale(0.128 / 32768.0), maxCoordinateMagnitude(5000.0) {}
 };
 
 struct Scan
