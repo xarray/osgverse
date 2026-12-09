@@ -1,15 +1,23 @@
 #include <osg/Geode>
 #include <osg/Geometry>
+#include <osg/Group>
+#include <osg/Image>
 #include <osg/MatrixTransform>
 #include <osg/NodeVisitor>
 #include <osg/PrimitiveSet>
+#include <osg/Quat>
+#include <osg/StateSet>
+#include <osg/Texture2D>
 #include <osg/Version>
 #include <osgDB/FileNameUtils>
 #include <osgDB/Options>
+#include <osgDB/ReadFile>
 #include <osgDB/Registry>
 #include <osg/io_utils>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -45,6 +53,8 @@ ReadOptions optionsFromOSG(const osgDB::Options* options)
     if (!value.empty()) result.edgeWiseCoordinateScale = std::atof(value.c_str());
     value = options->getPluginStringData("MaxCoordinateMagnitude");
     if (!value.empty()) result.maxCoordinateMagnitude = std::atof(value.c_str());
+    value = options->getPluginStringData("PanoramaRadius");
+    if (!value.empty()) result.panoramaRadius = std::atof(value.c_str());
     return result;
 }
 
@@ -217,61 +227,184 @@ protected:
     osg::Matrixd _matrix;
 };
 
-osg::Node* buildScene(const Document& document, const ReadOptions& options)
+osg::Node* createPanoramaNode(const Panorama& panorama, double radius)
 {
-    std::vector<Point> points;
-    document.readAllPoints(points, options);
-    if (points.empty()) return NULL;
+    osg::ref_ptr<osg::Image> image;
+    if (panorama.imageType == "rgb8" && !panorama.imageData.empty() &&
+        panorama.width > 0 && panorama.height > 0)
+    {
+        image = new osg::Image;
+        image->setImage(panorama.width, panorama.height, 1, GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE,
+                        (unsigned char*)&panorama.imageData[0], osg::Image::NO_DELETE, 1);
+        image->setOrigin(osg::Image::TOP_LEFT);
+    }
+    else if (!panorama.imageData.empty())
+    {
+        std::string extension = (panorama.imageType == "png") ? "png" : "jpg";
+        const char* tempDirectory = std::getenv("TEMP");
+        if (!tempDirectory) tempDirectory = std::getenv("TMP");
+        if (!tempDirectory) tempDirectory = ".";
+        std::ostringstream name;
+        name << "verse_panorama_" << std::chrono::steady_clock::now().time_since_epoch().count()
+             << "." << extension;
+        std::string tempPath = std::string(tempDirectory) + "/" + name.str();
+        FILE* file = std::fopen(tempPath.c_str(), "wb");
+        if (file)
+        {
+            std::fwrite(&panorama.imageData[0], 1, panorama.imageData.size(), file);
+            std::fclose(file);
+            image = osgDB::readImageFile(tempPath);
+            std::remove(tempPath.c_str());
+            if (image.valid()) image->setOrigin(osg::Image::TOP_LEFT);
+        }
+    }
+    if (!image.valid() && !panorama.imagePath.empty())
+        image = osgDB::readImageFile(panorama.imagePath);
+    if (!image.valid()) return NULL;
 
+    const int longitudeSegments = 64;
+    const int latitudeSegments = 32;
+    const double Pi = 3.14159265358979323846;
     osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
     osg::ref_ptr<osg::Vec3Array> normals = new osg::Vec3Array;
-    osg::ref_ptr<osg::Vec4ubArray> colors = new osg::Vec4ubArray;
-    vertices->reserve(points.size()); normals->reserve(points.size()); colors->reserve(points.size());
-    bool hasColors = false, hasNormals = false;
-    for (size_t i = 0; i < points.size(); ++i)
+    osg::ref_ptr<osg::Vec2Array> texcoords = new osg::Vec2Array;
+    for (int lat = 0; lat <= latitudeSegments; ++lat)
     {
-        const Point& point = points[i];
-        vertices->push_back(osg::Vec3((float)point.position.x, (float)point.position.y,
-                                      (float)point.position.z));
-        if (point.hasColor)
+        double v = (double)lat / (double)latitudeSegments;
+        double phi = -Pi * 0.5 + v * Pi;
+        for (int lon = 0; lon <= longitudeSegments; ++lon)
         {
-            hasColors = true;
-            colors->push_back(osg::Vec4ub(point.color.r, point.color.g, point.color.b, point.color.a));
+            double u = (double)lon / (double)longitudeSegments;
+            double theta = -Pi + u * 2.0 * Pi;
+            osg::Vec3d direction(std::cos(phi) * std::sin(theta),
+                                 std::cos(phi) * std::cos(theta), std::sin(phi));
+            vertices->push_back(osg::Vec3(direction * radius));
+            normals->push_back(osg::Vec3(-direction));
+            texcoords->push_back(osg::Vec2((float)u, (float)v));
         }
-        if (point.hasNormal)
+    }
+    osg::ref_ptr<osg::DrawElementsUInt> indices = new osg::DrawElementsUInt(GL_TRIANGLES);
+    for (int lat = 0; lat < latitudeSegments; ++lat)
+    {
+        for (int lon = 0; lon < longitudeSegments; ++lon)
         {
-            hasNormals = true;
-            normals->push_back(osg::Vec3((float)point.normal.x, (float)point.normal.y,
-                                         (float)point.normal.z));
+            unsigned int a = (unsigned int)(lat * (longitudeSegments + 1) + lon);
+            unsigned int b = a + 1;
+            unsigned int c = a + (unsigned int)longitudeSegments + 1;
+            unsigned int d = c + 1;
+            indices->push_back(a); indices->push_back(c); indices->push_back(b);
+            indices->push_back(b); indices->push_back(c); indices->push_back(d);
         }
     }
 
     osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
-    geometry->setName(document.filePath);
+    geometry->setName("Panorama_" + panorama.id);
     geometry->setUseDisplayList(false);
     geometry->setUseVertexBufferObjects(true);
     geometry->setVertexArray(vertices.get());
-#if OSG_VERSION_GREATER_THAN(3, 1, 8)
-    if (hasColors && colors->size() == vertices->size())
-        geometry->setColorArray(colors.get(), osg::Array::BIND_PER_VERTEX);
-    if (hasNormals && normals->size() == vertices->size())
-        geometry->setNormalArray(normals.get(), osg::Array::BIND_PER_VERTEX);
-#else
-    if (hasColors && colors->size() == vertices->size())
-    {
-        geometry->setColorArray(colors.get());
-        geometry->setColorBinding(osg::Geometry::BIND_PER_VERTEX);
-    }
-    if (hasNormals && normals->size() == vertices->size())
-    {
-        geometry->setNormalArray(normals.get());
-        geometry->setNormalBinding(osg::Geometry::BIND_PER_VERTEX);
-    }
-#endif
-    geometry->addPrimitiveSet(new osg::DrawArrays(GL_POINTS, 0, (GLsizei)vertices->size()));
+    geometry->setNormalArray(normals.get(), osg::Array::BIND_PER_VERTEX);
+    geometry->setTexCoordArray(0, texcoords.get());
+    geometry->addPrimitiveSet(indices.get());
+
+    osg::ref_ptr<osg::Texture2D> texture = new osg::Texture2D(image.get());
+    texture->setWrap(osg::Texture::WRAP_S, osg::Texture::CLAMP_TO_EDGE);
+    texture->setWrap(osg::Texture::WRAP_T, osg::Texture::CLAMP_TO_EDGE);
+    texture->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR);
+    texture->setFilter(osg::Texture::MAG_FILTER, osg::Texture::LINEAR);
+    osg::ref_ptr<osg::StateSet> stateset = new osg::StateSet;
+    stateset->setTextureAttributeAndModes(0, texture.get(), osg::StateAttribute::ON);
+    stateset->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
+    stateset->setUserValue("VersePanoramaId", panorama.id);
+    stateset->setUserValue("VersePanoramaProjection", panorama.projection);
+    stateset->setUserValue("VersePanoramaImageType", panorama.imageType);
+    stateset->setUserValue("VersePanoramaPosition", osg::Vec3d(panorama.position.x,
+                          panorama.position.y, panorama.position.z));
+    stateset->setUserValue("VersePanoramaQuaternion", osg::Vec4d(panorama.quaternion[0],
+                          panorama.quaternion[1], panorama.quaternion[2], panorama.quaternion[3]));
+    geometry->setStateSet(stateset.get());
+
     osg::ref_ptr<osg::Geode> geode = new osg::Geode;
+    geode->setName(panorama.name.empty() ? std::string("Panorama") : panorama.name);
     geode->addDrawable(geometry.get());
-    return geode.release();
+    osg::Quat rotation(panorama.quaternion[1], panorama.quaternion[2],
+                       panorama.quaternion[3], panorama.quaternion[0]);
+    osg::MatrixTransform* transform = new osg::MatrixTransform;
+    transform->setMatrix(osg::Matrixd::rotate(rotation) *
+                         osg::Matrixd::translate(panorama.position.x, panorama.position.y,
+                                                 panorama.position.z));
+    transform->addChild(geode.get());
+    return transform;
+}
+
+osg::Node* buildScene(const Document& document, const ReadOptions& options)
+{
+    std::vector<Point> points;
+    document.readAllPoints(points, options);
+    if (points.empty() && document.panoramas.empty()) return NULL;
+
+    osg::ref_ptr<osg::Group> root = new osg::Group;
+    root->setName(document.filePath);
+    if (!points.empty())
+    {
+        osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
+        osg::ref_ptr<osg::Vec3Array> normals = new osg::Vec3Array;
+        osg::ref_ptr<osg::Vec4ubArray> colors = new osg::Vec4ubArray;
+        vertices->reserve(points.size()); normals->reserve(points.size()); colors->reserve(points.size());
+        bool hasColors = false, hasNormals = false;
+        for (size_t i = 0; i < points.size(); ++i)
+        {
+            const Point& point = points[i];
+            vertices->push_back(osg::Vec3((float)point.position.x, (float)point.position.y,
+                                          (float)point.position.z));
+            if (point.hasColor)
+            {
+                hasColors = true;
+                colors->push_back(osg::Vec4ub(point.color.r, point.color.g, point.color.b, point.color.a));
+            }
+            if (point.hasNormal)
+            {
+                hasNormals = true;
+                normals->push_back(osg::Vec3((float)point.normal.x, (float)point.normal.y,
+                                             (float)point.normal.z));
+            }
+        }
+
+        osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
+        geometry->setName(document.filePath);
+        geometry->setUseDisplayList(false);
+        geometry->setUseVertexBufferObjects(true);
+        geometry->setVertexArray(vertices.get());
+#if OSG_VERSION_GREATER_THAN(3, 1, 8)
+        if (hasColors && colors->size() == vertices->size())
+            geometry->setColorArray(colors.get(), osg::Array::BIND_PER_VERTEX);
+        if (hasNormals && normals->size() == vertices->size())
+            geometry->setNormalArray(normals.get(), osg::Array::BIND_PER_VERTEX);
+#else
+        if (hasColors && colors->size() == vertices->size())
+        {
+            geometry->setColorArray(colors.get());
+            geometry->setColorBinding(osg::Geometry::BIND_PER_VERTEX);
+        }
+        if (hasNormals && normals->size() == vertices->size())
+        {
+            geometry->setNormalArray(normals.get());
+            geometry->setNormalBinding(osg::Geometry::BIND_PER_VERTEX);
+        }
+#endif
+        geometry->addPrimitiveSet(new osg::DrawArrays(GL_POINTS, 0, (GLsizei)vertices->size()));
+        osg::ref_ptr<osg::Geode> geode = new osg::Geode;
+        geode->addDrawable(geometry.get());
+        root->addChild(geode.get());
+    }
+
+    double radius = options.panoramaRadius > 0.0 ? options.panoramaRadius : 1.0;
+    for (size_t i = 0; i < document.panoramas.size(); ++i)
+    {
+        osg::Node* panorama = createPanoramaNode(document.panoramas[i], radius);
+        if (panorama) root->addChild(panorama);
+    }
+    if (root->getNumChildren() == 0) return NULL;
+    return root.release();
 }
 }
 
@@ -304,6 +437,7 @@ public:
         supportsExtension("sbf", "SBF point cloud companion header");
         supportsExtension("data", "SBF binary point cloud data");
         supportsExtension("bin", "CloudCompare CC BIN point cloud");
+        supportsExtension("e57", "ASTM E57 point cloud and panorama");
         supportsOption("MaxPoints=<n>", "Maximum number of points to read");
         supportsOption("SubsampleStep=<n>", "Read every n-th point");
         supportsOption("NoTransform=1", "Keep coordinates in the file's own system");
@@ -318,6 +452,7 @@ public:
         supportsOption("MaxCoordinateMagnitude=<v>", "PinPoint coordinate plausibility limit");
         supportsOption("PlyFormat=ascii|binary_little_endian|binary_big_endian", "PLY export format");
         supportsOption("PcdFormat=ascii|binary", "PCD export format");
+        supportsOption("PanoramaRadius=<v>", "Radius of imported FARO/E57 panorama spheres");
     }
 
     virtual const char* className() const { return "[osgVerse] Point Cloud Reader/Writer"; }

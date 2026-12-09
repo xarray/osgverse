@@ -13,6 +13,7 @@ SET(LIBRARY_FILES
     PclReadFaro.cpp
     PclReadPinPoint.cpp
     PclReadSimple.cpp
+    PclReadE57.cpp
     PclExport.cpp
 )
 

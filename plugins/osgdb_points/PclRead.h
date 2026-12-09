@@ -25,6 +25,7 @@ Document openPinPoint(const std::string& path, const ReadOptions& options);
 Document openEdgeWise(const std::string& path, const ReadOptions& options);
 Document openSbf(const std::string& path, const ReadOptions& options);
 Document openCcBin(const std::string& path, const ReadOptions& options);
+Document openE57(const std::string& path, const ReadOptions& options);
 }
 
 #endif

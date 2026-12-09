@@ -366,6 +366,7 @@ namespace osgVerse
         regObject->addFileExtensionAlias("c3db", "verse_points");
         regObject->addFileExtensionAlias("c3ptx", "verse_points");
         regObject->addFileExtensionAlias("sbf", "verse_points");
+        regObject->addFileExtensionAlias("e57", "verse_points");
         regObject->addFileExtensionAlias("fbx", "verse_fbx");
         regObject->addFileExtensionAlias("vdb", "verse_vdb");
         regObject->addFileExtensionAlias("gltf", "verse_gltf");

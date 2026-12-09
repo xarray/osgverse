@@ -52,6 +52,11 @@
 - 修复第二批遗留的 SBF 端序 bug：`SbfHeader::bigEndian` 被直接传给签名为 `littleEndian` 的 `readF32`，使大端文件按小端解码；读侧改为传 `!bigEndian`。此前 `verify_points_batch2.py` 只检查点数，未发现坐标/颜色错误。
 - 验证：`work/verify_points.ps1` 扩展为 12 种写出格式，PLY/PCD/EdgeWise/SBF/PinPoint 回读均 3 点且坐标顺序与源样本一致；`work/verify_points_batch2.py` 仍 12/12。compat 下 `osgdb_verse_points` 编译通过，DLL 已部署到 `verse-build`/`osg-build` 两处插件目录。
 
+#### 更新说明（2026-12-09，E57 与全景读取）
+- 在 `plugins/osgdb_points` 完成 ASTM E57 读取（`PclReadE57.cpp`）：48 字节头、1024 字节分页与 CRC-32C、受限 XML（禁 DTD/ENTITY）、Data3D 的 Cartesian/Spherical 位包流、8/16/32 位颜色/强度与有效性标志；不引入 `libE57Format`，不新建 `mini_e57` 目录。`pipeline/Utilities.cpp` 注册 `e57` → `verse_points` 别名，插件同时注册真实 `e57` 扩展名。
+- FARO FLS 的 `Color0` 平面现在与 E57 `images2D` 的 JPEG/PNG blob 一起转成内朝球面：图像贴到 `Texture2D`，位姿用 `MatrixTransform`，并在几何体 `StateSet` 写入 `VersePanoramaId/Projection/ImageType/Position/Quaternion` 五个 user value；球半径可用 `PanoramaRadius=<v>` 调整（默认 1）。`buildScene` 根节点因此改为 `osg::Group`，支持"仅全景、无点"的文件。
+- 验证：compat 下 `osgdb_verse_points`/`osgVersePipeline` 编译通过，DLL 已部署到两处插件目录；`work/verify_points_batch2.py` 扩展为 13/13 合成用例，新增 E57 三点 + PNG 全景读回及 FARO `Color0` 全景元数据断言；第一批 `work/verify_points.ps1` 写出/回读回归仍全部通过。
+
 #### 更新说明（2026-12-08，Valdrada 近平面与斑马线）
 - **近距离地面裁切**：根因不是单次相机投影，而是管线的全局 near/far 每帧重算并覆盖 stage 投影；旧 near/far ratio 在低机位把近平面推到十几米，前景地面被直线切掉。修复在 `setupStandardPipeline()` 之前给主相机装 `MinimumNearClamp`，由 `DeferredRenderCallback` 在每帧全局计算里保留最小 near；默认 0.05 m，`--near-plane N` 可调，`--near-plane 0` 复现旧行为。A/B 机位公园低视角（eye z=8）：新行为地面连续到底，旧行为画面下部出现笔直切断线并露出底面。
 - **路口白色网格**：数据集本身已把斑马线烘焙进地面 soup；`makeGroundProps()` 又按道路边界生成一套程序化斑马线，多节点/多方向叠加后与烘焙线组成白色网格。修复默认不再生成程序化斑马线，仅保留树池；旧层移入显式 A/B 开关 `--synthetic-crosswalks`。街口对照：默认只显示原有平行斑马线，开关打开可复现叠加网格。
@@ -133,7 +138,7 @@
 | 编译 |  | 新增 |  | P2.3 | Docker 自动编译依赖库、OSG 与 osgVerse 多版本程序包 | 未开始 |
 | 渲染 | pipeline | 新增 |  | P2.3 | 间接光回退链第二级：探针 GI（DDGI 风格） | 回退链插槽已在 tonemapping 落地（screen-space → IBL），探针用于覆盖率低的像素替代/增强 IBL 漫反射回退 |
 | 插件 | osgdb_odbc | 优化 |  | P2.3 | 空间数据库连接器（PostGIS/Oracle Spatial/DB2/SAP HANA/SQL Server） | 扩展现有 ODBC 插件，通过各库 `ST_AsBinary`/`SDO_UTIL.TO_WKBGEOMETRY` 等取 WKB/EWKB 并转 FeatureCollection，运行时用各家 ODBC 驱动；不引入各数据库 SDK，PostGIS 可选 libpq（小） |
-| 插件 | osgdb_points | 新增 |  | P2.5 | E57 点云读取（第二批完成后下一步） | 原计划新建 `osgdb_e57/mini_e57`；统一由 `osgdb_points` 承接，移植 `PclIO/Formats/E57/E57Document.cs` 与 `E57PacketReader.cs`：XML 头（禁 DTD）+ 位包 Cartesian/球坐标 + 8/16 位颜色与强度 + 有效性标志，并读取 Image360 全景图（OSG 侧表示待定，优先 StateSet/user value 承载相机与图像路径）；沿用 PclIO 的 XML 32MiB/深度 64/元素数上限，不引入 libE57Format |
+| 插件 | osgdb_points | 新增 | 100% | P2.5 | E57 点云读取与 FARO/E57 全景读取 | 2026-12-09 完成：统一由 `osgdb_points` 承接，`PclReadE57.cpp` 实现分页/CRC-32C/受限 XML/位包 Cartesian+球坐标/颜色/强度/有效性；E57 `images2D` JPEG/PNG 与 FARO `Color0` 转内朝球面并在 StateSet 写入 `VersePanorama*` user value；不引入 libE57Format、不新建 `mini_e57`；`work/verify_points_batch2.py` 13/13 通过 |
 | 插件 | osgdb_points | 新增 | 100% | P2.4 | PclIO 第二批格式移植：ReCap `.rcs`/`.rcp`、Leica `.lgs`/`.lgsx`/`.ptg`、FARO `.fls`、PinPoint `.srf`/`.smf`、EdgeWise `.c3db`/`.c3ptx`、SBF、CC BIN | 2026-12-09 完成：按 `TODO/PclIO`（MIT）各 `*Document.cs`/`*Scan.cs` 移植，保留 Limits、过滤与 SafePath 词法包含；复用仓库 zstd/zlib、rapidxml/rapidjson，不引入新依赖；`work/verify_points_batch2.py` 12/12 合成用例通过。E57 与 3D Tiles 另列下一步；`osgdb_ept`/`osgdb_potree` 不动 |
 | 插件 | osgdb_points | 新增 |  | P2.5 | 3D Tiles 点云读取（第二批完成后下一步） | 移植 `PclIO/Formats/Tiles3d` 的 `.pnts`/`.glb`/`tileset.json` 点云路径；注意与现有 `osgdb_3dtiles` 的网格/场景职责边界，避免重复注册冲突 |
 | 数据读写 | readerwriter | 优化 |  | P2.3 | 倾斜摄影重新切块（更小三角预算）+ Draco 重导入 | 当前叶子 10-14 万三角形，建议 1-2 万并增加层数 |

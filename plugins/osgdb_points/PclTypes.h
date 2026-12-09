@@ -32,7 +32,8 @@ enum class FileKind
     PinPoint,
     EdgeWise,
     Sbf,
-    CcBin
+    CcBin,
+    E57
 };
 
 class PclError : public std::runtime_error
@@ -160,10 +161,11 @@ struct ReadOptions
     bool applyTransform, strict, excludeFilteredPoints;
     std::string textColumns, textDelimiter, textCommentPrefix;
     double textCoordinateScale;
-    double edgeWiseCoordinateScale, maxCoordinateMagnitude;
+    double edgeWiseCoordinateScale, maxCoordinateMagnitude, panoramaRadius;
     ReadOptions() : maxPoints(-1), subsampleStep(1), applyTransform(true), strict(false),
                     excludeFilteredPoints(false), textCommentPrefix("#"), textCoordinateScale(1.0),
-                    edgeWiseCoordinateScale(0.128 / 32768.0), maxCoordinateMagnitude(5000.0) {}
+                    edgeWiseCoordinateScale(0.128 / 32768.0), maxCoordinateMagnitude(5000.0),
+                    panoramaRadius(1.0) {}
 };
 
 struct Scan
@@ -200,12 +202,28 @@ struct CachedScan : public Scan
     }
 };
 
+struct Panorama
+{
+    std::string id, name;
+    std::string projection, imageType, imagePath;
+    int width, height;
+    Vec3 position;
+    double quaternion[4]; // w, x, y, z
+    std::vector<unsigned char> imageData;
+    Panorama() : width(0), height(0)
+    {
+        quaternion[0] = 1.0;
+        quaternion[1] = quaternion[2] = quaternion[3] = 0.0;
+    }
+};
+
 struct Document
 {
     FileKind kind;
     std::string filePath;
     uint64_t fileSize;
     std::vector<ScanPtr> scans;
+    std::vector<Panorama> panoramas;
     std::string coordinateSystem;
     std::map<std::string, std::string> metadata;
     std::vector<std::string> warnings;

@@ -2,7 +2,7 @@
 // and src/PclIO/Internal/Ole2Storage.cs. The OLE2 compound-file reader is a minimal
 // read-only implementation of the parts those sources use (FAT/DIFAT/miniFAT,
 // 128-byte directory entries, case-insensitive stream lookup). Points are streamed
-// on demand; the optional ReadColorPanorama feature is intentionally not exposed.
+// on demand; the colour grid is also exposed as an equirectangular panorama when a Color0 stream is present.
 // This file is C++14/MSVC compatible and uses no C++17 facilities.
 
 #include "PclRead.h"
@@ -1174,6 +1174,45 @@ private:
     static uint64_t fileLengthOf(const std::string& path) { return pclio::fileLength(path); }
 };
 
+void addColorPanorama(Document& document, const Geometry& geometry, const std::string& path,
+                      uint64_t fileSize)
+{
+    const uint64_t maxPanoramaCells = 64ull << 20;
+    uint64_t cells = (uint64_t)geometry.rows * (uint64_t)geometry.cols;
+    if (!fileSize || cells > maxPanoramaCells) return;
+    std::unique_ptr<Ole2Storage> storage(Ole2Storage::open(path));
+    if (!storage->streamExists("Scans/1/Color0") && !storage->streamExists("Color0")) return;
+    std::unique_ptr<Plane> color(Plane::open(*storage, "Color0", 3, (long long)cells, fileSize));
+    if (!color.get()) return;
+
+    int width = std::min(geometry.cols, 4096);
+    int height = std::min(geometry.rows, 2048);
+    if ((uint64_t)width * (uint64_t)height > maxPanoramaCells) return;
+    Panorama panorama;
+    panorama.id = geometry.hasSerial ? geometry.serial : "faro-panorama";
+    panorama.name = stemName(path);
+    panorama.projection = "equirectangular";
+    panorama.imageType = "rgb8";
+    panorama.width = width;
+    panorama.height = height;
+    panorama.imageData.assign((size_t)width * (size_t)height * 4, 0);
+    unsigned char cell[3] = { 0, 0, 0 };
+    for (uint64_t index = 0; index < cells; ++index)
+    {
+        if (!color->tryRead((long long)index, cell)) break;
+        int row = (int)(index % (uint64_t)geometry.rows);
+        int col = (int)(index / (uint64_t)geometry.rows);
+        int outX = (int)((uint64_t)col * (uint64_t)width / (uint64_t)geometry.cols);
+        int outY = (int)((uint64_t)row * (uint64_t)height / (uint64_t)geometry.rows);
+        size_t offset = ((size_t)outY * (size_t)width + (size_t)outX) * 4;
+        panorama.imageData[offset] = cell[0];
+        panorama.imageData[offset + 1] = cell[1];
+        panorama.imageData[offset + 2] = cell[2];
+        panorama.imageData[offset + 3] = 255;
+    }
+    document.panoramas.push_back(panorama);
+}
+
 void fillDocument(Document& document, const Geometry& geometry, const std::string& path,
                   uint64_t fileSize, long long pointCount, bool hasColors, bool hasIntensities,
                   bool isOle2, int recordSize, bool layoutKnown, double intensityScale,
@@ -1205,6 +1244,15 @@ void fillDocument(Document& document, const Geometry& geometry, const std::strin
                                 "stream: " + out.str() + " bytes per sample.");
         }
         else document.addWarning("Folder scan samples are read with an assumed record layout and intensity scale.");
+    }
+
+    if (isOle2)
+    {
+        try { addColorPanorama(document, geometry, path, fileSize); }
+        catch (const std::exception& e)
+        {
+            document.addWarning(std::string("Colour panorama was not read: ") + e.what());
+        }
     }
 
     ScanPtr scan(new FaroScan(geometry, cells, pointCount, isOle2, isOle2 ? path : std::string(),

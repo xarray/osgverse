@@ -341,6 +341,8 @@ FileKind detectKind(std::istream& stream, const std::string& extension)
     data.resize(length);
     stream.seekg(0, std::ios::beg);
 
+    if (startsWith(std::string((const char*)&data[0], std::min(length, (size_t)8)), "ASTM-E57"))
+        return FileKind::E57;
     if (isCcBinStructure(data, fileSize)) return FileKind::CcBin;
     if (isPtgBinary(data) || (ext == ".ptg" && isPtgIndex(data))) return FileKind::LeicaPtg;
     if (startsWith(std::string((const char*)&data[0], std::min(length, (size_t)16)), "wild::geosystems"))
@@ -420,6 +422,7 @@ Document open(const std::string& path, const ReadOptions& options)
     case FileKind::EdgeWise: return openEdgeWise(path, options);
     case FileKind::Sbf: return openSbf(path, options);
     case FileKind::CcBin: return openCcBin(path, options);
+    case FileKind::E57: return openE57(path, options);
     default: break;
     }
     throw PclError("Unsupported or unrecognized point cloud file: " + path);
