@@ -63,6 +63,7 @@
 #include <readerwriter/VectorTileCreator.h>
 #include <readerwriter/SaveScene3dtiles.h>
 #include <readerwriter/DracoProcessor.h>
+#include <readerwriter/LoadTextureKTX.h>
 
 #include <wrappers/Export.h>
 #ifdef OSG_LIBRARY_STATIC
@@ -1321,6 +1322,7 @@ static int runImport(osg::ArgumentParser& arguments)
 {
     bool externalTextures = arguments.read("--external-textures");
     bool noTextures = arguments.read("--no-textures");
+    bool transcodeTextures = arguments.read("--transcode-textures");
     osg::ref_ptr<osgDB::Options> baseOptions = new osgDB::Options;
     std::string optionText;
     while (arguments.read("--plugin-option", optionText))
@@ -1333,7 +1335,8 @@ static int runImport(osg::ArgumentParser& arguments)
     if (pos.size() < 2)
     {
         std::cout << "Usage: " << arguments.getApplicationName()
-                  << " import <src_dir> <db_base> [--external-textures] [--no-textures]\n";
+                  << " import <src_dir> <db_base> [--external-textures] [--no-textures]"
+                     " [--transcode-textures]\n";
         return 1;
     }
 
@@ -1399,10 +1402,20 @@ static int runImport(osg::ArgumentParser& arguments)
         }
         else if (isTexture && externalTextures && !noTextures)
         {
-            // Store the exact texture payload (pass-through KTX) at the key the
-            // tile references: KTX references keep the ".verse_ktx" pseudo suffix.
+            // Textures live at the key the tile references; KTX keeps the ".verse_ktx"
+            // pseudo suffix. By default the payload is copied byte for byte, keeping the
+            // compact BasisU data. --transcode-textures decodes it once here (BasisU ->
+            // DXT/KTX1) so the viewer no longer pays the per-texture CPU transcode.
             if (ext == "ktx") destUrl = dbBase + rel + ".verse_ktx" + pseudo;
-            osg::ref_ptr<osg::Image> image = osgDB::readImageFile(srcFile, baseOptions.get());
+            osg::ref_ptr<osg::Image> image;
+            if (transcodeTextures && ext == "ktx")
+            {
+                std::vector<osg::ref_ptr<osg::Image>> images =
+                    osgVerse::loadKtx(srcFile, baseOptions.get());
+                if (!images.empty()) image = images[0];
+            }
+            else
+                image = osgDB::readImageFile(srcFile, baseOptions.get());
             if (image.valid() && osgDB::writeImageFile(*image, destUrl, baseOptions.get())) ++textures;
         }
     }

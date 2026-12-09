@@ -10,6 +10,7 @@
 #include <mongoc/mongoc.h>
 #include <bson/bson.h>
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
@@ -45,6 +46,32 @@ namespace
 {
 
 enum MongoObjectType { OBJECT, ARCHIVE, IMAGE, HEIGHTFIELD, NODE, SHADER };
+
+/* PagingStats=1 (or VERSE_PAGING_STATS=1) prints per-file download/decode timings.
+   ImageCache=0 disables the cross-tile decoded image cache. */
+bool pagingStatsEnabled(const osgDB::Options* options)
+{
+    const char* env = getenv("VERSE_PAGING_STATS");
+    if (env && atoi(env) > 0) return true;
+    if (!options) return false;
+    std::string value = options->getPluginStringData("PagingStats");
+    return !value.empty() && atoi(value.c_str()) > 0;
+}
+
+bool imageCacheEnabled(const osgDB::Options* options)
+{
+    const char* env = getenv("VERSE_IMAGE_CACHE");
+    if (env && atoi(env) == 0) return false;
+    if (!options) return true;
+    std::string value = options->getPluginStringData("ImageCache");
+    return value.empty() || atoi(value.c_str()) != 0;
+}
+
+double elapsedMs(const std::chrono::steady_clock::time_point& a,
+                 const std::chrono::steady_clock::time_point& b)
+{
+    return std::chrono::duration<double, std::milli>(b - a).count();
+}
 
 struct ParsedUri
 {
@@ -463,6 +490,23 @@ public:
     ReadResult read(MongoConnection& conn, const ParsedUri& uri, MongoObjectType type,
                     osgDB::ReaderWriter* rw, const osgDB::Options* options) const
     {
+        bool stats = pagingStatsEnabled(options);
+        std::string cacheKey = uri.baseUrl + "|" + conn.bucketName + "/" + uri.key;
+
+        /* Shared textures are referenced by hundreds of tiles: reuse the decoded image
+           instead of downloading and transcoding it again for every tile. */
+        if (type == IMAGE && imageCacheEnabled(options))
+        {
+            osg::ref_ptr<osg::Image> cached = getCachedImage(cacheKey);
+            if (cached.valid())
+            {
+                if (stats) OSG_NOTICE << "[ReaderWriterMongoDB] " << uri.key
+                                      << " image cache hit\n";
+                return ReadResult(cached.get());
+            }
+        }
+
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         bson_value_t fileId;
         if (!findNewestFile(conn, uri.key, fileId)) return ReadResult::FILE_NOT_FOUND;
 
@@ -493,6 +537,7 @@ public:
             OSG_WARN << "[ReaderWriterMongoDB] Cannot download " << uri.key << "\n";
             return ReadResult::ERROR_IN_READING_FILE;
         }
+        std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
 
         // Nested PagedLODs and external textures are resolved against this URL
         osg::ref_ptr<Options> lOptions = options ?
@@ -509,6 +554,14 @@ public:
             readResult.getNode()->accept(visitor);
         }
         lOptions->getDatabasePathList().pop_front();
+        std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
+
+        if (type == IMAGE && imageCacheEnabled(options) && readResult.getImage())
+            cacheImage(cacheKey, readResult.getImage());
+        if (stats)
+            OSG_NOTICE << "[ReaderWriterMongoDB] " << uri.key
+                       << " download=" << elapsedMs(t0, t1) << "ms decode="
+                       << elapsedMs(t1, t2) << "ms\n";
         return readResult;
     }
 
@@ -745,6 +798,36 @@ public:
     void closeDatabase(const std::string& /*baseUrl*/) const {}
 
 protected:
+    /* Weak cache of decoded images. An image stays cached while some loaded tile
+       still references it; once all textures are applied/pruned it expires and the
+       next request decodes it again. */
+    typedef std::map<std::string, osg::observer_ptr<osg::Image>> ImageCache;
+    osg::ref_ptr<osg::Image> getCachedImage(const std::string& key) const
+    {
+        std::lock_guard<std::mutex> lock(_imageCacheMutex);
+        ImageCache::iterator it = _imageCache.find(key);
+        if (it == _imageCache.end()) return NULL;
+        osg::ref_ptr<osg::Image> image;
+        if (!it->second.lock(image)) { _imageCache.erase(it); return NULL; }
+        return image;
+    }
+
+    void cacheImage(const std::string& key, osg::Image* image) const
+    {
+        if (!image) return;
+        std::lock_guard<std::mutex> lock(_imageCacheMutex);
+        if (_imageCache.size() > 20000)
+        {
+            for (ImageCache::iterator it = _imageCache.begin(); it != _imageCache.end(); )
+            {
+                osg::ref_ptr<osg::Image> alive;
+                if (!it->second.lock(alive)) it = _imageCache.erase(it);
+                else ++it;
+            }
+        }
+        _imageCache[key] = image;
+    }
+
     std::string getRealFileName(const std::string& path, std::string& ext) const
     {
         std::string fileName(path); ext = osgDB::getLowerCaseFileExtension(path);
@@ -772,6 +855,8 @@ protected:
     typedef std::map<std::string, std::shared_ptr<MongoConnection>> ConnectionMap;
     mutable ConnectionMap _connections;
     mutable std::mutex _connectionMutex;
+    mutable ImageCache _imageCache;
+    mutable std::mutex _imageCacheMutex;
     mutable std::map<std::string, osg::observer_ptr<osgDB::ReaderWriter>> _cachedReaderWriters;
     bool _initialized;
 };

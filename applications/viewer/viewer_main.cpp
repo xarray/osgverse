@@ -6,6 +6,7 @@
 #include <osg/MatrixTransform>
 #include <osgDB/ReadFile>
 #include <osgDB/WriteFile>
+#include <osgDB/SharedStateManager>
 #include <osgGA/StateSetManipulator>
 #include <osgGA/TrackballManipulator>
 #include <osgGA/EventVisitor>
@@ -183,9 +184,18 @@ int main(int argc, char** argv)
     std::string optString, optAll; bool defScene = false, customRender = false;
     std::string otherSceneFile("lz.osg.15,15,1.scale.0,0,-300.trans");
     customRender = arguments.read("--custom") || arguments.read("--3dgs");
+    bool pagingStats = arguments.read("--paging-stats");
+    bool photoMode = arguments.read("--photogrammetry");
+    bool sharedTextures = arguments.read("--shared-textures") || photoMode;
     while (arguments.read("-O", optString)) optAll += optString + " ";
 
     osg::ref_ptr<osgDB::Options> options = optAll.empty() ? NULL : new osgDB::Options(optAll);
+    if (pagingStats)
+    {
+        // Let database plugins print per-file download/decode timings
+        if (!options) options = new osgDB::Options;
+        options->setPluginStringData("PagingStats", "1");
+    }
     osg::ref_ptr<osg::Node> scene = osgDB::readNodeFiles(arguments, options.get());
     if (!scene) { scene = osgDB::readNodeFile(BASE_DIR + "/models/Sponza.osgb", options.get()); defScene = true; }
     if (!scene) { OSG_WARN << "Failed to load scene model" << std::endl; return 1; }
@@ -308,8 +318,8 @@ int main(int argc, char** argv)
                    << ", radius = " << homeRadius << std::endl;
     }
 
-    float lodScale = 1.0f;
-    if (arguments.read("--lod-scale", lodScale))
+    float lodScale = photoMode ? 2.5f : 1.0f;
+    if (arguments.read("--lod-scale", lodScale) || photoMode)
         viewer.getCamera()->setLODScale(lodScale);
     if (arguments.read("--custom-pager"))
         viewer.setDatabasePager(new osgVerse::DatabasePager(false, true));
@@ -326,7 +336,7 @@ int main(int argc, char** argv)
             // OSG defaults to 2 database threads, which serializes the 0.5-2s database
             // reads measured on oblique-photogrammetry tiles (each tile decodes dozens
             // of shared KTX2 textures). More readers keeps the queue latency low.
-            int pagerThreads = 4;
+            int pagerThreads = photoMode ? 8 : 4;
             const char* threadsEnv = getenv("VERSE_PAGER_THREADS");
             if (threadsEnv && atoi(threadsEnv) > 0) pagerThreads = atoi(threadsEnv);
             arguments.read("--pager-threads", pagerThreads);
@@ -349,7 +359,21 @@ int main(int argc, char** argv)
                 OSG_NOTICE << "[Viewer] Database pager target maximum PagedLOD = "
                            << maxLod << std::endl;
             }
-            pager->setUnrefImageDataAfterApplyPolicy(true, false);
+            if (sharedTextures)
+            {
+                /* Share Texture/StateSet objects across tiles so the same database
+                   texture is uploaded once instead of once per tile. Textures keep
+                   their CPU images (otherwise Texture2D::_image is cleared after
+                   apply and the comparison in SharedStateManager can no longer
+                   identify them); the decoded image cache keeps this affordable. */
+                pager->setUnrefImageDataAfterApplyPolicy(false, false);
+                osgDB::Registry::instance()->setSharedStateManager(
+                    new osgDB::SharedStateManager);
+                OSG_NOTICE << "[Viewer] Shared textures enabled (CPU images retained)"
+                           << std::endl;
+            }
+            else
+                pager->setUnrefImageDataAfterApplyPolicy(true, false);
         }
     }
 
@@ -403,7 +427,8 @@ int main(int argc, char** argv)
     if (arguments.read("--no-posteffects")) params.enablePostEffects = false;
     if (arguments.read("--no-bloom")) params.enableBloom = false;
     if (arguments.read("--no-exposure")) params.enableExposure = false;
-    if (arguments.read("--no-shadows")) params.shadowNumber = 0;
+    bool noShadows = arguments.read("--no-shadows");
+    if (photoMode || noShadows) params.shadowNumber = 0;
     if (arguments.read("--debug-shadow")) params.debugShadowCombination = true;
     if (arguments.read("--taa-jitter")) params.taaJitter = true;
     // Penumbra radius of the shadow in world units: wider is softer and much less prone to

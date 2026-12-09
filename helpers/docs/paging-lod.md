@@ -164,6 +164,7 @@ osgVerse_Test_Paging_Lod import <src_dir> <db_base> \
 |---|---|
 | 默认 | 每个 osgb/osgt/osg 重新序列化，纹理以 `WriteImageHint=IncludeFile` **内嵌**；`textures/` 目录不需要导入 |
 | `--external-textures` | 瓦片保留原始 `../textures/...` 相对引用；纹理文件按原始字节写入同一个数据库（KTX 走 pass-through，不重新编码） |
+| `--transcode-textures` | 导入时把 KTX2(BasisU) 解码为 DXT/KTX1 再写入；加载不再做 CPU 转码，代价是纹理体积变大（v4 子集实测约 1.8×，冷读 575ms→194ms） |
 | `--plugin-option k=v` | 透传给读写插件，可重复。例如 ODBC 的 `Connector=sqlite` |
 
 导入时会清除 PagedLOD 中记录的源目录 `DatabasePath`，读取时由数据库 URL
@@ -234,11 +235,14 @@ OSG 默认只有 2 个数据库线程，视角变化时排队会让末尾瓦片�
 | `--pager-max-lod N` | 3000 | 常驻 PagedLOD 上限；降低可减小显存与绘制压力 |
 | `--no-shadows` | 关 | 倾斜摄影通常不需要实时阴影，可显著降低绘制开销 |
 | `--no-tangent` | 关 | 无 normal map 的数据可关闭切线生成 |
+| `--paging-stats` | 关 | 打印每个文件的下载/解码耗时（也可用 `VERSE_PAGING_STATS=1`） |
+| `--shared-textures` | 关 | 启用 SharedStateManager 共享 GL 纹理；会保留 CPU 图像（内存换显存） |
+| `--photogrammetry` | 关 | 倾斜摄影预设：8 个读取线程、共享纹理、`--lod-scale 2.5`、关闭阴影 |
 
 ```bash
-# 倾斜摄影常见组合：更多读取线程 + 更粗的远处 LOD + 关闭阴影
+# 倾斜摄影推荐组合（等价于 --pager-threads 8 --shared-textures --lod-scale 2.5 --no-shadows）
 ./osgVerse_Viewer mongodb://127.0.0.1:27017/osgverse/Tile_root.osgb.verse \
-    --pager-threads 8 --lod-scale 2.5 --no-shadows
+    --photogrammetry --paging-stats
 ```
 
 纹理仍会按瓦片重复解码，跨瓦片缓存/共享与重新切块见 `TODO_cn.md` 中的
@@ -297,6 +301,8 @@ OSG 自带的 `getServerAddress()` 以第一个 `/` 分割，无法表达 `host/
 | `Uri=<uri>` | 127.0.0.1:27017 | 短形式 URL 使用的服务器 URI |
 | `SpatialIndex=0` | 1 | 不创建 2D 空间索引 |
 | `SpatialMetadata=0` | 1 | 写文件时不计算/保存 bbox 元数据 |
+| `PagingStats=1` | 0 | 打印每个文件的 download/decode 耗时；也可用 `VERSE_PAGING_STATS=1` |
+| `ImageCache=0` | 1 | 关闭跨瓦片已解码图像缓存；也可用 `VERSE_IMAGE_CACHE=0` |
 
 ### 5.4 构建依赖
 

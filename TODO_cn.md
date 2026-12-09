@@ -57,16 +57,15 @@
 | 系统 |  | 新增 |  | P0.2 | 自动化回归测试与持续集成 | `tests/CMakeLists.txt` 的 NEW_TEST/NEW_EXAMPLE 只生成手工程序，无 `enable_testing()/add_test()`，仓库无 GitHub Actions/其他 CI 配置；多平台提交无法自动验收 |
 | 渲染 | pipeline | 除虫 | 40% | P1.0 | NodeSelector 会被物体遮挡 | 原 100% 降级；`NodeSelector.cpp:133` 的 `Depth(ALWAYS)` 关键代码被注释，仅 ColorMask 处理不足以穿墙 |
 | 插件 | osgdb_bim | 除虫 |  | P1.0 | 打通 MicroStation DGN 读取 | `bim_reader` 已有 `DgnReader.cpp`，但 `ReaderWriterBIM::acceptsExtension` 未含 `dgn`；补注册与格式分派即可，无新依赖 |
-| 数据读写 | readerwriter | 优化 |  | P1.0 | 倾斜摄影场景常驻预算与 LOD 调参（降低 --pager-max-lod、--lod-scale、--no-shadows） | 3655 个瓦片、单瓦片 10-14 万三角形；FPS 随加载量降到 10 以下 |
+| 数据读写 | readerwriter | 优化 | 80% | P1.0 | 倾斜摄影场景常驻预算与 LOD 调参（降低 --pager-max-lod、--lod-scale、--no-shadows） | 已提供（2026-12-07）viewer `--photogrammetry` 预设：8 读取线程、共享纹理、lod-scale 2.5、关闭阴影；pager-max-lod 仍按机器内存用 --pager-max-lod 调整，未纳入预设。 |
 | 系统 |  | 新增 |  | P1.1 | 编译器与平台矩阵自动构建 | 近期连续修 VS2015/VS2017/Windows lottie/MLT 问题，说明矩阵缺少 CI 闸门；至少覆盖 MSVC 2015/2017/最新版、MinGW、GCC/Clang、WASM、Android |
-| 数据读写 | readerwriter | 新增 |  | P1.1 | 分页读取分阶段计时（--paging-stats：排队/下载/反序列化/纹理解码/合并） | 需扩展 osgVerse::DatabasePager 或插件计时；先量化再优化 |
+| 数据读写 | readerwriter | 新增 | 70% | P1.1 | 分页读取分阶段计时（--paging-stats：排队/下载/反序列化/纹理解码/合并） | 已实现（2026-12-07）：`--paging-stats` / `PagingStats=1` / `VERSE_PAGING_STATS=1` 让 MongoDB 插件输出每个文件的 download/decode 耗时；排队与合并耗时仍需扩展 osgVerse::DatabasePager。 |
 | 渲染 | pipeline | 除虫 |  | P1.2 | Viewer 的 DrawThreadPerContext / ThreadPerCamera 多线程绘制 | 实际未支持，`viewer_composite/viewer_main.cpp:204`、`viewer_main.cpp:280`、`pipeline_test.cpp:331` 均强制 SingleThreaded，原因是共享阴影/RTT 纹理未同步 |
 | 渲染 | pipeline | 优化 | 50% | P1.2 | ShadowModule 支持 EVSM/PCSS 软阴影 | 原 100% 降级；EVSM 与 blur 链已实现，PCSS 全仓未实现 |
 | 渲染 | pipeline | 除虫 | 65% | P1.2 | SkyBox 大坐标显示/裁切与 tex2d 接缝 | 原 100% 降级；eye 平移+far 缩放与 CLAMP_TO_EDGE 已有，但 equirect 采样 atan 跳变仍可能出缝，未见边界混合；`COMPLEX_SKYBOX` 未定义 |
 | 渲染 | pipeline | 新增 |  | P1.2 | Forward 输出接入后处理链（色调映射/曝光） | 模式 1/2 验证发现：forward 相机在 display 阶段之后直接画后备缓冲，输出未做色调映射与曝光（高光溢出、与 deferred 亮度不可比）；方案：forward 场景画进后处理链读取的缓冲，或在 forward pass 后追加 tonemap 阶段 |
 | 插件 | osgdb_gpkg | 新增 |  | P1.2 | GeoPackage 要素读取 | 复用内置 sqlite3，解析 `gpkg_contents`/`geometry_columns` 与 GPKG geometry BLOB（WKB），先支持 EPSG:4326/3857；无新依赖，测试数据 `Beijing.osm.geopackage.zip` |
-| 数据读写 | osgdb_mongodb | 优化 |  | P1.2 | 跨瓦片纹理解码缓存（按数据库+文件 key，弱引用自动释放） | 单瓦片引用 249 张共享 KTX2，BasisU 转码 5-50ms/张，重复解码是主要耗时 |
-| 渲染 | pipeline | 优化 |  | P1.2 | 实验启用 SharedStateManager 共享 GPU 纹理，抑制显存膨胀 | 当前每个瓦片为同一图片重复创建 GL 纹理；需处理 unrefImageDataAfterApply 后 image 置空导致无法比较 |
+| 渲染 | pipeline | 优化 | 70% | P1.2 | 实验启用 SharedStateManager 共享 GPU 纹理，抑制显存膨胀 | 已实现（2026-12-07）：viewer `--shared-textures` 启用 SharedStateManager 并关闭 pager 的 unrefImageDataAfterApply（否则 apply 后 Texture2D::_image 置空，无法比较）；场景图验证两个共享瓦片 80 张纹理 share 后 79 张为同一指针，模拟 apply 清空 image 后仅剩 1 张可共享。待真实窗口的显存/帧率验证。 |
 | 渲染 | pipeline | 除虫 | 85% | P1.3 | 多 Slave（Across Screen）与 CompositeViewer 支持 | 原两行 75% 已合并；`applyStagesToView(View*)` 和 `applications/viewer_composite` 已可用，resize 处理 slave 投影偏移；遗留 `Pipeline.cpp:1146` FIXME：前向天空盒/前向场景被禁用；TAA 场景也需移除天空盒 |
 | 渲染 | pipeline | 优化 | 90% | P1.3 | 后处理抗锯齿 FXAA/TAA | 原 50% 已过时；TAA 已实现抖动投影、历史缓冲、重投影、邻域 clamp、camera-cut 重置与低性能回退 FXAA；无速度缓冲，运动物体拖影；与天空盒同时启用有限制 |
 | 渲染 | pipeline | 新增 |  | P1.3 | ShadowModule 支持 PSM/LispSM/TSM 提升阴影质量 | 原 100% 降级为 0%：`ShadowModule.h:26-30` 技术枚举仅 Default/BandPCF/PoissonPCF/VSM/ESM/EVSM，全仓无 PSM/LispSM/TSM |
@@ -111,7 +110,6 @@
 | 插件 | osgdb_gml | 新增 |  | P2.2 | GML 要素读取 | 复用 rapidxml/现有 XML 扫描，先覆盖 Point/LineString/Polygon 与 srsName，输出 FeatureCollection；不引入 GDAL，CityGML 语义另议 |
 | 插件 | osgdb_wms | 新增 |  | P2.2 | WMS 客户端 | GetCapabilities 用 rapidxml，GetMap 按 bbox 取图并复用 libhv/loadFileData；无新依赖，可与 WMTS 合并为 `osgdb_ogc` |
 | 插件 | osgdb_wmts | 新增 |  | P2.2 | WMTS 标准客户端 | 解析 KVP/REST Capabilities，复用 tms 的瓦片调度与 URL 模板；无新依赖 |
-| 数据读写 | readerwriter | 优化 |  | P2.2 | 导入阶段 KTX2(BasisU)→DXT 预转码，取消运行时转码 | 以数据库体积换加载速度；需 A/B 验证显存与加载时间 |
 | 渲染 | pipeline | 新增 |  | P2.3 | 支持后处理 Atmospheric Scattering 天空盒 | 未见实现，可与 SkyBox 接缝/大坐标问题合并推进 |
 | 渲染 | pipeline | 新增 | 80% | P2.3 | 支持自定义扩展 Pipeline::Stage | `tests/pipeline_test.cpp:218-308` 已演示 GBuffer/中间 Stage/显示 Stage/VR 扩展及 HistoryBufferCallback，可提升进度 |
 | 渲染 | pipeline | 新增 |  | P2.3 | NV HBAO 自定义 Stage 演示 | 全仓无 HBAO 实现，先补 AO 算法本体再谈演示 |
@@ -221,3 +219,5 @@
 | 例程 | ui | 新增 | 100% | - | ImGuiManager 的 3D/RTT 模式（addToTexture）测试 | imgui_test 已覆盖 |
 | 数据读写 | readerwriter | 优化 | 100% | - | DatabasePager 线程数与 LOD/常驻参数可配（--pager-threads / --lod-scale / --pager-max-lod） | 已完成（2026-12-07）：viewer 增加 --pager-threads（默认 4，另加 1 个 HTTP 线程）与 VERSE_PAGER_THREADS；--lod-scale/--pager-max-lod/--no-shadows 原已存在。实测单瓦片读取 0.5-1.9s，OSG 默认仅 2+1 线程；排队即出现 5 位数 ms 加载时间 |
 | 插件 | osgdb_points | 除虫 | 100% | - | LAS/LAZ 直接扩展名读取 | 2026-12-07 完成：改由新插件 `osgdb_points` 统一承接，`pipeline/Utilities.cpp` 注册 las/laz → `verse_points` 别名，`osgdb_ept` 移除 las/laz 扩展名（内部 `.eptile` 仍用 LASzip）；compat 编译 + `work/verify_points.ps1` 写出回读验证通过 |
+| 数据读写 | osgdb_mongodb | 优化 | 100% | - | 跨瓦片纹理解码缓存（按数据库+文件 key，弱引用自动释放） | 已完成（2026-12-07）：插件内按 数据库/bucket/key 缓存已解码 osg::Image（弱引用，瓦片释放后自动过期）；同一瓦片二次读取 572ms→58ms（78 次命中），关闭缓存为 561/518ms；`ImageCache=0` / `VERSE_IMAGE_CACHE=0` 可关闭。 |
+| 数据读写 | readerwriter | 优化 | 100% | - | 导入阶段 KTX2(BasisU)→DXT 预转码，取消运行时转码 | 已完成（2026-12-07）：`import --external-textures --transcode-textures` 导入时解码 BasisU 为 DXT/KTX1；v4 子集实测纹理 14.0MB→25.2MB（1.8×），关闭 image cache 时冷读 575ms→194ms。 |
