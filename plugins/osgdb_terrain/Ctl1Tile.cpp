@@ -60,9 +60,9 @@ namespace osgVerseCtl1
             case '{': return parseObject(v);
             case '[': return parseArray(v);
             case '"': v.type = JsonValue::STRING; return parseString(v.str);
-            case 't': v.type = JsonValue::BOOL; v.b = true; p += 4; return true;
-            case 'f': v.type = JsonValue::BOOL; v.b = false; p += 5; return true;
-            case 'n': v.type = JsonValue::NIL; p += 4; return true;
+            case 't': if (end - p < 4) return false; v.type = JsonValue::BOOL; v.b = true; p += 4; return true;
+            case 'f': if (end - p < 5) return false; v.type = JsonValue::BOOL; v.b = false; p += 5; return true;
+            case 'n': if (end - p < 4) return false; v.type = JsonValue::NIL; p += 4; return true;
             default: return parseNumber(v);
             }
         }
@@ -2225,21 +2225,15 @@ namespace osgVerseCtl1
             e.nodeA = findOrCreateNode(e.pts.front());
             e.nodeB = findOrCreateNode(e.pts.back());
         }
-        // Build nodes + out-lists.
+        // Build nodes only. Out-lists are populated by Ctl1RoadGraphManager
+        // after edge ids are remapped to global ids; filling them here with
+        // tile-local edge ids duplicates every link during the merge.
         std::map<long long, unsigned int> keyToIdx;
         for (size_t i = 0; i < entries.size(); ++i)
         {
             RoadNode n = entries[i].node;
             keyToIdx[n.key] = (unsigned int)graph.nodes.size();
             graph.nodes.push_back(n);
-        }
-        for (size_t i = 0; i < edges.size(); ++i)
-        {
-            RoadEdge& e = edges[i];
-            if (e.nodeA >= 0 && keyToIdx.count(e.nodeA))
-                graph.nodes[keyToIdx[e.nodeA]].out.push_back(std::make_pair(e.id, 1));
-            if (e.nodeB >= 0 && keyToIdx.count(e.nodeB))
-                graph.nodes[keyToIdx[e.nodeB]].out.push_back(std::make_pair(e.id, -1));
         }
         graph.edges = edges;
 

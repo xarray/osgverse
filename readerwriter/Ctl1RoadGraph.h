@@ -80,6 +80,7 @@ namespace osgVerse
         std::vector<Ctl1RoadNode> _nodes;
         std::map<long long, unsigned int> _nodeIndex;
         std::map<unsigned int, std::vector<unsigned int> > _tileEdges;
+        std::map<unsigned int, std::vector<Ctl1RoadNode> > _tileNodes;
     };
 }
 

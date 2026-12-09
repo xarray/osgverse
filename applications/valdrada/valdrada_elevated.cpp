@@ -3,6 +3,7 @@
 #include <osg/Array>
 #include <osg/Geode>
 #include <osg/Geometry>
+#include <osg/LOD>
 #include <osg/Notify>
 #include <osg/PrimitiveSet>
 #include <pipeline/Pipeline.h>
@@ -11,6 +12,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
 
 namespace
 {
@@ -276,7 +278,42 @@ namespace
     }
 }
 
-osg::Group* createValdradaElevated(const std::string& elevatedFile, bool withArch)
+namespace
+{
+    typedef std::pair<int, int> ChunkCell;
+    struct Chunk
+    {
+        std::vector<Track> tracks;
+        std::vector<Bent> bents;
+    };
+
+    static ChunkCell cellFor(const osg::Vec3& p)
+    {
+        const float size = 256.0f;
+        return ChunkCell((int)floorf(p.x() / size), (int)floorf(p.y() / size));
+    }
+
+    static osg::Geode* makeElevatedGeode(osg::Geometry* geom, const std::string& name)
+    {
+        osg::Geode* geode = new osg::Geode;
+        geode->setName(name);
+        geode->addDrawable(geom);
+        osgVerse::Pipeline::setPipelineMask(*geode,
+            DEFERRED_SCENE_MASK | SHADOW_CASTER_MASK,
+            osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+        return geode;
+    }
+
+    static size_t triangleCount(osg::Geometry* geom)
+    {
+        if (!geom || geom->getNumPrimitiveSets() == 0) return 0;
+        const osg::PrimitiveSet* ps = geom->getPrimitiveSet(0);
+        return ps->getNumIndices() / 3;
+    }
+}
+
+osg::Group* createValdradaElevated(const std::string& elevatedFile, bool withArch,
+                                   bool chunkedLod)
 {
     std::ifstream in(elevatedFile.c_str(), std::ios::in | std::ios::binary);
     if (!in.good())
@@ -333,28 +370,95 @@ osg::Group* createValdradaElevated(const std::string& elevatedFile, bool withArc
         }
     }
 
-    // The client draws the whole railway in three merged meshes and has no LOD
-    // either; a single global LOD would switch to coarse whenever the camera is
-    // away from the city centre, so keep the full geometry until it is chunked.
-    Batch batch;
-    buildTracks(batch, tracks, true);
-    buildBents(batch, bents, true);
-    if (withArch) buildMVVArch(batch);
-    osg::Geometry* geom = batch.finish();
-    if (!geom) { return NULL; }
-    size_t triangles = geom->getPrimitiveSet(0)->getNumIndices() / 3;
-
-    osg::Geode* geode = new osg::Geode;
-    geode->setName("valdrada_elevated_railway");
-    geode->addDrawable(geom);
-    osgVerse::Pipeline::setPipelineMask(*geode,
-        DEFERRED_SCENE_MASK | SHADOW_CASTER_MASK,
-        osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
     osg::Group* group = new osg::Group;
     group->setName("valdrada_elevated");
-    group->addChild(geode);
+    size_t chunkCount = 0, detailTris = 0, coarseTris = 0;
+    const float detailRange = 640.0f;
+
+    if (!chunkedLod)
+    {
+        Batch batch;
+        buildTracks(batch, tracks, true);
+        buildBents(batch, bents, true);
+        if (withArch) buildMVVArch(batch);
+        osg::Geometry* geom = batch.finish();
+        if (geom)
+        {
+            detailTris = triangleCount(geom);
+            group->addChild(makeElevatedGeode(geom, "valdrada_elevated_railway"));
+        }
+    }
+    else
+    {
+        // One LOD per 256m cell: switching must follow the local railway, not
+        // the city centre, or a distant chunk would stay detailed forever.
+        std::map<ChunkCell, Chunk> chunks;
+        for (size_t ti = 0; ti < tracks.size(); ++ti)
+        {
+            const Track& tr = tracks[ti];
+            for (size_t i = 0; i + 1 < tr.pts.size(); ++i)
+            {
+                osg::Vec3 mid = (tr.pts[i] + tr.pts[i + 1]) * 0.5f;
+                Track piece;
+                piece.name = tr.name; piece.svc = tr.svc;
+                piece.pts.push_back(tr.pts[i]); piece.pts.push_back(tr.pts[i + 1]);
+                chunks[cellFor(mid)].tracks.push_back(piece);
+            }
+        }
+        for (size_t i = 0; i < bents.size(); ++i)
+            chunks[cellFor(osg::Vec3((float)bents[i].x, (float)(-bents[i].z), 0.0f))]
+                .bents.push_back(bents[i]);
+
+        for (std::map<ChunkCell, Chunk>::iterator itr = chunks.begin(); itr != chunks.end(); ++itr)
+        {
+            Batch detailed, coarse;
+            buildTracks(detailed, itr->second.tracks, true);
+            buildBents(detailed, itr->second.bents, true);
+            buildTracks(coarse, itr->second.tracks, false);
+            buildBents(coarse, itr->second.bents, false);
+            osg::Geometry* dg = detailed.finish();
+            osg::Geometry* cg = coarse.finish();
+            if (!dg && !cg) continue;
+
+            osg::LOD* lod = new osg::LOD;
+            lod->setName("valdrada_elevated_chunk");
+            lod->setCenterMode(osg::LOD::USER_DEFINED_CENTER);
+            lod->setRangeMode(osg::LOD::DISTANCE_FROM_EYE_POINT);
+            osg::BoundingSphere bs = dg ? dg->getBound() : cg->getBound();
+            lod->setCenter(bs.center());
+            lod->setRadius(bs.radius());
+            const float far = std::numeric_limits<float>::max();
+            if (dg)
+            {
+                detailTris += triangleCount(dg);
+                lod->addChild(makeElevatedGeode(dg, "valdrada_elevated_railway"),
+                              0.0f, cg ? detailRange : far);
+            }
+            if (cg)
+            {
+                coarseTris += triangleCount(cg);
+                lod->addChild(makeElevatedGeode(cg, "valdrada_elevated_railway_coarse"),
+                              dg ? detailRange : 0.0f, far);
+            }
+            group->addChild(lod); chunkCount++;
+        }
+        if (withArch)
+        {
+            Batch arch;
+            buildMVVArch(arch);
+            osg::Geometry* ag = arch.finish();
+            if (ag)
+            {
+                detailTris += triangleCount(ag);
+                group->addChild(makeElevatedGeode(ag, "valdrada_elevated_arch"));
+            }
+        }
+    }
+
+    if (group->getNumChildren() == 0) return NULL;
     OSG_NOTICE << "[Valdrada] elevated built: " << tracks.size() << " tracks, "
                << bents.size() << " bents, arch=" << (withArch ? 1 : 0)
-               << ", triangles=" << triangles << std::endl;
+               << ", lod=" << (chunkedLod ? 1 : 0) << ", chunks=" << chunkCount
+               << ", detailTris=" << detailTris << ", coarseTris=" << coarseTris << std::endl;
     return group;
 }

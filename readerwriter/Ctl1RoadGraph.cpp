@@ -16,6 +16,8 @@ namespace osgVerse
         removeSegment(tileId);
         std::vector<unsigned int> addedEdges;
         // Merge nodes: existing canonical key wins; new nodes are appended.
+        // Local out-lists are deliberately ignored - only the global manager
+        // knows the final edge ids after all tiles have been remapped.
         for (size_t i = 0; i < nodes.size(); ++i)
         {
             const Ctl1RoadNode& n = nodes[i];
@@ -24,14 +26,10 @@ namespace osgVerse
             {
                 unsigned int idx = (unsigned int)_nodes.size();
                 _nodes.push_back(n);
+                _nodes.back().out.clear();
                 _nodeIndex[n.key] = idx;
             }
-            else
-            {
-                Ctl1RoadNode& dst = _nodes[itr->second];
-                if (n.signal) dst.signal = true;
-                dst.out.insert(dst.out.end(), n.out.begin(), n.out.end());
-            }
+            else if (n.signal) _nodes[itr->second].signal = true;
         }
         // Merge edges with globally unique ids.
         for (size_t i = 0; i < edges.size(); ++i)
@@ -54,32 +52,20 @@ namespace osgVerse
             }
         }
         _tileEdges[tileId] = addedEdges;
+        std::vector<Ctl1RoadNode> stored = nodes;
+        for (size_t i = 0; i < stored.size(); ++i) stored[i].out.clear();
+        _tileNodes[tileId] = stored;
     }
 
     void Ctl1RoadGraphManager::removeSegment(unsigned int tileId)
     {
         std::map<unsigned int, std::vector<unsigned int> >::iterator itr = _tileEdges.find(tileId);
+        _tileNodes.erase(tileId);
         if (itr == _tileEdges.end()) return;
-        const std::vector<unsigned int>& ids = itr->second;
-        // Collect node keys referenced by the removed edges.
-        std::vector<long long> keys;
-        for (size_t i = 0; i < ids.size(); ++i)
-        {
-            if (ids[i] >= _edges.size()) continue;
-            const Ctl1RoadEdge& e = _edges[ids[i]];
-            keys.push_back(e.nodeA); keys.push_back(e.nodeB);
-        }
-        // Remove out-list entries whose edge id is in the removed set.
-        for (size_t i = 0; i < keys.size(); ++i)
-        {
-            std::map<long long, unsigned int>::iterator ni = _nodeIndex.find(keys[i]);
-            if (ni == _nodeIndex.end()) continue;
-            Ctl1RoadNode& n = _nodes[ni->second];
-            n.out.erase(std::remove_if(n.out.begin(), n.out.end(),
-                [&ids](const std::pair<unsigned int, int>& p)
-                { return std::find(ids.begin(), ids.end(), p.first) != ids.end(); }), n.out.end());
-        }
-        // Compact edges: rebuild array, remap ids, update out-lists.
+        const std::vector<unsigned int> ids = itr->second;
+
+        // Compact surviving edges and remap their ids (and every other tile's
+        // edge list) before rebuilding the node table.
         std::map<unsigned int, unsigned int> oldToNew;
         std::vector<Ctl1RoadEdge> compact;
         for (size_t i = 0; i < _edges.size(); ++i)
@@ -89,19 +75,68 @@ namespace osgVerse
             _edges[i].id = (unsigned int)compact.size();
             compact.push_back(_edges[i]);
         }
-        _edges = compact;
-        for (size_t i = 0; i < _nodes.size(); ++i)
-            for (size_t j = 0; j < _nodes[i].out.size(); ++j)
+        std::map<unsigned int, std::vector<unsigned int> > remainingTileEdges;
+        for (std::map<unsigned int, std::vector<unsigned int> >::const_iterator t = _tileEdges.begin();
+             t != _tileEdges.end(); ++t)
+        {
+            if (t->first == tileId) continue;
+            std::vector<unsigned int> remapped;
+            for (size_t i = 0; i < t->second.size(); ++i)
             {
-                std::map<unsigned int, unsigned int>::iterator mi = oldToNew.find(_nodes[i].out[j].first);
-                if (mi != oldToNew.end()) _nodes[i].out[j].first = mi->second;
+                std::map<unsigned int, unsigned int>::const_iterator mi = oldToNew.find(t->second[i]);
+                if (mi != oldToNew.end()) remapped.push_back(mi->second);
             }
-        _tileEdges.erase(itr);
+            remainingTileEdges[t->first] = remapped;
+        }
+
+        // Rebuild nodes from the node snapshots still owned by loaded tiles.
+        // This drops orphaned nodes and stale signal flags together with edges.
+        std::map<long long, Ctl1RoadNode> rebuilt;
+        for (std::map<unsigned int, std::vector<Ctl1RoadNode> >::const_iterator t = _tileNodes.begin();
+             t != _tileNodes.end(); ++t)
+            for (size_t i = 0; i < t->second.size(); ++i)
+            {
+                const Ctl1RoadNode& src = t->second[i];
+                std::map<long long, Ctl1RoadNode>::iterator ni = rebuilt.find(src.key);
+                if (ni == rebuilt.end())
+                {
+                    Ctl1RoadNode n; n.key = src.key; n.pos = src.pos; n.signal = src.signal;
+                    rebuilt[src.key] = n;
+                }
+                else if (src.signal) ni->second.signal = true;
+            }
+        for (size_t i = 0; i < compact.size(); ++i)
+        {
+            Ctl1RoadEdge& e = compact[i];
+            if (!rebuilt.count(e.nodeA))
+            {
+                Ctl1RoadNode n; n.key = e.nodeA;
+                n.pos = e.pts.empty() ? osg::Vec3(0.0f, 0.0f, 0.0f) : e.pts.front();
+                rebuilt[e.nodeA] = n;
+            }
+            if (!rebuilt.count(e.nodeB))
+            {
+                Ctl1RoadNode n; n.key = e.nodeB;
+                n.pos = e.pts.empty() ? osg::Vec3(0.0f, 0.0f, 0.0f) : e.pts.back();
+                rebuilt[e.nodeB] = n;
+            }
+            rebuilt[e.nodeA].out.push_back(std::make_pair(e.id, 1));
+            rebuilt[e.nodeB].out.push_back(std::make_pair(e.id, -1));
+        }
+        _nodes.clear(); _nodeIndex.clear();
+        for (std::map<long long, Ctl1RoadNode>::const_iterator ni = rebuilt.begin();
+             ni != rebuilt.end(); ++ni)
+        {
+            _nodeIndex[ni->first] = (unsigned int)_nodes.size();
+            _nodes.push_back(ni->second);
+        }
+        _edges = compact;
+        _tileEdges = remainingTileEdges;
     }
 
     void Ctl1RoadGraphManager::clear()
     {
-        _edges.clear(); _nodes.clear(); _nodeIndex.clear(); _tileEdges.clear();
+        _edges.clear(); _nodes.clear(); _nodeIndex.clear(); _tileEdges.clear(); _tileNodes.clear();
     }
 
     const Ctl1RoadNode* Ctl1RoadGraphManager::findNode(long long key) const

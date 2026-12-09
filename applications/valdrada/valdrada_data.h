@@ -18,6 +18,8 @@ inline void printValdradaDataHint(const std::string& missing)
                 " --include \"Content/textures/*\" --local-dir .cache/hf" << std::endl
              << "  mv .cache/hf/Content/tiles .cache/hf/Content/models"
                 " .cache/hf/Content/textures client/public/" << std::endl
+             << "  PowerShell: Move-Item .cache\\hf\\Content\\tiles,.cache\\hf\\Content\\models,"
+                ".cache\\hf\\Content\\textures client\\public\\" << std::endl
              << "[Valdrada] Windows binary releases (server + tiles): "
                 "https://github.com/mkturkcan/valdrada/releases" << std::endl;
 }
