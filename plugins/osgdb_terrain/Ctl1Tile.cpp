@@ -2478,9 +2478,19 @@ namespace osgVerseCtl1
         if (tile.isMacro)
         {
             osg::Geometry* city = makeFarCity(tile);
-            if (city) { city->setName("far_city"); geode->addDrawable(city); }
+            if (city)
+            {
+                city->setName("far_city");
+                osgVerse::applyCtl1FarMaskShader(city->getOrCreateStateSet());
+                geode->addDrawable(city);
+            }
             osg::Geometry* ground = makeFarTerrain(tile);
-            if (ground) { ground->setName("far_ground"); geode->addDrawable(ground); }
+            if (ground)
+            {
+                ground->setName("far_ground");
+                osgVerse::applyCtl1FarMaskShader(ground->getOrCreateStateSet());
+                geode->addDrawable(ground);
+            }
             return geode.release();
         }
 

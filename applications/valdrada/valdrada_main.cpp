@@ -2,9 +2,13 @@
 #include <osg/io_utils>
 #include <osg/ComputeBoundsVisitor>
 #include <osg/CullSettings>
+#include <osg/Geometry>
+#include <osg/Image>
 #include <osg/MatrixTransform>
 #include <osg/PagedLOD>
+#include <osg/Texture2D>
 #include <cmath>
+#include <cstring>
 #include <osgDB/ReadFile>
 #include <osgDB/FileUtils>
 #include <osgDB/DatabasePager>
@@ -39,54 +43,6 @@ USE_OSG_PLUGINS()
 USE_VERSE_PLUGINS()
 USE_VERSE_WRAPPERS()
 #endif
-
-// The pipeline recalculates global near/far once per frame and remaps every
-// stage projection from that result. Setting the camera projection once is not
-// enough: the next cull pass restores the old near plane. This clamp is passed
-// to DeferredRenderCallback by setupStandardPipeline(), so the calculated near
-// plane itself keeps the requested minimum.
-class MinimumNearClamp : public osg::CullSettings::ClampProjectionMatrixCallback
-{
-public:
-    explicit MinimumNearClamp(double nearPlane) : _nearPlane(nearPlane) {}
-
-    template<class MatrixType>
-    bool clamp(MatrixType& proj, double& znear, double& zfar) const
-    {
-        if (_nearPlane <= 0.0 || znear >= _nearPlane || zfar <= _nearPlane)
-            return true;
-        const double epsilon = 1e-6;
-        if (fabs(proj(0, 3)) < epsilon && fabs(proj(1, 3)) < epsilon &&
-            fabs(proj(2, 3)) < epsilon)
-        {
-            proj(2, 2) = -2.0 / (zfar - _nearPlane);
-            proj(3, 2) = -(zfar + _nearPlane) / (zfar - _nearPlane);
-        }
-        else
-        {
-            double tNear = (-_nearPlane*proj(2, 2) + proj(3, 2))
-                         / (-_nearPlane*proj(2, 3) + proj(3, 3));
-            double tFar = (-zfar*proj(2, 2) + proj(3, 2))
-                        / (-zfar*proj(2, 3) + proj(3, 3));
-            double scale = fabs(2.0 / (tNear - tFar));
-            double center = -(tNear + tFar) * 0.5;
-            proj.postMult(MatrixType(1.0, 0.0, 0.0, 0.0,
-                                     0.0, 1.0, 0.0, 0.0,
-                                     0.0, 0.0, scale, 0.0,
-                                     0.0, 0.0, center*scale, 1.0));
-        }
-        znear = _nearPlane;
-        return true;
-    }
-
-    virtual bool clampProjectionMatrixImplementation(osg::Matrixf& p, double& zn, double& zf) const
-    { return clamp(p, zn, zf); }
-    virtual bool clampProjectionMatrixImplementation(osg::Matrixd& p, double& zn, double& zf) const
-    { return clamp(p, zn, zf); }
-
-protected:
-    double _nearPlane;
-};
 
 // valdrada city viewer: streams the compiled city tiles of the valdrada dataset
 // (D:/Projects/osgVerse/TODO/valdrada/client/public/tiles). Every tile is a
@@ -177,13 +133,22 @@ static unsigned int tileIdFromXY(int x, int z)
 // eye altitude so the horizontal reach stays near-r / macro-r at any height.
 // (A scene update callback is not reliable here: the standard pipeline drives
 // its own cull/update graph and may bypass the scene's update traversal.)
-struct RangeStub { osg::ref_ptr<osg::PagedLOD> pl; double base; };
+static void clearNearMask();
+static void markNearMaskCell(double x, double y);
+static void flushNearMask();
+struct RangeStub
+{
+    osg::ref_ptr<osg::PagedLOD> pl;
+    double base;
+    double x, y;
+    bool nearTile;
+};
 
 class TileRangeHandler : public osgGA::GUIEventHandler
 {
 public:
-    TileRangeHandler(osg::Camera* cam, const std::vector<RangeStub>& stubs)
-        : _camera(cam), _stubs(stubs) {}
+    TileRangeHandler(osg::Camera* cam, const std::vector<RangeStub>& stubs, bool useMask)
+        : _camera(cam), _stubs(stubs), _useMask(useMask) {}
 
     virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
     {
@@ -191,14 +156,21 @@ public:
         osg::Vec3d eye, center, up;
         if (_camera.valid()) _camera->getViewMatrixAsLookAt(eye, center, up);
         double dz2 = eye.z() * eye.z();
+        if (_useMask) clearNearMask();
         for (size_t i = 0; i < _stubs.size(); ++i)
+        {
             _stubs[i].pl->setRange(0, 0.0f, (float)sqrt(_stubs[i].base * _stubs[i].base + dz2));
+            if (_useMask && _stubs[i].nearTile && _stubs[i].pl->getNumChildren() > 0)
+                markNearMaskCell(_stubs[i].x, _stubs[i].y);
+        }
+        if (_useMask) flushNearMask();
         return false;
     }
 
 private:
     osg::observer_ptr<osg::Camera> _camera;
     std::vector<RangeStub> _stubs;
+    bool _useMask;
 };
 
 // Per-frame water uniforms (scene update callbacks are bypassed by the
@@ -280,6 +252,51 @@ static osg::ref_ptr<osg::PagedLOD> makeTileStub(const std::string& file,
 // near-tile rects (512m rects align exactly with the 64m far-ground cells).
 struct CoverRect { double x0, y0, x1, y1; };
 static std::vector<CoverRect> s_coveredRects;
+
+// Runtime NM24 mask: one texel per 512 m tile over x/y [-32768, 32768]. The
+// Ctl1ShaderManager hands the texture to every pager-loaded macro tile, whose
+// GBuffer fragment shader discards covered cells instead of z-fighting with
+// the near tile. This is non-destructive: unloading a near tile simply clears
+// its texel and the far geometry reappears without reloading.
+static const int NEAR_MASK_SIZE = 128;
+static const double NEAR_MASK_EXTENT = 32768.0;
+static osg::ref_ptr<osg::Image> s_nearMaskImage;
+static osg::ref_ptr<osg::Texture2D> s_nearMaskTexture;
+
+static void initNearMask()
+{
+    if (s_nearMaskImage.valid()) return;
+    s_nearMaskImage = new osg::Image;
+    s_nearMaskImage->allocateImage(NEAR_MASK_SIZE, NEAR_MASK_SIZE, 1, GL_LUMINANCE, GL_UNSIGNED_BYTE);
+    std::memset(s_nearMaskImage->data(), 0, NEAR_MASK_SIZE * NEAR_MASK_SIZE);
+    s_nearMaskTexture = new osg::Texture2D(s_nearMaskImage.get());
+    s_nearMaskTexture->setFilter(osg::Texture2D::MIN_FILTER, osg::Texture2D::NEAREST);
+    s_nearMaskTexture->setFilter(osg::Texture2D::MAG_FILTER, osg::Texture2D::NEAREST);
+    s_nearMaskTexture->setWrap(osg::Texture2D::WRAP_S, osg::Texture2D::CLAMP_TO_EDGE);
+    s_nearMaskTexture->setWrap(osg::Texture2D::WRAP_T, osg::Texture2D::CLAMP_TO_EDGE);
+    s_nearMaskTexture->setDataVariance(osg::Object::DYNAMIC);
+    osgVerse::Ctl1ShaderManager::instance()->setNearMaskTexture(s_nearMaskTexture.get());
+}
+
+static void clearNearMask()
+{
+    if (s_nearMaskImage.valid())
+        std::memset(s_nearMaskImage->data(), 0, NEAR_MASK_SIZE * NEAR_MASK_SIZE);
+}
+
+static void markNearMaskCell(double x, double y)
+{
+    if (!s_nearMaskImage.valid() || !s_nearMaskImage->data()) return;
+    int ix = (int)floor((x + NEAR_MASK_EXTENT) / NEAR_TILE_SIZE);
+    int iy = (int)floor((y + NEAR_MASK_EXTENT) / NEAR_TILE_SIZE);
+    if (ix < 0 || iy < 0 || ix >= NEAR_MASK_SIZE || iy >= NEAR_MASK_SIZE) return;
+    s_nearMaskImage->data()[iy * NEAR_MASK_SIZE + ix] = 255;
+}
+
+static void flushNearMask()
+{
+    if (s_nearMaskImage.valid()) s_nearMaskImage->dirty();
+}
 
 static bool pointCovered(double x, double y)
 {
@@ -372,12 +389,20 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    int centerTx = 6, centerTz = 8;
+    // Match the three.js client's default spawn (Columbia, ~80 m above ground)
+    // instead of an arbitrary far tile centre that starts outside near-LOD range.
+    int centerTx = 1, centerTz = 5;
     arguments.read("--tile", centerTx, centerTz);
     double nearR = 1024.0, macroR = 6144.0;
     arguments.read("--near-r", nearR); arguments.read("--macro-r", macroR);
-    double nearPlane = 0.05;
-    arguments.read("--near-plane", nearPlane);
+    double nearPlane = 0.4, farPlane = 22000.0, fov = 66.0;
+    arguments.read("--near-plane", nearPlane); arguments.read("--far-plane", farPlane);
+    arguments.read("--fov", fov);
+    double homeAltitude = 80.0, homeDistance = 500.0;
+    arguments.read("--home-altitude", homeAltitude);
+    arguments.read("--home-distance", homeDistance);
+    bool oldHome = arguments.read("--old-home");
+    bool noFarMask = arguments.read("--no-far-mask");
     unsigned int pagerMaxLod = 600;
     arguments.read("--pager-max-lod", pagerMaxLod);
     // A/B: keep stale road-graph segments after pager expiry (old behaviour).
@@ -431,6 +456,9 @@ int main(int argc, char** argv)
 
     // Assemble the city: paged stubs by default, synchronous load with --eager
     bool eagerMode = arguments.read("--eager");
+    const bool useFarMask = !eagerMode && !noFarMask;
+    if (useFarMask) initNearMask();
+    OSG_NOTICE << "[Valdrada] far/near shader mask = " << (useFarMask ? "on" : "off") << std::endl;
     osg::ref_ptr<osg::Group> city = new osg::Group;
     city->setName("ValdradaCity");
     unsigned int nearStubs = 0, macroStubs = 0;
@@ -457,7 +485,9 @@ int main(int argc, char** argv)
                     dataDir + "/" + name + ".verse_terrain",
                     tx * 512.0 + 256.0, -(tz * 512.0 + 256.0),
                     NEAR_TILE_SIZE * 0.707, base, name, tileIdFromXY(tx, tz));
-                RangeStub rs = { pl, base }; rangeStubs.push_back(rs);
+                RangeStub rs = { pl, base, tx * 512.0 + 256.0,
+                                 -(tz * 512.0 + 256.0), true };
+                rangeStubs.push_back(rs);
                 city->addChild(pl.get()); nearStubs++;
             }
         }
@@ -476,7 +506,8 @@ int main(int argc, char** argv)
                 osg::ref_ptr<osg::PagedLOD> pl = makeTileStub(
                     dataDir + "/" + name + ".verse_terrain",
                     mx0, my0,                     MACRO_TILE_SIZE * 0.707, base, name, tileIdFromXY(mx, mz));
-                RangeStub rs = { pl, base }; rangeStubs.push_back(rs);
+                RangeStub rs = { pl, base, mx0, my0, false };
+                rangeStubs.push_back(rs);
                 city->addChild(pl.get()); macroStubs++;
             }
         }
@@ -518,7 +549,8 @@ int main(int argc, char** argv)
 
     // The scene graph
     osg::ref_ptr<osg::Group> root = new osg::Group;
-    root->setName("Root"); root->addChild(city.get());
+    root->setName("Root");
+    root->addChild(city.get());
 
     // Static bridge geometry lives beside the tiles and is loaded once. Keeping
     // it outside 'city' avoids the eager far/near overlap filter traversing it.
@@ -611,7 +643,8 @@ int main(int argc, char** argv)
     MyViewer viewer(pipeline.get());
     osgDB::DatabasePager* pager = viewer.getDatabasePager();
     if (pager) pager->setTargetMaximumNumberOfPageLOD(pagerMaxLod);  // resident tile cap
-    if (!eagerMode) viewer.addEventHandler(new TileRangeHandler(viewer.getCamera(), rangeStubs));
+    if (!eagerMode)
+        viewer.addEventHandler(new TileRangeHandler(viewer.getCamera(), rangeStubs, useFarMask));
     if (waterTime.valid())
         viewer.addEventHandler(new WaterTimeHandler(waterTime.get(), waterEye.get(), viewer.getCamera()));
     viewer.addEventHandler(new osgViewer::StatsHandler);
@@ -621,26 +654,44 @@ int main(int argc, char** argv)
     viewer.setSceneData(root.get());
     viewer.setThreadingModel(osgViewer::Viewer::SingleThreaded);
 
-    // Home the camera on the requested center. In paged mode the stub bound
-    // covers the whole dataset, so home on the center directly and keep the eye
-    // inside the macro streaming radius; in eager mode use the assembly bound.
+    // Home the camera on a low oblique drone view, like the client's Explorer:
+    // eye above the requested tile centre, looking a few hundred metres north.
+    // The old macro-radius aerial view kept the eye outside every near-tile LOD
+    // range, so first launch only had the coarse macro city. --old-home restores
+    // that framing for A/B; --tile/--center still override the point of interest.
     {
-        osg::Vec3d center(cx, cy, 0.0);
-        double radius = macroR * 0.75;
-        if (eagerMode)
+        osg::Vec3d center, eye;
+        double radius = 0.0;
+        if (oldHome || eagerMode)
         {
-            const osg::BoundingSphere& bs = city->getBound();
-            center = bs.center();
-            radius = osg::maximum((double)bs.radius(), 400.0);
+            center = osg::Vec3d(cx, cy, 0.0);
+            radius = macroR * 0.75;
+            if (eagerMode)
+            {
+                const osg::BoundingSphere& bs = city->getBound();
+                center = bs.center();
+                radius = osg::maximum((double)bs.radius(), 400.0);
+            }
+            osg::Vec3d dir(1.0, -1.0, 0.9); dir.normalize();
+            eye = center + dir * radius;
         }
-        osg::Vec3d dir(1.0, -1.0, 0.9); dir.normalize();
-        osg::Vec3d eye = center + dir * radius;
+        else
+        {
+            eye = osg::Vec3d(cx, cy, homeAltitude);
+            center = eye + osg::Vec3d(0.0, -homeDistance, -homeAltitude);
+            radius = homeDistance;
+        }
+        osg::Matrixd lookAt = osg::Matrixd::lookAt(eye, center, osg::Vec3d(0.0, 0.0, 1.0));
         osgGA::CameraManipulator* cm = viewer.getCameraManipulator();
         if (cm)
         {
             cm->setHomePosition(eye, center, osg::Vec3d(0.0, 0.0, 1.0), false);
-            cm->setByInverseMatrix(osg::Matrixd::lookAt(eye, center, osg::Vec3d(0.0, 0.0, 1.0)));
+            cm->setByInverseMatrix(lookAt);
         }
+        // FRAME handlers (TileRangeHandler, WaterTimeHandler) read the camera
+        // before the manipulator's update traversal. Write the pose once here so
+        // first-frame paging starts at the city rather than at the world origin.
+        if (!eagerMode && viewer.getCamera()) viewer.getCamera()->setViewMatrix(lookAt);
         OSG_NOTICE << "[Valdrada] Home: center = " << center << ", eye = " << eye
                    << ", radius = " << radius << std::endl;
     }
@@ -674,22 +725,19 @@ int main(int argc, char** argv)
     if (arguments.read("--no-exposure")) params.enableExposure = false;
     if (arguments.read("--no-sky")) { params.useDeferredSky = false; postCamera->removeChild(skybox.get()); }
 
-    // The deferred near/far pass derives near from far * nearFarRatio. With the
-    // city's far range the OSG default (1e-4) puts the near plane tens of metres
-    // in front of the eye and slices nearby pavement. Install the clamp before
-    // setupStandardPipeline(), which forwards a main-camera clamp callback to
-    // the per-frame calculation used by every stage. --near-plane 0 restores
-    // the old behaviour for A/B.
+    // Match the three.js FOV and give the initial projection a sane near/far.
+    // OSG's per-frame near/far calculation stays in charge: an application clamp
+    // callback made the G-Buffer depth disagree with the matrices recorded for
+    // deferred passes, which blacked out the whole city.
     if (nearPlane > 0.0 && viewer.getCamera())
     {
-        const double farPlane = 200000.0;
-        double fov = 30.0, aspect = 16.0 / 9.0, znear = 0.0, zfar = 0.0;
-        if (!viewer.getCamera()->getProjectionMatrixAsPerspective(fov, aspect, znear, zfar))
+        double aspect = 16.0 / 9.0, znear = 0.0, zfar = 0.0, currentFov = fov;
+        if (!viewer.getCamera()->getProjectionMatrixAsPerspective(currentFov, aspect, znear, zfar))
             zfar = farPlane;
         viewer.getCamera()->setProjectionMatrixAsPerspective(fov, aspect, nearPlane, farPlane);
         viewer.getCamera()->setNearFarRatio(nearPlane / farPlane);
-        viewer.getCamera()->setClampProjectionMatrixCallback(new MinimumNearClamp(nearPlane));
-        OSG_NOTICE << "[Valdrada] minimum near plane = " << nearPlane << " m" << std::endl;
+        OSG_NOTICE << "[Valdrada] initial frustum: fov = " << fov
+                   << ", near = " << nearPlane << ", far = " << farPlane << std::endl;
     }
     setupStandardPipeline(pipeline.get(), &viewer, params);
 

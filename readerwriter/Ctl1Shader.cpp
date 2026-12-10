@@ -5,6 +5,7 @@
 #include <osg/NodeVisitor>
 #include <osg/Notify>
 #include <osg/StateSet>
+#include <osg/Texture2D>
 #include <osg/Uniform>
 
 using namespace osgVerse;
@@ -92,6 +93,24 @@ static const char* s_ctlFragDefs =
     "    float u = VERSE_TEX2D(ShininessMap, uv + vec2(0.0, e)).a;\n"
     "    return vec2(r - l, u - d);\n"
     "}\n";
+
+// NM24 equivalent: vCtlWorldPos is the object-space world position of the tile
+// vertices (tiles are assembled with identity model matrices). The mask covers
+// x/y in [-32768, 32768] m at 512 m per texel, matching the client's floor(xz/512)
+// indexing. A set texel means a near tile of that cell is resident, so the far
+// city/ground fragment must be discarded instead of z-fighting with it.
+static const char* s_ctlFarMaskFragDefs =
+    "VERSE_FS_IN vec3 vCtlWorldPos;\n"
+    "uniform sampler2D ctlFarNearMask;\n"
+    "bool ctlFarHidden(vec2 xz)\n"
+    "{\n"
+    "    vec2 cell = floor(xz / 512.0) + vec2(64.0);\n"
+    "    vec2 uv = clamp((cell + 0.5) / 128.0, 0.0, 1.0);\n"
+    "    return VERSE_TEX2D(ctlFarNearMask, uv).r > 0.5;\n"
+    "}\n";
+
+static const char* s_ctlFarMaskFragMain =
+    "if (ctlFarHidden(vCtlWorldPos.xy)) discard;\n";
 
 // FRAGMENT func(0): right after diffuse/normal/emission/specular/metalRough have
 // been sampled and before the alpha discard. Only diffuse.rgb is touched, so the
@@ -378,6 +397,17 @@ osg::Program* Ctl1ShaderManager::getOrCreateProgram(unsigned int detailMask)
     osg::ref_ptr<ScriptableProgram> prog = sp;
     prog->setName(_smokeTest ? "Ctl1SmokeGBuffer" : "Ctl1GroundGBuffer");
 
+    if (detailMask & DETAIL_FAR_MASK)
+    {
+        prog->setName("Ctl1FarMaskedGBuffer");
+        prog->addDefinitions(osg::Shader::VERTEX, s_ctlVertDefs);
+        prog->addSegment(osg::Shader::VERTEX, 0, s_ctlVertMain);
+        prog->addDefinitions(osg::Shader::FRAGMENT, s_ctlFarMaskFragDefs);
+        prog->addSegment(osg::Shader::FRAGMENT, 0, s_ctlFarMaskFragMain);
+        _programs[key] = prog.get();
+        return prog.get();
+    }
+
     if (_smokeTest)
     {
         prog->addSegment(osg::Shader::FRAGMENT, 1, "diffuse.rgb = vec3(1.0, 0.0, 0.0);");
@@ -497,6 +527,19 @@ void osgVerse::applyCtl1BuildingShader(osg::StateSet* ss)
     if (!manager->isReady() || manager->isSmokeTest()) return;
     osg::Program* program = manager->getOrCreateProgram(Ctl1ShaderManager::DETAIL_BUILDING);
     if (program) ss->setAttribute(program, osg::StateAttribute::ON);
+}
+
+void osgVerse::applyCtl1FarMaskShader(osg::StateSet* ss)
+{
+    if (!ss) return;
+    Ctl1ShaderManager* manager = Ctl1ShaderManager::instance();
+    if (!manager->isReady() || !manager->getNearMaskTexture()) return;
+    osg::Program* program = manager->getOrCreateProgram(Ctl1ShaderManager::DETAIL_FAR_MASK);
+    if (!program) return;
+    ss->setAttribute(program, osg::StateAttribute::ON);
+    ss->setTextureAttributeAndModes(9,
+        static_cast<osg::StateAttribute*>(manager->getNearMaskTexture()), osg::StateAttribute::ON);
+    ss->addUniform(new osg::Uniform("ctlFarNearMask", 9));
 }
 
 namespace osgVerse

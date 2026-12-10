@@ -3,11 +3,12 @@
 
 #include <osg/Program>
 #include <osg/Referenced>
+#include <osg/ref_ptr>
 #include <readerwriter/Export.h>
 #include <map>
 #include <string>
 
-namespace osg { class StateSet; class Node; }
+namespace osg { class StateSet; class Node; class Texture2D; }
 
 namespace osgVerse
 {
@@ -38,7 +39,8 @@ namespace osgVerse
             DETAIL_SIDEWALK = 8,
             DETAIL_GROUND_PATCH = 16,
             DETAIL_ASPHALT_RECIPE = 32,
-            DETAIL_PUDDLE = 64
+            DETAIL_PUDDLE = 64,
+            DETAIL_FAR_MASK = 128
         };
 
         static Ctl1ShaderManager* instance();
@@ -50,6 +52,12 @@ namespace osgVerse
         osg::Program* getOrCreateProgram(unsigned int detailMask);
 
         bool isReady() const { return _base.valid(); }
+
+        /** 128x128 R8/LUMINANCE mask: one texel per 512 m world tile. A set texel
+            means the near tile is resident and far-LoD fragments there must be
+            discarded (the client's NM24 gate). Set before tiles are paged in. */
+        void setNearMaskTexture(osg::Texture2D* texture) { _nearMask = texture; }
+        osg::Texture2D* getNearMaskTexture() const { return _nearMask.get(); }
 
         /** Smoke test: paint every CTL1 ground fragment red to prove injection works. */
         void setSmokeTest(bool on) { _smokeTest = on; }
@@ -127,6 +135,7 @@ namespace osgVerse
         virtual ~Ctl1ShaderManager() {}
 
         osg::ref_ptr<osg::Program> _base;
+        osg::ref_ptr<osg::Texture2D> _nearMask;
         std::map<unsigned int, osg::ref_ptr<osg::Program> > _programs;
         bool _smokeTest;
         float _pomScale;
@@ -153,6 +162,9 @@ namespace osgVerse
 
     /** Attach the facade/roof material program to a building geometry. */
     OSGVERSE_RW_EXPORT void applyCtl1BuildingShader(osg::StateSet* ss);
+
+        /** Discard far-LoD fragments under resident near tiles (NM24 equivalent). */
+        OSGVERSE_RW_EXPORT void applyCtl1FarMaskShader(osg::StateSet* ss);
 
     /** Attach variants to already-built geometry (for the --eager load path). */
     OSGVERSE_RW_EXPORT void retrofitCtl1GroundShaders(osg::Node* root);
