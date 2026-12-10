@@ -88,9 +88,14 @@ SET(_verse_libs
 
 # The textures of Sponza.osgb are embedded in the .osgb as raw KTX blobs under
 # pseudo names ("*.ktx.verse_ktx"). OSG decodes such inline files by asking the
-# reader registered for that extension, which is this osgVerse plugin.
+# reader registered for that extension, which is this osgVerse plugin. The same
+# plugin reads the baked IBL of the skybox ("barcelona.ibl.rseq", a multi-frame
+# raw image sequence - see plugins/osgdb_image/ReaderWriterImage.cpp), so the
+# deferred lighting uses the precomputed BRDF LUT / prefiltered environment /
+# irradiance convolution instead of generating them at run time.
 SET(_verse_plugins
-    "${VERSE_BUILD}/lib/libosgdb_verse_ktx.a")
+    "${VERSE_BUILD}/lib/libosgdb_verse_ktx.a"
+    "${VERSE_BUILD}/lib/libosgdb_verse_image.a")
 
 ADD_EXECUTABLE(osgVerse_WebGPUPbr
     webgpu_pbr.cpp)
@@ -102,7 +107,7 @@ ADD_EXECUTABLE(osgVerse_WebGPUPbr
 FILE(GLOB _osg_plugin_dirs "${OSG_SDK}/lib/osgPlugins-*")
 LIST(GET _osg_plugin_dirs 0 _osg_plugin_dir)
 SET(_osg_static_plugins "")
-FOREACH(_plugin glsl trans rot scale osg rgb bmp png
+FOREACH(_plugin glsl trans rot scale osg rgb bmp png hdr
                 deprecated_osg deprecated_osgsim deprecated_osgtext
                 deprecated_osgviewer deprecated_osgterrain
                 serializers_osg serializers_osgtext serializers_osgterrain
@@ -154,6 +159,11 @@ TARGET_LINK_OPTIONS(osgVerse_WebGPUPbr PRIVATE
     # The default scene. Its textures are stored inside the .osgb, so this single
     # file is all the page needs.
     "--preload-file=${OSGVERSE_SRC}/assets/models/Sponza.osgb@assets/models/Sponza.osgb"
+    # The sky image and its baked IBL (BRDF LUT + prefiltered environment +
+    # irradiance convolution). StandardPipelineParameters loads the .ibl.rseq that
+    # sits next to the .hdr given to it (SKYBOX_DIR + "barcelona.hdr" below).
+    "--preload-file=${OSGVERSE_SRC}/assets/skyboxes/barcelona.hdr@assets/skyboxes/barcelona.hdr"
+    "--preload-file=${OSGVERSE_SRC}/assets/skyboxes/barcelona.ibl.rseq@assets/skyboxes/barcelona.ibl.rseq"
     "--use-port=emdawnwebgpu"
     "-sASYNCIFY"
     # Shader compilation and pipeline creation wait on the browser from deep

@@ -4,8 +4,8 @@
 // This is the second WebGPU example. Instead of a hand written program it builds
 // the same standard pipeline as applications/viewer (osgVerse::StandardPipelineViewer
 // -> setupStandardPipeline): G-Buffer, cascaded shadows, SSAO, clustered PBR
-// lighting with runtime generated IBL, bloom, eye adaptation, tone mapping and
-// FXAA, all rendered by OSG's FBO cameras through
+// lighting with the baked IBL of assets/skyboxes/barcelona.ibl.rseq, bloom, eye
+// adaptation, tone mapping and FXAA, all rendered by OSG's FBO cameras through
 //
 //     osgViewer -> Pipeline -> GraphicsWindowWGPU -> EGL -> gles-on-webgpu -> WebGPU
 //
@@ -55,12 +55,17 @@
 
 USE_OSG_PLUGINS()
 USE_VERSE_PLUGINS()
-// USE_OSG_PLUGINS() leaves out plug-ins with external dependencies; these two
-// are needed to decode the images embedded in Sponza.osgb.
+// USE_OSG_PLUGINS() leaves out plug-ins with external dependencies; these are
+// needed to decode the images embedded in Sponza.osgb.
 USE_OSGPLUGIN(png)
 // Decodes the KTX blobs embedded in Sponza.osgb ("*.ktx.verse_ktx") and the
 // GLSL modules loaded through SHADER_DIR at run time.
 USE_OSGPLUGIN(verse_ktx)
+// Reads the Radiance .hdr sky image (assets/skyboxes/barcelona.hdr).
+USE_OSGPLUGIN(hdr)
+// Reads the baked IBL ("barcelona.ibl.rseq", a multi-frame raw image sequence) and
+// the other image formats through the osgVerse image reader.
+USE_OSGPLUGIN(verse_image)
 // Registers osgVerse::GraphicsWindowWGPU under the "WGPU" windowing system name.
 USE_GRAPICSWINDOW_IMPLEMENTATION(WGPU)
 
@@ -72,41 +77,6 @@ constexpr int kHeight = 600;
 
 osg::ref_ptr<osgViewer::Viewer> gViewer;
 int gFrameCount = 0;
-
-// ------------------------------------------------------------- sky fill -----
-// The desktop viewer loads assets/skyboxes/barcelona.hdr and its baked .ibl.rseq.
-// Neither is available here, so the pipeline generates the BRDF LUT, the
-// prefiltered environment and the irradiance convolution at run time - but the
-// prefiltering and convolution stages still sample the environment map, so a
-// texture has to be bound. A small sky gradient stands in for the HDR one.
-osg::Texture2D *CreateSkyTexture()
-{
-    const int size = 64;
-    osg::ref_ptr<osg::Image> image = new osg::Image;
-    image->allocateImage(size, size, 1, GL_RGBA, GL_UNSIGNED_BYTE);
-    const osg::Vec3 zenith(0.30f, 0.48f, 0.80f), horizon(0.74f, 0.80f, 0.88f);
-    unsigned char *data = image->data();
-    for (int y = 0; y < size; ++y)
-    {
-        const float t = float(y) / float(size - 1);  // 0 = top of the image
-        const osg::Vec3 c = zenith * (1.0f - t) + horizon * t;
-        for (int x = 0; x < size; ++x)
-        {
-            unsigned char *pixel = data + (y * size + x) * 4;
-            pixel[0] = (unsigned char)(c.x() * 255.0f);
-            pixel[1] = (unsigned char)(c.y() * 255.0f);
-            pixel[2] = (unsigned char)(c.z() * 255.0f);
-            pixel[3] = 255;
-        }
-    }
-
-    osg::ref_ptr<osg::Texture2D> texture = new osg::Texture2D(image.get());
-    texture->setFilter(osg::Texture2D::MIN_FILTER, osg::Texture2D::LINEAR);
-    texture->setFilter(osg::Texture2D::MAG_FILTER, osg::Texture2D::LINEAR);
-    texture->setWrap(osg::Texture2D::WRAP_S, osg::Texture2D::CLAMP_TO_EDGE);
-    texture->setWrap(osg::Texture2D::WRAP_T, osg::Texture2D::CLAMP_TO_EDGE);
-    return texture.release();
-}
 
 // --------------------------------------------------------------- input -----
 // osgVerse's SDL window feeds these through SDL; the canvas surface has no SDL,
@@ -385,7 +355,12 @@ int main(int argc, char **argv)
     // shader and the GL side always agree.
     osgVerse::g_disableTextureBuffer = true;
 
-    osgVerse::StandardPipelineParameters spp(SHADER_DIR, "");
+    // The sky image and its baked IBL come from assets/skyboxes, exactly as osgVerse_Viewer does:
+    // passing the .hdr name makes StandardPipelineParameters load "barcelona.ibl.rseq" sitting next
+    // to it (BRDF LUT + prefiltered environment + irradiance convolution). skyboxIBL is then valid,
+    // so the run-once Prefilter/IrrConvolution stages are not created and no IBL is generated at
+    // run time.
+    osgVerse::StandardPipelineParameters spp(SHADER_DIR, SKYBOX_DIR + "barcelona.hdr");
     spp.originWidth = kWidth; spp.originHeight = kHeight;
     spp.withEmbeddedViewer = true;
     spp.enablePostEffects = true;
@@ -394,7 +369,6 @@ int main(int argc, char **argv)
     // start a worker thread and wait on a GL fence every frame, which the WebGPU path cannot
     // afford (it blocks the browser's main thread).
     spp.enable3DGS = false;
-    spp.skyboxMap = CreateSkyTexture();
 
     osg::ref_ptr<osgVerse::StandardPipelineViewer> viewer =
         new osgVerse::StandardPipelineViewer(spp, false, false);
