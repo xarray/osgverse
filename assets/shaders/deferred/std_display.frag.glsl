@@ -30,6 +30,7 @@ float oneColorBalanceFunc(float v, float factor, int mode)
         float lowValue = 1.075 - 1.0 / ((factor > 0.0 ? 1.0 - v : v) * 16.0 + 1.0);
         return clamp(v + factor * lowValue, 0.0, 1.0);
     }
+    return v;
 }
 
 vec3 colorBalanceFunc(vec3 color, float cyan_red, float magenta_green, float yellow_blue, int mode)

@@ -856,6 +856,8 @@ namespace osgVerse
     static bool g_instancingEnabled = false;
     static int g_instancingSlots[3] = { 13, 14, 15 };
 
+    bool g_disableTextureBuffer = false;
+
     Pipeline::Pipeline(int glContextVer, int glslVer)
     {
         _deferredCallback = new osgVerse::DeferredRenderCallback(true);

@@ -92,9 +92,14 @@ namespace osgVerse
         versions (see Pipeline::getContextTargetVersion() / getGlslTargetVersion()), not from the
         build configuration: a compatibility profile context on a modern driver reports a version
         which supports them, and a GLES2/WebGL1 context does not. Applications can still force
-        the plain Texture2D path with LightModule::setUseTextureBuffer(false) */
+        the plain Texture2D path with LightModule::setUseTextureBuffer(false). A backend that
+        reports a modern version but cannot represent buffer textures at all (the WebGPU flavour
+        of GLES: WGSL has no samplerBuffer) has to set g_disableTextureBuffer before creating the
+        Pipeline, which makes both ShaderLibrary (no VERSE_LIGHT_BUFFER define) and LightModule
+        choose the Texture2D light table. */
+    extern bool g_disableTextureBuffer;
     inline bool isTextureBufferSupported(int glVersion, int glslVersion)
-    { return (glVersion >= 310 && glslVersion >= 140); }
+    { return !g_disableTextureBuffer && (glVersion >= 310 && glslVersion >= 140); }
 
     /** Module to be used in pipeline */
     class RenderingModuleBase : public osg::NodeCallback

@@ -42,7 +42,8 @@ local.properties
 *.meta
 .DS_Store
 .qoder*/
-/work/
+work/
+*pycache*/
 build*/
 sdk*/
 .gitnexus

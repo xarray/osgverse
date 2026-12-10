@@ -29,6 +29,13 @@ namespace osgVerse
         _parameterImage->allocateImage(1024, 4, 1, GL_RGBA, GL_FLOAT);
 #if defined(VERSE_EMBEDDED_GLES2)
         _parameterImage->setInternalTextureFormat(GL_RGBA);
+#elif defined(__EMSCRIPTEN__)
+        // The WebGPU backend cannot sample rgba32float through an ordinary sampler2D (the format
+        // is not filterable in WebGPU, and the sampler2D path is the only one left there since
+        // samplerBuffer is unavailable), so the table has to be 16F. The values it carries are
+        // colours, positions and ranges, which fit in half precision.
+        _parameterImage->setInternalTextureFormat(
+            g_disableTextureBuffer ? GL_RGBA16F_ARB : GL_RGBA32F_ARB);
 #else
         _parameterImage->setInternalTextureFormat(GL_RGBA32F_ARB);
 #endif

@@ -27,7 +27,8 @@ namespace
 
 GraphicsWindowWGPU::GraphicsWindowWGPU(osg::GraphicsContext::Traits* traits)
     : osgViewer::GraphicsWindowEmbedded(traits),
-      _eglDisplay(NULL), _eglSurface(NULL), _eglContext(NULL), _eglInitialized(false)
+      _eglDisplay(NULL), _eglSurface(NULL), _eglContext(NULL), _eglInitialized(false),
+      _offscreen(false)
 {
 }
 
@@ -76,7 +77,7 @@ bool GraphicsWindowWGPU::initEgl(int& outWidth, int& outHeight)
     }
 
     const EGLint configAttribs[] = {
-        EGL_SURFACE_TYPE,    EGL_WINDOW_BIT,
+        EGL_SURFACE_TYPE,    _offscreen ? EGL_PBUFFER_BIT : EGL_WINDOW_BIT,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
         EGL_RED_SIZE,        int(_traits.valid() ? _traits->red : 8),
         EGL_GREEN_SIZE,      int(_traits.valid() ? _traits->green : 8),
@@ -91,20 +92,30 @@ bool GraphicsWindowWGPU::initEgl(int& outWidth, int& outHeight)
     if (eglChooseConfig(display, configAttribs, &config, 1, &numConfigs) != EGL_TRUE ||
         numConfigs < 1)
     {
-        OSG_WARN << "[GraphicsWindowWGPU] eglChooseConfig() found no EGL_WINDOW_BIT config"
-                 << std::endl;
+        OSG_WARN << "[GraphicsWindowWGPU] eglChooseConfig() found no "
+                 << (_offscreen ? "EGL_PBUFFER_BIT" : "EGL_WINDOW_BIT") << " config" << std::endl;
         return false;
     }
 
     // On Emscripten EGLNativeWindowType is an int, so the selector string travels
     // as the pointer it is and the back-end turns it into a
     // WGPUEmscriptenSurfaceSourceCanvasHTMLSelector.
-    const EGLNativeWindowType nativeWindow =
-        static_cast<EGLNativeWindowType>(reinterpret_cast<uintptr_t>(kDefaultCanvasSelector));
-    EGLSurface surface = eglCreateWindowSurface(display, config, nativeWindow, NULL);
+    EGLSurface surface = EGL_NO_SURFACE;
+    if (_offscreen)
+    {
+        const EGLint pbufferAttribs[] = { EGL_WIDTH, outWidth, EGL_HEIGHT, outHeight, EGL_NONE };
+        surface = eglCreatePbufferSurface(display, config, pbufferAttribs);
+    }
+    else
+    {
+        const EGLNativeWindowType nativeWindow =
+            static_cast<EGLNativeWindowType>(reinterpret_cast<uintptr_t>(kDefaultCanvasSelector));
+        surface = eglCreateWindowSurface(display, config, nativeWindow, NULL);
+    }
     if (surface == EGL_NO_SURFACE)
     {
-        OSG_WARN << "[GraphicsWindowWGPU] eglCreateWindowSurface() failed: " << std::hex
+        OSG_WARN << "[GraphicsWindowWGPU] eglCreate"
+                 << (_offscreen ? "Pbuffer" : "Window") << "Surface() failed: " << std::hex
                  << eglGetError() << std::dec << std::endl;
         return false;
     }
@@ -119,9 +130,11 @@ bool GraphicsWindowWGPU::initEgl(int& outWidth, int& outHeight)
         return false;
     }
 
-    // The canvas size is authoritative: the surface was configured from it.
+    // The canvas size is authoritative: the surface was configured from it. An
+    // offscreen pbuffer keeps the size it was created with.
     int canvasWidth = 0, canvasHeight = 0;
-    if (emscripten_get_canvas_element_size(kDefaultCanvasSelector, &canvasWidth, &canvasHeight) ==
+    if (!_offscreen &&
+        emscripten_get_canvas_element_size(kDefaultCanvasSelector, &canvasWidth, &canvasHeight) ==
             EMSCRIPTEN_RESULT_SUCCESS &&
         canvasWidth > 0 && canvasHeight > 0)
     {
@@ -171,6 +184,15 @@ bool GraphicsWindowWGPU::releaseContextImplementation()
 void GraphicsWindowWGPU::swapBuffersImplementation()
 {
     if (_eglDisplay == NULL || _eglSurface == NULL) return;
+
+    if (_offscreen)
+    {
+        // A pbuffer has no swap chain to present, and OffscreenSurfaceWgpu::swap()
+        // is UNREACHABLE(). glFlush() is what ends the render pass and submits the
+        // frame in this back-end, which is all an offscreen target needs.
+        glFlush();
+        return;
+    }
 
     // This is where a frame actually reaches the GPU: eglSwapBuffers ends the
     // render pass, finishes the command encoder and submits it. The browser then

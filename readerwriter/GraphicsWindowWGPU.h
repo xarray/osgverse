@@ -35,7 +35,23 @@ namespace osgVerse
         virtual void swapBuffersImplementation();
         virtual void closeImplementation();
 
+        /** osgViewer::GraphicsWindowEmbedded reports itself as realized from the
+            moment it is constructed, because it has no surface of its own. This
+            window has one, so realization has to follow EGL: otherwise
+            osgViewer::Viewer::isRealized() is already true before
+            Viewer::realize(), and StandardPipelineViewer::realize() returns
+            early without creating the pipeline. */
+        virtual bool isRealizedImplementation() const { return _eglInitialized; }
+
         bool isEglReady() const { return _eglDisplay != NULL && _eglContext != NULL; }
+
+        /** Offscreen mode: create an EGL pbuffer instead of a window surface on
+            the page's canvas. WebGPU can render into a pbuffer without a swap
+            chain, which is the only way to run this back-end in headless Chrome
+            (the browser cannot create a WebGPU canvas swap chain there). Set it
+            before realize(); the frame is then submitted by glFlush(). */
+        void setOffscreen(bool offscreen) { _offscreen = offscreen; }
+        bool isOffscreen() const { return _offscreen; }
 
     protected:
         virtual ~GraphicsWindowWGPU();
@@ -46,6 +62,7 @@ namespace osgVerse
         void* _eglSurface;
         void* _eglContext;
         bool _eglInitialized;
+        bool _offscreen;
     };
 
     /** Register the "WGPU" windowing system with osg::GraphicsContext.

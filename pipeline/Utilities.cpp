@@ -726,21 +726,25 @@ namespace osgVerse
 
     osg::Texture* generateNoises2D(int numCols, int numRows)
     {
-        std::vector<osg::Vec3f> noises;
+        // RGBA rather than RGB: WebGPU (and therefore the WebGPU flavour of GLES) has no
+        // three-channel float texture format, and an RGB32F image would be rejected there.
+        // 16F rather than 32F: rgba32float is not filterable in WebGPU, so a texture bound to
+        // an ordinary sampler2D is rejected as "UnfilterableFloat does not match Float".
+        std::vector<osg::Vec4f> noises;
         for (int i = 0; i < numCols; ++i)
             for (int j = 0; j < numRows; ++j)
             {
                 float angle = 2.0f * osg::PI * randomFloats(generator) / 8.0f;
-                osg::Vec3 noise(cosf(angle), sinf(angle), randomFloats(generator));
+                osg::Vec4 noise(cosf(angle), sinf(angle), randomFloats(generator), 1.0f);
                 noises.push_back(noise);
             }
 
         osg::ref_ptr<osg::Image> image = new osg::Image;
-        image->allocateImage(numCols, numRows, 1, GL_RGB, GL_FLOAT);
+        image->allocateImage(numCols, numRows, 1, GL_RGBA, GL_FLOAT);
 #ifdef VERSE_EMBEDDED_GLES2
-        image->setInternalTextureFormat(GL_RGB);
+        image->setInternalTextureFormat(GL_RGBA);
 #else
-        image->setInternalTextureFormat(GL_RGB32F_ARB);
+        image->setInternalTextureFormat(GL_RGBA16F_ARB);
 #endif
         memcpy(image->data(), (unsigned char*)&noises[0], image->getTotalSizeInBytes());
 
@@ -755,7 +759,8 @@ namespace osgVerse
 
     osg::Texture* generatePoissonDiscDistribution(int numSamples, int numRows)
     {
-        std::vector<osg::Vec3f> distribution;
+        // RGBA for the same reason as generateNoises2D(), 16F for the same reason too.
+        std::vector<osg::Vec4f> distribution;
         for (int j = 0; j < numRows; ++j)
         {
             size_t attempts = 0; PoissonGenerator::DefaultPRNG prng;
@@ -764,15 +769,15 @@ namespace osgVerse
                 points = PoissonGenerator::GeneratePoissonPoints(numSamples * 2, prng);
 
             for (int i = 0; i < numSamples; ++i)
-                distribution.push_back(osg::Vec3(points[i].x, points[i].y, 0.0f));
+                distribution.push_back(osg::Vec4(points[i].x, points[i].y, 0.0f, 1.0f));
         }
 
         osg::ref_ptr<osg::Image> image = new osg::Image;
-        image->allocateImage(numSamples, numRows, 1, GL_RGB, GL_FLOAT);
+        image->allocateImage(numSamples, numRows, 1, GL_RGBA, GL_FLOAT);
 #ifdef VERSE_EMBEDDED_GLES2
-        image->setInternalTextureFormat(GL_RGB);
+        image->setInternalTextureFormat(GL_RGBA);
 #else
-        image->setInternalTextureFormat(GL_RGB32F_ARB);
+        image->setInternalTextureFormat(GL_RGBA16F_ARB);
 #endif
         memcpy(image->data(), (unsigned char*)&distribution[0], image->getTotalSizeInBytes());
 
