@@ -81,6 +81,7 @@ static const char* s_ctlFragDefs =
     "    return mix(curUV, prevUV, clamp(w, 0.0, 1.0));\n"
     "}\n"
     "uniform float ctlBumpScale;\n"
+    "uniform float ctlPomNormalEnabled;\n"
     "uniform float ctlPuddleStrength;\n"
     "vec2 ctlHeightGrad(vec2 uv)\n"
     "{\n"
@@ -96,6 +97,7 @@ static const char* s_ctlFragDefs =
 // been sampled and before the alpha discard. Only diffuse.rgb is touched, so the
 // existing GT13 lot colour and GM28 grain textures remain the base albedo.
 static const char* s_ctlFragMain =
+    "vec2 ctlUseUV = uv0;\n"
     "{\n"
     "    vec2 gG = vec2(dot(vCtlWorldPos.xy, vec2(0.8744, 0.4853)),\n"
     "                   dot(vCtlWorldPos.xy, vec2(-0.4853, 0.8744)));\n"
@@ -109,12 +111,10 @@ static const char* s_ctlFragMain =
     "        vec3 viewTS = vec3(dot(viewEye, eyeTangent), dot(viewEye, eyeBinormal),\n"
     "                           dot(viewEye, eyeNormal));\n"
     "        vec2 pomUV = ctlParallaxOcclusion(uv0, viewTS);\n"
-    "        vec2 useUV = mix(uv0, pomUV, pomFade);\n"
-    "        diffuse = VERSE_TEX2D(DiffuseMap, useUV) * color;\n"
-    "        normalValue = VERSE_TEX2D(NormalMap, useUV);\n"
-    "        metalRough = VERSE_TEX2D(ShininessMap, useUV).rgb;\n"
+    "        ctlUseUV = mix(uv0, pomUV, pomFade);\n"
+    "        diffuse = VERSE_TEX2D(DiffuseMap, ctlUseUV) * color;\n"
+    "        metalRough = VERSE_TEX2D(ShininessMap, ctlUseUV).rgb;\n"
     "    }\n"
-    "    normalValue = vec4(0.5, 0.5, 1.0, 1.0);\n"
     "    float wheel = smoothstep(0.60, 0.86, ctlStreak(gG, 0.02, 0.62, 7.1)) * gMid;\n"
     "    diffuse.rgb *= 1.0 + wheel * 0.30;\n"
     "    float oilLine = smoothstep(0.72, 0.93, ctlStreak(gG, 0.035, 0.55, 3.7)) * gMid;\n"
@@ -228,9 +228,9 @@ static const char* s_ctlAsphaltRecipeFragMain =
     "    float wet = smoothstep(0.63, 0.86, ctlFbm(pp * 0.11 + 61.0)) * fade;\n"
     "    diffuse.rgb *= 1.0 - wet * 0.26;\n"
     "    metalRough.g = clamp(metalRough.g - wet * 0.35, 0.05, 1.0);\n"
-    "    if (ctlBumpScale > 0.0 && fade > 0.01)\n"
+    "    if (ctlPomNormalEnabled > 0.5 && ctlBumpScale > 0.0 && fade > 0.01)\n"
     "    {\n"
-    "        vec2 grad = ctlHeightGrad(uv0);\n"
+    "        vec2 grad = ctlHeightGrad(ctlUseUV);\n"
     "        vec3 tsN = normalize(vec3(-grad * ctlBumpScale, 1.0));\n"
     "        normalValue = vec4(tsN * 0.5 + 0.5, 1.0);\n"
     "    }\n"
@@ -264,8 +264,8 @@ static const char* s_ctlBuildingDefs =
     "    vec4 box = vec4(0.20, 0.80, 0.30, 0.88);\n"
     "    if (s > 2.5 && s < 3.5) box = vec4(0.05, 0.95, 0.08, 0.96);\n"
     "    else if (s > 5.5 && s < 7.5) box = vec4(0.10, 0.90, 0.14, 0.92);\n"
-    "    else if (s > 13.5) box = vec4(0.30, 0.70, 0.28, 0.80);\n"
     "    else if (s > 14.5) box = vec4(0.10, 0.90, 0.16, 0.94);\n"
+    "    else if (s > 13.5) box = vec4(0.30, 0.70, 0.28, 0.80);\n"
     "    vec2 a = max(vec2(fwidth(cell.x), fwidth(cell.y)), vec2(1e-4));\n"
     "    float cu = 1.0 - smoothstep(box.x - a.x, box.x + a.x, cell.x);\n"
     "    float cd = smoothstep(box.y - a.x, box.y + a.x, cell.x);\n"
@@ -475,14 +475,18 @@ void osgVerse::applyCtl1GroundShader(osg::StateSet* ss, const std::string& style
     if (program)
     {
         ss->setAttribute(program, osg::StateAttribute::ON);
-        // Asphalt roughness alpha holds the height field that ctlParallaxOcclusion()
-        // marches and ctlHeightGrad() derives bump from; other variants ignore them.
-        ss->addUniform(new osg::Uniform("ctlPomScale",
-            manager->isSmokeTest() ? 0.0f : manager->getPomScale()));
-        ss->addUniform(new osg::Uniform("ctlBumpScale",
-            manager->isSmokeTest() ? 0.0f : manager->getBumpScale()));
-        ss->addUniform(new osg::Uniform("ctlPuddleStrength",
-            manager->isSmokeTest() ? 0.0f : manager->getPuddleStrength()));
+        // The smoke-test clone only injects a constant red fragment; it has no
+        // CTL1 definitions, so publishing material uniforms there is wasted.
+        if (!manager->isSmokeTest())
+        {
+            // Asphalt roughness alpha holds the height field that
+            // ctlParallaxOcclusion() marches and ctlHeightGrad() derives bump from.
+            ss->addUniform(new osg::Uniform("ctlPomScale", manager->getPomScale()));
+            ss->addUniform(new osg::Uniform("ctlBumpScale", manager->getBumpScale()));
+            ss->addUniform(new osg::Uniform("ctlPomNormalEnabled",
+                manager->isPomNormalEnabled() ? 1.0f : 0.0f));
+            ss->addUniform(new osg::Uniform("ctlPuddleStrength", manager->getPuddleStrength()));
+        }
     }
 }
 
@@ -502,13 +506,10 @@ namespace osgVerse
         Ctl1ShaderRetrofitVisitor() : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN) {}
         virtual void apply(osg::Geode& geode)
         {
-            // The water plane and bridge meshes own their materials; the generic
-            // CTL1 retrofit must not replace them with a ground variant.
-            if (geode.getName() == "valdrada_water" ||
-                geode.getName().rfind("valdrada_elevated_railway", 0) == 0 ||
-                geode.getName() == "valdrada_landmarks" ||
-                geode.getName() == "valdrada_park_landmarks" ||
-                geode.getName().rfind("valdrada_bridge_", 0) == 0) return;
+            // Every programmatic Valdrada layer (water, bridges, elevated
+            // railway, landmarks, park props, ...) owns its material. Matching
+            // the namespace prefix keeps this list in sync with new layers.
+            if (geode.getName().rfind("valdrada_", 0) == 0) return;
             for (unsigned int i = 0; i < geode.getNumDrawables(); ++i)
             {
                 osg::Drawable* d = geode.getDrawable(i);

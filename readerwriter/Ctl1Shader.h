@@ -29,17 +29,16 @@ namespace osgVerse
         enum DetailBits
         {
             DETAIL_NONE = 0,
-            DETAIL_WHEEL = 1,
-            DETAIL_RUBBER = 2,
-            DETAIL_OIL = 4,
-            DETAIL_CRACK = 8,
-            DETAIL_ALL = DETAIL_WHEEL | DETAIL_RUBBER | DETAIL_OIL | DETAIL_CRACK,
-            DETAIL_BUILDING = 16,
-            DETAIL_AO = 32,
-            DETAIL_SIDEWALK = 64,
-            DETAIL_GROUND_PATCH = 128,
-            DETAIL_ASPHALT_RECIPE = 256,
-            DETAIL_PUDDLE = 512
+            // Wheel paths, rubber skids, oil blotches and crack sealing are one
+            // GLSL block; separate bits here were never selectable and only
+            // multiplied program-cache variants.
+            DETAIL_ALL = 1,
+            DETAIL_BUILDING = 2,
+            DETAIL_AO = 4,
+            DETAIL_SIDEWALK = 8,
+            DETAIL_GROUND_PATCH = 16,
+            DETAIL_ASPHALT_RECIPE = 32,
+            DETAIL_PUDDLE = 64
         };
 
         static Ctl1ShaderManager* instance();
@@ -89,6 +88,9 @@ namespace osgVerse
         /** Bump strength derived from the roughness-height field (0 disables). */
         void setBumpScale(float s) { _bumpScale = s; }
         float getBumpScale() const { return _bumpScale; }
+        /** Keep the bump normal derived from the POM-shifted UV (A/B: --no-pom-normal). */
+        void setPomNormalEnabled(bool on) { _pomNormalEnabled = on; }
+        bool isPomNormalEnabled() const { return _pomNormalEnabled; }
         /** Low-area puddles: mask packed in texCoord1.y, daylight strength default. */
         void setPuddlesEnabled(bool on) { _puddlesEnabled = on; }
         bool isPuddlesEnabled() const { return _puddlesEnabled; }
@@ -118,7 +120,8 @@ namespace osgVerse
                               _syntheticCrosswalksEnabled(false), _groundAOEnabled(true),
                               _sidewalkDetail(true), _groundPatchesEnabled(true),
                               _groundReliefEnabled(true), _asphaltRecipeEnabled(true),
-                              _bumpScale(16.0f), _puddlesEnabled(true), _puddleStrength(0.25f),
+                              _bumpScale(16.0f), _pomNormalEnabled(true),
+                              _puddlesEnabled(true), _puddleStrength(0.25f),
                               _landmarksEnabled(true), _furnInstancing(false),
                               _furnSlots{ -1, -1, -1 } {}
         virtual ~Ctl1ShaderManager() {}
@@ -137,6 +140,7 @@ namespace osgVerse
         bool _groundReliefEnabled;
         bool _asphaltRecipeEnabled;
         float _bumpScale;
+        bool _pomNormalEnabled;
         bool _puddlesEnabled;
         float _puddleStrength;
         bool _landmarksEnabled;

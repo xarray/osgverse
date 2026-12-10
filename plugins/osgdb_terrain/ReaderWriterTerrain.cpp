@@ -367,7 +367,7 @@ public:
             if (tile.isMacro)
             {
                 tile.data<short>("pos", meta);
-                OSG_INFO << "[ReaderWriterTerrain] CTL1 macro tile m_" << tile.mx << "_" << tile.mz
+                OSG_INFO << "[ReaderWriterTerrain] CTL1 macro tile far_" << tile.mx << "_" << tile.mz
                          << " origin=(" << tile.origin[0] << ", " << tile.origin[1] << ")"
                          << " scale=" << tile.scale << " sections=" << tile.sections.size()
                          << " farVerts=" << (meta / 3) << std::endl;

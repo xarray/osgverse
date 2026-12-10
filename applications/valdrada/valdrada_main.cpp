@@ -142,12 +142,17 @@ static double distToRect(double px, double py, double x0, double y0, double x1, 
 }
 
 static int s_loadedCount = 0, s_failedCount = 0;
+static bool s_tileHintPrinted = false;
 
 static void loadTile(osg::Group* group, const std::string& path, const std::string& key)
 {
     osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(path);
     if (!node.valid())
-    { OSG_WARN << "[Valdrada] Failed to load " << key << std::endl; s_failedCount++; return; }
+    {
+        OSG_WARN << "[Valdrada] Failed to load " << key << std::endl;
+        if (!s_tileHintPrinted) { printValdradaDataHint(path); s_tileHintPrinted = true; }
+        s_failedCount++; return;
+    }
     osgVerse::Pipeline::setPipelineMask(*node, DEFERRED_SCENE_MASK | SHADOW_CASTER_MASK);
     group->addChild(node.get());
     s_loadedCount++;
@@ -162,6 +167,9 @@ static void loadTile(osg::Group* group, const std::string& path, const std::stri
 // Half-diagonal radii: 512m tile = 362m, 2048m tile = 1448m; the range max gets
 // the same margin so a tile stays resident while the eye is anywhere over it.
 static const double NEAR_TILE_SIZE = 512.0, MACRO_TILE_SIZE = 2048.0;
+static bool s_roadGraphUnloadEnabled = true;
+static unsigned int tileIdFromXY(int x, int z)
+{ return (unsigned int)(x * 10000 + z); }
 
 // LOD ranges are 3D eye-to-center distances, but the client streams in the XZ
 // plane: from a drone 900 m up, a 1024 m near radius would only reach ~1000 m
@@ -217,10 +225,36 @@ private:
     osg::observer_ptr<osg::Camera> _camera;
 };
 
-static osg::ref_ptr<osg::PagedLOD> makeTileStub(const std::string& file,
-    double cx, double cy, double radius, double maxRange, const std::string& key)
+// Pager expiry is the only reliable signal that a tile is really gone. The
+// global road graph would otherwise keep its edges forever while the camera
+// pages through the city, so each stub drops its own segment on removal.
+class RoadGraphTileStub : public osg::PagedLOD
 {
-    osg::ref_ptr<osg::PagedLOD> pl = new osg::PagedLOD;
+public:
+    explicit RoadGraphTileStub(unsigned int tileId) : _tileId(tileId) {}
+
+    virtual bool removeExpiredChildren(double expiryTime, unsigned int expiryFrame,
+                                       osg::NodeList& removedChildren)
+    {
+        bool removed = osg::PagedLOD::removeExpiredChildren(expiryTime, expiryFrame, removedChildren);
+        if (removed && s_roadGraphUnloadEnabled)
+        {
+            OSG_NOTICE << "[RoadGraph] unload tile " << _tileId << std::endl;
+            osgVerse::Ctl1RoadGraphManager::instance()->removeSegment(_tileId);
+        }
+        return removed;
+    }
+
+protected:
+    virtual ~RoadGraphTileStub() {}
+    unsigned int _tileId;
+};
+
+static osg::ref_ptr<osg::PagedLOD> makeTileStub(const std::string& file,
+    double cx, double cy, double radius, double maxRange, const std::string& key,
+    unsigned int tileId)
+{
+    osg::ref_ptr<osg::PagedLOD> pl = new RoadGraphTileStub(tileId);
     pl->setName(key);
     pl->setCenterMode(osg::LOD::USER_DEFINED_CENTER);
     pl->setCenter(osg::Vec3((float)cx, (float)cy, 0.0f));
@@ -228,6 +262,8 @@ static osg::ref_ptr<osg::PagedLOD> makeTileStub(const std::string& file,
     pl->setRangeMode(osg::LOD::DISTANCE_FROM_EYE_POINT);
     pl->setFileName(0, file);
     pl->setRange(0, 0.0f, (float)maxRange);
+    pl->setMinimumExpiryTime(0, 0.0);
+    pl->setMinimumExpiryFrames(0, 0);
     // OVERRIDE so every node the DatabasePager grafts under this stub inherits
     // the mask: without it the loaded geometry keeps 0xffffffff and is drawn
     // into every pipeline stage (rendered dark instead of deferred-lit).
@@ -342,6 +378,10 @@ int main(int argc, char** argv)
     arguments.read("--near-r", nearR); arguments.read("--macro-r", macroR);
     double nearPlane = 0.05;
     arguments.read("--near-plane", nearPlane);
+    unsigned int pagerMaxLod = 600;
+    arguments.read("--pager-max-lod", pagerMaxLod);
+    // A/B: keep stale road-graph segments after pager expiry (old behaviour).
+    if (arguments.read("--no-roadgraph-unload")) s_roadGraphUnloadEnabled = false;
 
     // The center of near tile (tx, tz) in osgVerse Z-up world coordinates
     double cx = centerTx * 512.0 + 256.0, cy = -(centerTz * 512.0 + 256.0);
@@ -359,6 +399,7 @@ int main(int argc, char** argv)
     std::string onlyBridge; arguments.read("--only-bridge", onlyBridge);
     bool noElevated = arguments.read("--no-elevated");
     bool noElevatedArch = arguments.read("--no-elevated-arch");
+    bool noElevatedLod = arguments.read("--no-elevated-lod");
     std::string elevatedFile; arguments.read("--elevated-file", elevatedFile);
     bool noLandmarks = arguments.read("--no-landmarks");
     std::string landmarksFile; arguments.read("--landmarks-file", landmarksFile);
@@ -369,6 +410,7 @@ int main(int argc, char** argv)
     bool noGroundPatches = arguments.read("--no-ground-patches");
     bool noGroundRelief = arguments.read("--no-ground-relief");
     bool noAsphaltRecipe = arguments.read("--no-asphalt-recipe");
+    bool noPomNormal = arguments.read("--no-pom-normal");
     bool noPuddles = arguments.read("--no-puddles");
     bool syntheticCrosswalks = arguments.read("--synthetic-crosswalks");
     if (noLandmarks) osgVerse::Ctl1ShaderManager::instance()->setLandmarksEnabled(false);
@@ -382,6 +424,7 @@ int main(int argc, char** argv)
     if (noGroundPatches) osgVerse::Ctl1ShaderManager::instance()->setGroundPatchesEnabled(false);
     if (noGroundRelief) osgVerse::Ctl1ShaderManager::instance()->setGroundReliefEnabled(false);
     if (noAsphaltRecipe) osgVerse::Ctl1ShaderManager::instance()->setAsphaltRecipeEnabled(false);
+    if (noPomNormal) osgVerse::Ctl1ShaderManager::instance()->setPomNormalEnabled(false);
     if (noPuddles) osgVerse::Ctl1ShaderManager::instance()->setPuddlesEnabled(false);
     bool furnInstancing = arguments.read("--furn-instancing");
     if (furnInstancing) osgVerse::Pipeline::setInstancingEnabled(true);
@@ -413,7 +456,7 @@ int main(int argc, char** argv)
                 osg::ref_ptr<osg::PagedLOD> pl = makeTileStub(
                     dataDir + "/" + name + ".verse_terrain",
                     tx * 512.0 + 256.0, -(tz * 512.0 + 256.0),
-                    NEAR_TILE_SIZE * 0.707, base, name);
+                    NEAR_TILE_SIZE * 0.707, base, name, tileIdFromXY(tx, tz));
                 RangeStub rs = { pl, base }; rangeStubs.push_back(rs);
                 city->addChild(pl.get()); nearStubs++;
             }
@@ -432,7 +475,7 @@ int main(int argc, char** argv)
                 double base = macroR + MACRO_TILE_SIZE * 0.707;
                 osg::ref_ptr<osg::PagedLOD> pl = makeTileStub(
                     dataDir + "/" + name + ".verse_terrain",
-                    mx0, my0, MACRO_TILE_SIZE * 0.707, base, name);
+                    mx0, my0,                     MACRO_TILE_SIZE * 0.707, base, name, tileIdFromXY(mx, mz));
                 RangeStub rs = { pl, base }; rangeStubs.push_back(rs);
                 city->addChild(pl.get()); macroStubs++;
             }
@@ -441,7 +484,11 @@ int main(int argc, char** argv)
     if (eagerMode)
     {
         if (s_loadedCount == 0)
-        { OSG_FATAL << "[Valdrada] No tile loaded, check --data/--tile/--near-r/--macro-r" << std::endl; return 1; }
+        {
+            printValdradaDataHint(dataDir);
+            OSG_FATAL << "[Valdrada] No tile loaded, check --data/--tile/--near-r/--macro-r" << std::endl;
+            return 1;
+        }
         OSG_NOTICE << "[Valdrada] Assembly done: " << s_loadedCount << " tiles loaded, "
                    << s_failedCount << " failed" << std::endl;
 
@@ -460,7 +507,11 @@ int main(int argc, char** argv)
     else
     {
         if (nearStubs + macroStubs == 0)
-        { OSG_FATAL << "[Valdrada] No tile stubs built, check --data" << std::endl; return 1; }
+        {
+            printValdradaDataHint(dataDir);
+            OSG_FATAL << "[Valdrada] No tile stubs built, check --data" << std::endl;
+            return 1;
+        }
         OSG_NOTICE << "[Valdrada] Paged assembly: " << nearStubs << " near stubs, "
                    << macroStubs << " macro stubs; the DatabasePager loads by eye distance" << std::endl;
     }
@@ -490,7 +541,8 @@ int main(int argc, char** argv)
             elevatedFile = (slash == std::string::npos ? baseDir : baseDir.substr(0, slash))
                          + "/data/elevated.json";
         }
-        osg::Group* elevated = createValdradaElevated(elevatedFile, !noElevatedArch);
+        osg::Group* elevated = createValdradaElevated(elevatedFile, !noElevatedArch,
+                                                      !noElevatedLod);
         if (elevated) root->addChild(elevated);
     }
 
@@ -558,7 +610,7 @@ int main(int argc, char** argv)
 
     MyViewer viewer(pipeline.get());
     osgDB::DatabasePager* pager = viewer.getDatabasePager();
-    if (pager) pager->setTargetMaximumNumberOfPageLOD(600);  // resident tile cap
+    if (pager) pager->setTargetMaximumNumberOfPageLOD(pagerMaxLod);  // resident tile cap
     if (!eagerMode) viewer.addEventHandler(new TileRangeHandler(viewer.getCamera(), rangeStubs));
     if (waterTime.valid())
         viewer.addEventHandler(new WaterTimeHandler(waterTime.get(), waterEye.get(), viewer.getCamera()));
@@ -723,7 +775,7 @@ int main(int argc, char** argv)
     osgVerse::LightModule* light = static_cast<osgVerse::LightModule*>(pipeline->getModule("Light"));
     if (light) light->setMainLight(light0.get(), "Shadow");
 
-    // Agent-mode automation: --agent-frames N --agent-output PREFIX --agent-eye/center ...
+    // Agent-mode automation: --agent (or --ai) --agent-frames N --agent-output PREFIX --agent-eye/center ...
     bool dumpRoadGraph = arguments.read("--dump-roadgraph");
     osgVerse::configureViewerForAgent(arguments, &viewer);
     while (!viewer.done()) viewer.frame();
