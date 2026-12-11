@@ -793,7 +793,7 @@ public:
     using size_type = typename internal::meta_data_node::size_type;
 
     /*! @brief Default constructor. */
-    meta_data() noexcept = default;
+    meta_data() = default;
 
     /**
      * @brief Context aware constructor for meta objects.
@@ -933,7 +933,7 @@ public:
     using size_type = typename internal::meta_func_node::size_type;
 
     /*! @brief Default constructor. */
-    meta_func() noexcept = default;
+    meta_func() = default;
 
     /**
      * @brief Context aware constructor for meta objects.
@@ -1119,7 +1119,7 @@ public:
     using size_type = typename internal::meta_type_node::size_type;
 
     /*! @brief Default constructor. */
-    meta_type() noexcept = default;
+    meta_type() = default;
 
     /**
      * @brief Context aware constructor for meta objects.
