@@ -59,6 +59,19 @@ namespace osgVerse
     class RenderCallbackXR;
     class ExposureController;
 
+    /** Texture buffer objects (samplerBuffer) are core since desktop GL 3.1 / GLSL 1.40 and
+        GLES 3.1, and are what LightModule uploads the light parameter table and the light cluster
+        index / offset buffers with by default. The decision is taken from the runtime GL & GLSL
+        versions (see Pipeline::getContextTargetVersion() / getGlslTargetVersion()), not from the
+        build configuration: a compatibility profile context on a modern driver reports a version
+        which supports them, and a GLES2/WebGL1 context does not. Applications can still force
+        the plain Texture2D path with LightModule::setUseTextureBuffer(false). A backend that
+        reports a modern version but cannot represent buffer textures at all (the WebGPU flavour
+        of GLES: WGSL has no samplerBuffer) has to set g_disableTextureBuffer before creating the
+        Pipeline, which makes both ShaderLibrary (no VERSE_LIGHT_BUFFER define) and LightModule
+        choose the Texture2D light table. */
+    extern bool g_disableTextureBuffer;
+    
     /** OpenGL version data for graphics hardware adpation.
         OpenGL Version: GLSL Version
         - 2.0: #version 110
@@ -86,18 +99,6 @@ namespace osgVerse
         int score();  // compute a score of current graphics card for checking performance
     };
 
-    /** Texture buffer objects (samplerBuffer) are core since desktop GL 3.1 / GLSL 1.40 and
-        GLES 3.1, and are what LightModule uploads the light parameter table and the light cluster
-        index / offset buffers with by default. The decision is taken from the runtime GL & GLSL
-        versions (see Pipeline::getContextTargetVersion() / getGlslTargetVersion()), not from the
-        build configuration: a compatibility profile context on a modern driver reports a version
-        which supports them, and a GLES2/WebGL1 context does not. Applications can still force
-        the plain Texture2D path with LightModule::setUseTextureBuffer(false). A backend that
-        reports a modern version but cannot represent buffer textures at all (the WebGPU flavour
-        of GLES: WGSL has no samplerBuffer) has to set g_disableTextureBuffer before creating the
-        Pipeline, which makes both ShaderLibrary (no VERSE_LIGHT_BUFFER define) and LightModule
-        choose the Texture2D light table. */
-    extern bool g_disableTextureBuffer;
     inline bool isTextureBufferSupported(int glVersion, int glslVersion)
     { return !g_disableTextureBuffer && (glVersion >= 310 && glslVersion >= 140); }
 

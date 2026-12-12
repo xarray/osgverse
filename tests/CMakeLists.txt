@@ -70,9 +70,12 @@ MACRO(ADD_VERSE_TEST TEST_NAME TEST_TARGET TEST_LABELS)
             TIMEOUT 300
             WORKING_DIRECTORY "$<TARGET_FILE_DIR:${TEST_TARGET}>")
         IF(VERSE_OSG_BIN_DIR)
-            # path_list_prepend keeps the platform separator right (Windows ';' vs ':' elsewhere)
+            # path_list_prepend keeps the platform separator right (Windows ';' vs ':' elsewhere);
+            # OSG_LIBRARY_PATH is what makes the stock osgPlugins-* folder searchable
             SET_PROPERTY(TEST ${TEST_NAME} APPEND PROPERTY ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:${VERSE_OSG_BIN_DIR}")
+            SET_PROPERTY(TEST ${TEST_NAME} APPEND PROPERTY ENVIRONMENT_MODIFICATION
+                "OSG_LIBRARY_PATH=path_list_prepend:${VERSE_OSG_BIN_DIR}")
         ENDIF()
         IF(EXISTS "${THIRDPARTY_ROOT}/bin")
             SET_PROPERTY(TEST ${TEST_NAME} APPEND PROPERTY ENVIRONMENT_MODIFICATION
@@ -120,6 +123,8 @@ NEW_EXAMPLE(osgVerse_Test_Earth earth_test.cpp)  # Lightweight earth, atmosphere
 NEW_EXAMPLE(osgVerse_Test_OGC ogc_service_test.cpp)  # OGC web services (WMS / WMTS / OGC API) smoke test example
 NEW_TEST(osgVerse_Test_Node_Selector node_selector_test.cpp)  # NodeSelector overlay state and selection bookkeeping
 NEW_TEST(osgVerse_Test_GPKG gpkg_test.cpp)  # GeoPackage reader smoke check (needs VERSE_GPKG_TEST_FILE)
+NEW_TEST(osgVerse_Test_PBR_Layout pbr_layout_test.cpp)  # pbrlayout pseudo-loader ORM packing check
+NEW_TEST(osgVerse_Test_Modeling_Helpers modeling_helpers_test.cpp)  # MathExpression / PointCloudQuery checks
 NEW_EXAMPLE(osgVerse_Test_Cloud_Rendering cloud_rendering_test.cpp)  # Volumetric cloud rendering example
 NEW_EXAMPLE(osgVerse_Test_Forward_Pbr forward_pbr_test.cpp)  # Forward PBR rendering pass example
 NEW_EXAMPLE(osgVerse_Test_PathTrace pathtrace_test.cpp)  # Progressive GPU path tracing pipeline example
@@ -226,6 +231,8 @@ ENDIF(VERSE_BUILD_DEPRECATED_TESTS)
 ADD_VERSE_TEST(osgVerse_Test_OSM_Parser osgVerse_Test_OSM_Parser smoke)
 ADD_VERSE_TEST(osgVerse_Test_Compressing osgVerse_Test_Compressing smoke --advisor)
 ADD_VERSE_TEST(osgVerse_Test_Node_Selector osgVerse_Test_Node_Selector smoke)
+ADD_VERSE_TEST(osgVerse_Test_PBR_Layout osgVerse_Test_PBR_Layout smoke)
+ADD_VERSE_TEST(osgVerse_Test_Modeling_Helpers osgVerse_Test_Modeling_Helpers smoke)
 ADD_VERSE_TEST(osgVerse_Test_OGC osgVerse_Test_OGC net --service wms --dump-only)
 
 # Plugin loading: proves that the built plugin set is found and instantiated without a GL context

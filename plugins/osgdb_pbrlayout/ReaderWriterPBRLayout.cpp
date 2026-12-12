@@ -149,24 +149,43 @@ public:
         return tex2D.release();
     }
 
+    // Pack one source range into the ORM image (R = occlusion, G = roughness, B = metallic).
+    // The target is an 8-bit RGB image because ORM maps are 8-bit in practice; a channel without
+    // a source stays 1.0 (255), which is the glTF default for missing AO / roughness / metallic.
     void applyToImageORM(osg::Image* image, int c, osg::Texture2D* tex, const osg::Vec3i& range)
     {
-        osg::Image* srcImage = tex->getImage();
-        if (!image->valid())
+        osg::Image* srcImage = tex ? tex->getImage() : NULL;
+        if (!srcImage || !srcImage->valid()) return;
+
+        int srcComp = osg::Image::computeNumComponents(srcImage->getPixelFormat());
+        int r0 = osg::clampBetween(range[0], 0, osg::maximum(srcComp - 1, 0));
+        if (srcImage->getDataType() != GL_UNSIGNED_BYTE)
         {
-            image->allocateImage(srcImage->s(), srcImage->t(), 1, GL_RGB, GL_FLOAT);
-            image->setInternalTextureFormat(GL_RGB32F_ARB);
-            memset(image->data(), 0, image->getTotalSizeInBytes());
+            OSG_WARN << "[TexLayoutVisitor] Only 8-bit images can be packed into the ORM texture, "
+                        "skipped " << srcImage->getFileName() << std::endl;
+            return;
         }
 
-        int numComp = osg::Image::computeNumComponents(srcImage->getPixelFormat());
-        int r0 = range[0], r1 = osg::minimum(range[1] + r0, numComp);
-        unsigned char *src = srcImage->data(), *dst = image->data();
+        if (!image->valid())
+        {
+            image->allocateImage(srcImage->s(), srcImage->t(), 1, GL_RGB, GL_UNSIGNED_BYTE);
+            image->setInternalTextureFormat(GL_RGB8);
+            memset(image->data(), 255, image->getTotalSizeInBytes());
+        }
+        if (image->s() != srcImage->s() || image->t() != srcImage->t()) return;
+
+        int dstComp = osg::Image::computeNumComponents(image->getPixelFormat());
+        int count = osg::minimum(osg::minimum(range[1], srcComp - r0), dstComp - c);
+        if (count <= 0) return;
+
+        unsigned char* src = srcImage->data();
+        unsigned char* dst = image->data();
         for (int t = 0; t < srcImage->t(); ++t)
             for (int s = 0; s < srcImage->s(); ++s)
-            {
-                int idx = (s + t * srcImage->s()) * numComp;
-                *(dst + idx + c) = *(src + idx + r0);  // FIXME: only consider 1 component
+            {   // Separate strides: the source may be RGBA while the ORM image is RGB
+                int srcIndex = (s + t * srcImage->s()) * srcComp + r0;
+                int dstIndex = (s + t * image->s()) * dstComp + c;
+                for (int k = 0; k < count; ++k) dst[dstIndex + k] = src[srcIndex + k];
             }
     }
 
@@ -188,7 +207,7 @@ protected:
             std::string p = trim(params[u]);
             int maxComponents = 4;
 
-            for (size_t j = 0; j < p.length(); j += 2)
+            for (size_t j = 0; j + 1 < p.length(); j += 2)
             {
                 PbrType type = (PbrType)p[j];
                 int num = (int)(p[j + 1] - '0');

@@ -973,36 +973,61 @@ void PointCloudQuery::buildIndex(int maxLeafSize)
 float PointCloudQuery::findNearest(const osg::Vec3& pt, std::vector<PointData>& resultData,
                                    float maxDistance, unsigned int maxResults)
 {
+    // Both modes return the real (not squared) distance of the closest hit, keep the results
+    // sorted by distance, and honour maxDistance / maxResults
+    float minDistance = FLT_MAX;
     if (_mode == RTreeMode)
     {
+        typedef std::pair<float, PointData> Hit;
+        std::vector<Hit> hits;
         osg::Vec3 extend(maxDistance, maxDistance, maxDistance);
-        rtree::RTreeType* rtree = (rtree::RTreeType*)_queryData; float minDistance = FLT_MAX;
-        size_t nhits = rtree->NNSearch((pt - extend).ptr(), (pt + extend).ptr(),
-            [&resultData, &minDistance](const float* v0, const float* v1, const osg::ref_ptr<osg::Referenced>& data, float d)
-            {
+        rtree::RTreeType* rtree = (rtree::RTreeType*)_queryData;
+        rtree->NNSearch((pt - extend).ptr(), (pt + extend).ptr(),
+            [&hits, &pt, maxDistance](const float* v0, const float* v1,
+                                      const osg::ref_ptr<osg::Referenced>& data, float d)
+            {   // RTree visits every leaf, so filter by the real point distance here
                 osg::Vec3 center = (osg::Vec3(v0[0], v0[1], v0[2]) + osg::Vec3(v1[0], v1[1], v1[2])) * 0.5f;
-                resultData.push_back(PointData(center, data)); if (d < minDistance) minDistance = d; return true;
+                float dist = (center - pt).length();
+                if (dist <= maxDistance) hits.push_back(Hit(dist, PointData(center, data)));
+                return true;
             });
-        return minDistance;  // FIXME: consider sorting and use maxResults?
+        std::sort(hits.begin(), hits.end(),
+                  [](const Hit& a, const Hit& b) { return a.first < b.first; });
+        for (size_t i = 0; i < hits.size() && i < maxResults; ++i)
+            resultData.push_back(hits[i].second);
+        if (!hits.empty()) minDistance = hits.front().first;
     }
     else
     {
         knn::KdTreeType* kdtree = (knn::KdTreeType*)_index;
-        std::vector<float> resultDistance2(maxResults);
-        std::vector<uint32_t> resultIndices(maxResults);
+        if (!kdtree) return minDistance;
 
+        std::vector<uint32_t> resultIndices(maxResults);
+        std::vector<float> resultDistance2(maxResults);
         float queryPt[3] = { pt[0], pt[1], pt[2] };
-        kdtree->knnSearch(&queryPt[0], maxResults, &(resultIndices[0]), &(resultDistance2[0]));
-        std::sort(resultDistance2.begin(), resultDistance2.end(), std::less<float>());
+        size_t found = kdtree->knnSearch(&queryPt[0], maxResults,
+                                         &(resultIndices[0]), &(resultDistance2[0]));
+        if (found > resultIndices.size()) found = resultIndices.size();  // safety
+
+        typedef std::pair<float, size_t> Hit;
+        std::vector<Hit> hits;
+        for (size_t i = 0; i < found; ++i)
+        {
+            float dist = std::sqrt(resultDistance2[i]);  // nanoflann reports squared distances
+            if (dist <= maxDistance) hits.push_back(Hit(dist, resultIndices[i]));
+        }
+        std::sort(hits.begin(), hits.end(),
+                  [](const Hit& a, const Hit& b) { return a.first < b.first; });
 
         knn::PointCloudData* pcd = (knn::PointCloudData*)_queryData;
-        for (size_t i = 0; i < resultIndices.size(); ++i)
+        for (size_t i = 0; i < hits.size() && i < maxResults; ++i)
         {
-            PointData& pd = pcd->points[resultIndices[i]];
-            if ((pd.first - pt).length() < maxDistance) resultData.push_back(pd);
+            if (hits[i].second < pcd->points.size())
+                resultData.push_back(pcd->points[hits[i].second]);
         }
-        return resultDistance2[0];
+        if (!hits.empty()) minDistance = hits.front().first;
     }
+    return minDistance;
 }
 
 int PointCloudQuery::findInRadius(const osg::Vec3& pt, float radius, std::vector<PointData>& resultData)
@@ -1027,7 +1052,8 @@ int PointCloudQuery::findInRadius(const osg::Vec3& pt, float radius, std::vector
 
         float queryPt[3] = { pt[0], pt[1], pt[2] };
         std::vector<std::pair<uint32_t, float>> resultIndices;
-        int result = kdtree->radiusSearch(&queryPt[0], radius, resultIndices, params);
+        // nanoflann compares squared distances, so the search radius has to be squared as well
+        int result = kdtree->radiusSearch(&queryPt[0], radius * radius, resultIndices, params);
 
         knn::PointCloudData* pcd = (knn::PointCloudData*)_queryData;
         for (size_t i = 0; i < resultIndices.size(); ++i)

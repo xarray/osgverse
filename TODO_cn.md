@@ -43,6 +43,19 @@
   `"geometry":null{...}` 的非法 JSON —— `verse_geojson` 静默丢弃整个集合，现象是"要素解码成功但
   场景为空"。顺带加了 `DumpJson=` 选项用于此类排障。
 
+#### 更新说明（2026-12-12，PBR 贴图顺序与点云查询修复）
+- **P2.0 osgdb_pbrlayout**：`applyToImageORM()` 用 GL_RGB32F 分配却按字节写入、且源/目标 stride 混用，
+  ORM 贴图实际是垃圾数据；改为 8 位 RGB 目标 + 按各自 stride 拷贝全部 `range[1]` 个分量，未提供源的
+  通道置 1.0。`parse()` 对奇数长度参数串加了边界判断。新增 `tests/pbr_layout_test.cpp`（写入→按布局
+  伪扩展名读回→断言 R/G/B 通道与全像素一致），覆盖"打包源 O1R1M1"与"分离源 O1,R1,M1"两种布局。
+- **P3.1 modeling**：新增 `tests/modeling_helpers_test.cpp`，覆盖 MathExpression 与 PointCloudQuery。
+  顺带修了 PointCloudQuery 三个真实缺陷：KdTree `findNearest` 忽略 `knnSearch()` 返回值（按 maxResults
+  遍历未初始化索引，越界）且返回平方距离；RTree `findNearest` 返回分支矩形平方距离、`NNSearch` 不剪枝
+  使 maxDistance 失效、结果未排序；KdTree `radiusSearch` 未把半径平方化。两模式现已统一为"真实距离、
+  按距离排序、遵守 maxDistance/maxResults"。
+- ctest 用例增至 11 个（10 smoke + 1 net），另有一例按 `VERSE_GPKG_TEST_FILE` 条件注册。
+- 随本次提交一并纳入工作区中已有的 `pipeline/Pipeline.h` 改动（`g_disableTextureBuffer` 的说明与声明）。
+
 #### 本次审视说明（2026-11-17）
 - 范围：原 93 条 TODO、当前工作区与最近提交、关键源码与测试目录、README/AGENTS/HELP 文档；以代码证据为主，未做全平台运行时回归。
 - 排序：有缺漏/未修复条目按优先级 P0→P3 排列；复核后未见明显问题的历史完成项统一放到表格末尾。P0=阻断构建或主流程，P1=核心功能/稳定性缺失，P2=重要完善，P3=覆盖度与体验，"-"=保留项。
@@ -134,7 +147,7 @@
 
 | 模块 | 所属库 | 类型 | 完成情况 | 优先级 | 具体内容描述 | 备注 |
 |---|---|---|---|---|---|---|
-| 系统 |  | 新增 | 40% | P0.2 | 自动化回归测试与持续集成 | ctest 骨架已就绪（2026-12-12）：顶层 `ENABLE_TESTING()` + `tests/CMakeLists.txt` 的 `ADD_VERSE_TEST(target label [args])` 注册，自动带 `LABELS`（smoke/net）、`TIMEOUT`、`WORKING_DIRECTORY=<bin>` 与 `ENVIRONMENT_MODIFICATION` 注入 OSG/三方 DLL 的 PATH（Windows 下不用它就必须在 start_compat 终端里跑）。已注册 9 例（8 smoke + 1 net）并实测通过，另有一例按 `VERSE_GPKG_TEST_FILE` 条件注册（gpkg 标签）：`osgVerse_Test_OSM_Parser`(smoke)、`osgVerse_Test_Compressing --advisor`(smoke)、`osgVerse_Test_OGC --service wms --dump-only`(net)，以及 `osgVerse_Test_Plugins --ext verse_ogc|verse_tms|verse_geojson|verse_pmtiles|verse_gpkg`(smoke，验证插件集被找到并实例化)、`osgVerse_Test_Node_Selector`(smoke)；用法 `ctest -C Release -L smoke`（VS 多配置生成器必须带 `-C`，否则用例退化为 NOT_AVAILABLE）。剩余：GitHub Actions/Gitee Go 的编译器×平台矩阵（MSVC 2015/2017/最新、MinGW、GCC/Clang、WASM、Android），以及把分页/渲染类用例接成 gpu 标签 + 离屏截图回归 |
+| 系统 |  | 新增 | 40% | P0.2 | 自动化回归测试与持续集成 | ctest 骨架已就绪（2026-12-12）：顶层 `ENABLE_TESTING()` + `tests/CMakeLists.txt` 的 `ADD_VERSE_TEST(target label [args])` 注册，自动带 `LABELS`（smoke/net）、`TIMEOUT`、`WORKING_DIRECTORY=<bin>` 与 `ENVIRONMENT_MODIFICATION` 注入 OSG/三方 DLL 的 PATH（Windows 下不用它就必须在 start_compat 终端里跑）。已注册 11 例（10 smoke + 1 net）并实测通过，另有一例按 `VERSE_GPKG_TEST_FILE` 条件注册（gpkg 标签）：`osgVerse_Test_OSM_Parser`(smoke)、`osgVerse_Test_Compressing --advisor`(smoke)、`osgVerse_Test_OGC --service wms --dump-only`(net)，以及 `osgVerse_Test_Plugins --ext verse_ogc|verse_tms|verse_geojson|verse_pmtiles|verse_gpkg`(smoke，验证插件集被找到并实例化)、`osgVerse_Test_Node_Selector`、`osgVerse_Test_PBR_Layout`、`osgVerse_Test_Modeling_Helpers`(smoke)；用法 `ctest -C Release -L smoke`（VS 多配置生成器必须带 `-C`，否则用例退化为 NOT_AVAILABLE）。剩余：GitHub Actions/Gitee Go 的编译器×平台矩阵（MSVC 2015/2017/最新、MinGW、GCC/Clang、WASM、Android），以及把分页/渲染类用例接成 gpu 标签 + 离屏截图回归 |
 | 渲染 | pipeline | 除虫 | 80% | P1.0 | NodeSelector 会被物体遮挡 | 已完成（2026-12-12）：根因是 `NodeSelector.cpp` 构造函数里 `osg::Depth(osg::Depth::ALWAYS)` 被注释掉，且辅助根没有独立 render bin——包围盒既会被深度剔除，又可能被后处理全屏 pass 覆盖。现给 `_auxiliaryRoot` 统一加 `Depth(ALWAYS, 0.0, 1.0, false)`（恒过深度测试且不写深度，避免污染后续 pass）与 `setRenderBinDetails(100000, "RenderBin")`，与 `tests/perf_profile_test.cpp:543-546` 手工做法一致（该处注释即写明原因）。新增 `tests/node_selector_test.cpp` 做状态回归（ctest smoke，15 项断言：Depth 函数/写掩码/渲染 bin/HUD 不受影响/选中-取消选中簿记）。剩余：在 scene_editor 与 viewer inspector 里人工目检穿墙显示（本机无自动化手段驱动选择操作） |
 | 数据读写 | readerwriter | 优化 | 80% | P1.0 | 倾斜摄影场景常驻预算与 LOD 调参（降低 --pager-max-lod、--lod-scale、--no-shadows） | 已提供（2026-12-07）viewer `--photogrammetry` 预设：8 读取线程、共享纹理、lod-scale 2.5、关闭阴影；pager-max-lod 仍按机器内存用 --pager-max-lod 调整，未纳入预设。 |
 | 系统 |  | 新增 |  | P1.1 | 编译器与平台矩阵自动构建 | 近期连续修 VS2015/VS2017/Windows lottie/MLT 问题，说明矩阵缺少 CI 闸门；至少覆盖 MSVC 2015/2017/最新版、MinGW、GCC/Clang、WASM、Android |
@@ -170,7 +183,6 @@
 | 数据读写 | readerwriter | 新增 | 100% | P1.2 | 高架轨道分块 LOD（2026-12-09 已完成） | 51 条轨道与 637 个桥墩按 256m 单元拆为 57 块，每块详细/简化双几何由局部 `osg::LOD` 在 640m 切换；125th St 拱架保持独立完整几何。`detailTris=88990`、`coarseTris=21228`；保留 `--no-elevated` / `--no-elevated-arch` 并新增 `--no-elevated-lod` A/B。近景差分 0.000，远景 `changed>8=54037 mean=1.684 max=613`，目检无断裂，0 GL/shader 错误 |
 | 渲染 | Ctl1Shader | 除虫 | 100% | P1.1 | CTL1 shader 一致性与死代码收尾（2026-12-09 已完成） | 删除从未单独启用的 `DETAIL_WHEEL/RUBBER/OIL/CRACK`，道路历史合并为单一 `DETAIL_ALL`；POM 位移 UV 通过函数级 `ctlUseUV` 用于 bump，不再被常量法线覆盖，新增 `--no-pom-normal` A/B；冒烟态不再注入未声明 uniform；retrofit 白名单改为跳过所有 `valdrada_*` 程序化网格。斜俯瞰差分 `344476/8.172/197`、街景 `148745/4.166/107`，目检无花斑，0 GL/shader 错误 |
 | 渲染 | pipeline | 新增 |  | P2.5 | Valdrada 环境时钟、夜景与天气 | 水 shader 的 `night` uniform 恒为 0，夜景水面分支不可达；`--night-puddles` 仅提强度，不是昼夜系统。剩余：ENV 时钟驱动水面/喷泉、夜因子（灯光/车灯/窗光）、cityao 天空遮挡、雨雪/浸湿/积雪/树摆实例化；所有效果保留 A/B 开关 |
-| 插件 | osgdb_pbrlayout | 除虫 | 80% | P2.0 | 伪插件自动替换 PBR 贴图顺序 | 原 100% 降级；ORM 分量只取其一有 FIXME（ReaderWriterPBRLayout.cpp:169），奇数参数串可能越界读 p[j+1]（:194） |
 | 编译 |  | 新增 | 80% | P2.1 | backward-cpp 自动打印崩溃堆栈 | 原 100% 降级；头文件已引入且部分测试启用，但 viewer/editor 等主程序未见统一接入，不是"自动全局" |
 | 渲染 | pipeline | 优化 |  | P2.1 | 大坐标模型阴影 bias 按坡度动态调整 PolygonOffset | 未见 slope-scale depth bias/PolygonOffset 联动 |
 | 渲染 | pipeline | 除虫 |  | P2.1 | clearStagesFromView() 后移动视角再恢复，阴影错误 | `Pipeline.cpp:1079-1113` 有清理逻辑，但未见回归测试，状态仍按未验证处理 |
@@ -237,8 +249,6 @@
 | 例程 | animation | 新增 |  | P3.1 | VectorSmoother 与 TimeOut 数据滤波/时间控制测试 | 实现存在但无测试 |
 | 例程 | modeling | 新增 |  | P3.1 | FFDModeler 与 BSplineVolume 自由变形测试 | 实现存在但无测试 |
 | 例程 | modeling | 新增 |  | P3.1 | MeshDeformer 网格变形/蒙皮测试 | 实现存在但无测试 |
-| 例程 | modeling | 新增 |  | P3.1 | MathExpression 数学表达式解析求值测试 | 实现存在但无测试 |
-| 例程 | modeling | 新增 |  | P3.1 | PointCloudQuery 点云查询测试 | 实现存在但无测试 |
 | 例程 | modeling | 新增 | 10% | P3.1 | DynamicPointLine/Polyline/Polygon 动态线面绘制测试 | mesh_process_test 只 include 未使用 |
 | 例程 | modeling | 新增 | 50% | P3.1 | 重写 TextureMapping 和 ConvexHull 测试程序 | texture_reprojection_test 已覆盖贴图重投影，ConvexHull 仍只在 deprecated 测试 |
 | 例程 | pipeline | 新增 |  | P3.1 | TsfFramework Windows TSF 输入法测试 | 实现存在但无测试 |
@@ -265,6 +275,9 @@
 
 | 模块 | 所属库 | 类型 | 完成情况 | 优先级 | 具体内容描述 | 备注 |
 |---|---|---|---|---|---|---|
+| 插件 | osgdb_pbrlayout | 除虫 | 100% | - | 伪插件自动替换 PBR 贴图顺序 | 已完成（2026-12-12）：① `applyToImageORM()` 原来把 GL_RGB32F 图像当字节数组写，且源/目标步长混用（源 RGBA 4 分量、目标 RGB），实际产出垃圾；现改为 8 位 RGB8 目标、按各自 stride 拷贝 `range[1]` 个分量（不再只取 1 个），未提供源的通道留 1.0（glTF 缺省值），非 8 位源跳过并告警；② `parse()` 循环条件改 `j + 1 < p.length()`，奇数长度参数串不再读终止符。新增 `tests/pbr_layout_test.cpp`：写入带纹理的场景 → 经 `xxx.osgb.O1R1M1.pbrlayout` / `O1,R1,M1` 读回，断言 unit-3 ORM 为 8 位 RGB 且 R/G/B = O/R/M，两种布局（打包源与分离源）与全像素一致性均通过 |
+| 例程 | modeling | 新增 | 100% | - | MathExpression 数学表达式解析求值测试 | 已完成（2026-12-12）：`tests/modeling_helpers_test.cpp` 覆盖运算优先级、变量代入（按引用绑定的变量改值后生效）、sqrt/sin/cos、非法表达式返回 ok=false |
+| 例程 | modeling | 新增 | 100% | - | PointCloudQuery 点云查询测试 | 已完成（2026-12-12）：`tests/modeling_helpers_test.cpp` 覆盖 RTree / KdTree 两模式的 findNearest（排序、maxDistance、maxResults）、findInRadius、findInPolytope。修了两处真 bug：① KdTree 的 findNearest 忽略 `knnSearch()` 返回值、按 maxResults 遍历未初始化索引（越界读），且返回的是平方距离；② RTree 的 findNearest 返回分支矩形间的平方距离、NNSearch 不剪枝导致 maxDistance 形同虚设、结果未排序——现两模式统一返回真实距离、按距离排序并遵守 maxResults；③ KdTree 的 radiusSearch 改传 radius²（nanoflann 用平方距离） |
 | 插件 | osgdb_bim | 除虫 | 100% | - | 打通 MicroStation DGN 读取 | 2026-12-12 复核：`ReaderWriterBIM` 已 `supportsExtension("dgn")` 并在 `acceptsExtension` 中分派（V8 复合文件 / 旧 V7 ISFF），`pipeline/Utilities.cpp` 也注册了 `dgn → verse_bim` 别名，原 TODO 描述的缺口不存在 |
 | 渲染 | pipeline | 优化 | 100% | - | ShadowModule 支持 EVSM/PCSS 软阴影 | EVSM 与 blur 链早已实现；PCSS 已完成（2026-11-24）：`shadowing.module.glsl` 的 `ShadowPoissonRadius` 分支做 blocker search（8 tap + IGN 旋转）并按 blocker-接收者距离张开采样盘，`--shadow-blur W` 即光源世界尺寸，级联光空间深度为 NDC[-1,1]，距离换算用 |ndc差|*range/2 |
 | 渲染 | pipeline | 新增 | 100% | - | Forward 输出接入后处理链（色调映射/曝光） | 已完成（2026-11-24）：`Pipeline.cpp:1290-1292` 给 forward StateSet 绑定 `ExposureBuffer` 并置 `ForwardExposureEnabled=1`，`assets/shaders/forward/std_forward_render.frag.glsl:190-198` 按 log2 曝光 + ACES 输出，与 deferred 亮度可比；`ExposureController::setForwardExposureEnabled` 提供运行时开关 |
