@@ -345,7 +345,24 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
     - `<5>`: Android GLES3
       - Java SDK and Gradle must be installed first.
       - Environment variable ANDROID_SDK and ANDROID_NDK must be set.
-2. Windows Host
+2. MacOSX Host
+  - Install Ninja, Python3 and CMake first (e.g., from Homebrew).
+  - Build a GoogleAngle SDK for macOS first (Desktop GLES3); the SDK folder must
+    contain `include/GLES3/gl3.h` and the EGL/GLES dylibs. See
+    helpers/osg_builder/README.md for details.
+  - Run commands below in terminal:
+    - $ cd `<osgverse_folder>`
+    - $ ./Setup.sh `<angle_sdk_folder>`
+  - The macOS menu differs from Linux:
+    - `<0>`: Desktop / OpenGL ES 3 (GoogleAngle to Metal)
+      - Result will be saved at `<osgverse_folder>/build/sdk_es`
+    - `<1>`: IOS / OpenGL ES 3 (experimental, static libraries only)
+      - Requires Xcode; the OSG build expects the iPhoneOS SDK under /Applications/Xcode.app.
+      - OSG static SDK at `build/sdk_ios`, osgVerse static libraries at `build/verse_ios`.
+    - `<2>`: Desktop / OpenGL Compatible Mode (native, deprecated by Apple)
+      - Result will be saved at `<osgverse_folder>/build/sdk`
+  - Quiet mode is also supported: `./Setup.sh GLES3 <angle_sdk_folder>` or `./Setup.sh IOS`.
+3. Windows Host
   - Run Visual Studio commandline prompt (x64) to make sure NMake can be found.
   - Run commands below:
     - $ cd `<osgverse_folder>`
@@ -382,9 +399,14 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
       - $ cmake -G "Visual Studio 17 2022" -DCMAKE_SYSTEM_NAME=WindowsStore -DCMAKE_SYSTEM_VERSION="10.0" `<osgverse_folder>`
 2. Desktop Mac OSX
   - Prepare Ninja, Python3 and CMake first. (from Homebrew on MacOSX)
-  - Download and compile GoogleAngle as described in helpers/osg_builder/README.md
-  - Configure OpenSceneGraph with -DOPENGL_PROFILE=GLES3
-  - Configure osgverse to use the specified version of OpenSceneGraph and GoogleAngle as bridge
+  - Download and compile GoogleAngle (Desktop GLES3) as described in helpers/osg_builder/README.md
+    - The SDK folder must contain `include/GLES3/gl3.h` plus the EGL/GLES dylibs.
+  - Configure OpenSceneGraph with `-DOPENGL_PROFILE=GLES3`; when installing, also pass
+    `-DCMAKE_INSTALL_NAME_DIR=@rpath`, otherwise the installed dylibs get bare install
+    names and dyld cannot resolve them at runtime.
+  - Configure osgverse with `OSG_ROOT` pointing to that OSG SDK; the ANGLE dylibs must be
+    copied next to the osgVerse binaries (Setup.sh does this automatically).
+  - The recommended way is simply: $ ./Setup.sh GLES3 `<angle_sdk_folder>`
 3. Android
   - Download OpenJDK 17 from: https://jdk.java.net/archive/
     - Unzip and set the JAVA_HOME variable to `<jdk_folder>`
@@ -409,7 +431,17 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
     - Select "6. Harmony / GLES3" and start building.
   - TBD...
 5. IOS
-  - TBD...
+  - Requires a full Xcode installation: the OpenSceneGraph build expects the
+    iPhoneOS SDK under /Applications/Xcode.app/Contents/Developer/Platforms/.
+  - Run commands below in terminal:
+    - $ cd `<osgverse_folder>`
+    - $ ./Setup.sh IOS
+  - This experimental mode builds static libraries only (arm64, iOS 15.0 deployment target):
+    - OpenSceneGraph static libraries and headers at `<osgverse_folder>`/build/sdk_ios
+    - osgVerse static libraries (Dependency/Animation/Modeling/ReaderWriter/Pipeline/
+      Script/Wrappers/UI/AI) at `<osgverse_folder>`/build/verse_ios
+  - Examples, tests and the install step are skipped; link the static libraries into
+    your own iOS application.
 6. WebAssembly
   - Download emsdk from https://emscripten.org/docs/getting_started/downloads.html, extracting to `<emsdk_folder>`.
   - Update and activate emsdk as required at the page above.

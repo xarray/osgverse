@@ -271,6 +271,19 @@ export ANDROID_NDK=/path/to/ndk
 ./Setup.sh GLES3        # or GLES2
 ```
 
+**macOS (GoogleAngle GLES3 to Metal):** on macOS `Setup.sh` shows a different
+menu (0 = GoogleAngle GLES3, 1 = iOS GLES3, 2 = native compatible GL, deprecated).
+The quiet form takes the ANGLE SDK path (must contain `include/GLES3/gl3.h`):
+```bash
+./Setup.sh GLES3 /path/to/angle_sdk     # -> build/verse_es, install -> build/sdk_es
+```
+
+**iOS (experimental, static libs only):**
+```bash
+./Setup.sh IOS          # BuildMode 8: arm64 / iOS 15.0 cross build
+                        # -> build/verse_ios (9 static libs), OSG statics -> build/sdk_ios
+```
+
 ## Code Style Guidelines
 
 See `CODE_STYLE.md` for full details. Key points:
@@ -1015,8 +1028,15 @@ Automatic SIMD detection and compilation:
 - May need `VERSE_USE_GLIBCXX11_ABI=OFF` for older systems
 
 **macOS:**
-- Uses `.so` suffix for shared libraries
-- May need Google Angle for GLES support
+- Uses `.so` suffix for shared libraries (dynamic) and `.a` for iOS static builds
+- GLES3 is rendered through GoogleAngle -> Metal; pass the ANGLE SDK path to
+  `Setup.sh GLES3` (see "macOS / iOS 构建实战经验" below)
+- Native compatible GL profile still works (menu item 2) but is deprecated by Apple
+
+**iOS:**
+- Experimental GLES3 static cross-build (`./Setup.sh IOS`), compile-only support
+- Requires full Xcode; OSG looks for the iPhoneOS SDK under `/Applications/Xcode.app`
+- Produces `build/verse_ios` (osgVerse) + `build/sdk_ios` (static OSG), no install step
 
 **Windows:**
 - Use Visual Studio 2017-2022 recommended
@@ -1101,6 +1121,90 @@ Automatic SIMD detection and compilation:
   能把根因从猜测变成实证。
 - 验证渲染行为前，先用 `OSG_NOTIFY_LEVEL=INFO` 确认新代码路径真的被执行了
   （如临时一次性 INFO 日志），否则可能在调试一个根本没加载的旧 DLL。
+
+## macOS / iOS 构建实战经验（agent 必读）
+
+以下均来自实际踩坑。macOS 为 GoogleAngle→Metal 的 GLES3 动态构建，iOS 为
+实验性 GLES3 静态交叉编译；所有 iOS 专属修复都必须加平台保护，其他平台不受影响。
+
+### bim_reader 子模块的浮点转换（Apple 兼容）
+
+- `helpers/bim_reader` 大量使用 `std::from_chars/std::to_chars`。libc++ 把这两个
+  模板的**浮点重载**标注为 macOS 13.3（to_chars）/ 26.0（from_chars）起才可用，
+  在旧部署目标下直接编译报错：`'from_chars' is unavailable: introduced in macOS 26.0`。
+- 修复：`src/core/DoubleConvert.h` 提供 `bim::detail::parseDouble/formatDouble`，
+  在 `__APPLE__` 下回退到 `strtod` + `snprintf("%.*g")`（15→17 位最短可回读表示），
+  其他平台仍走 `<charconv>`。**新增浮点转换代码必须使用该头**，整数重载可继续直接
+  用 `std::from_chars/to_chars`。改动子模块后注意 `git status` 会显示 dirty。
+- DWG/DGN/DXF 的代码页转 UTF-8 使用 iconv：Linux glibc 自带、MSVC 走子模块的
+  `src/dwg/win32_iconv.h`、Apple 平台需在 `plugins/osgdb_bim/CMakeLists.txt` 中显式
+  `TARGET_LINK_LIBRARIES(... iconv)`；否则链接期报
+  `Undefined symbols: _iconv / _iconv_open / _iconv_close`。
+
+### 构建模式与目录
+
+- macOS 的 `Setup.sh` 菜单与 Linux 不同：`0` = GoogleAngle GLES3→Metal，
+  `1` = iOS GLES3（静态库），`2` = 原生 OpenGL 兼容模式（Apple 已废弃）。
+  静默形式：`./Setup.sh GLES3 <angle_sdk>`、`./Setup.sh IOS`。Linux 菜单不变。
+- 目录：mac `build/osg_es`（OSG 构建）→ `build/sdk_es`（OSG 安装 + ANGLE dylib），
+  `build/verse_es` → 安装到 `build/sdk_es`；iOS `build/osg_ios` → `build/sdk_ios`，
+  `build/verse_ios`（9 个静态库，无 install 步骤）。
+- **macOS 与 iOS 构建绝不能并行**：两者共用 `../OpenSceneGraph` 源码树，
+  Setup.sh 构建前 sed 打补丁、结束后自动 unpatch，并行会互相踩踏。
+- SkipOsgBuild 检查器：mac 为 `build/sdk_es/lib/libosgViewer.dylib`，iOS 为
+  `build/sdk_ios/lib/libosgViewer.a`；删除该文件可强制重跑 OSG 构建/安装。
+  若只删除 `build/verse_*` 与 SDK 目录、保留 `build/osg_es|osg_ios`，OSG 阶段会用
+  缓存对象快速完成，适合"从零验证 osgVerse 而不重编 OSG"。
+
+### macOS GLES3（ANGLE）
+
+- `Setup.sh GLES3 <path>` 要求 `<path>/include/GLES3/gl3.h` 存在；OSG 以
+  `OSG_WINDOWING_SYSTEM=None` + GLES3 配置构建，ANGLE dylib 被拷入 `build/sdk_es`。
+- OSG 的 `cmake_minimum_required 2.8.0` 触发 CMP0042 OLD，安装的 dylib 是裸
+  install name（如 `libOpenThreads.21.dylib`），裸名绕过 exe 的 LC_RPATH，运行时报
+  `Library not loaded`。修复：mac GLES 的 OSG ExtraOptions 增加
+  `-DCMAKE_INSTALL_NAME_DIR=@rpath`；用 `otool -D build/sdk_es/lib/libOpenThreads.21.dylib`
+  验证得到 `@rpath/...`。改动后需删除 SkipOsgBuild 检查器强制重链接。
+- macOS 没有 `timeout` 命令；`osgVerse_Viewer_SDL` 需要真实窗口/GPU 会话，
+  自动验证用 `--agent`（见 "Verifying Rendering Changes"）渲染 N 帧后自行退出。
+- 运行验证信号：日志出现 `GL_RENDERER = "ANGLE (Apple, ANGLE Metal Renderer: ...)"`、
+  `OpenGL ES 3.0.0 (ANGLE ...)`，且 `invalid enumerant` 等 GL 错误计数不随帧增长；
+  `--agent-output` 生成的 PNG 可用于对比。
+- 无害噪音：预编译 3rdparty 库的 `ld: warning: ... built for newer 'macOS' version
+  (26.0) than being linked (11.0)` 与 CMake 政策告警，不要当错误处理。
+
+### iOS GLES3（静态交叉编译，实验性）
+
+- 前置：完整 Xcode；OSG 写死从 `/Applications/Xcode.app/...` 寻找 iPhoneOS SDK。
+  产物为 arm64、minos 15.0 静态库；本机无运行路径，只做编译级验证。
+- **必须 `-DOSG_WINDOWING_SYSTEM=IOS`**（字面量 "IOS"，不是 "IPHONE"），否则
+  osgViewer 不选任何平台实现，`GraphicsWindowIOS.mm` 不参与编译。
+- `OPENGL_INCLUDE_DIR` 必须显式设为 `$IosSdk/System/Library/Frameworks`；留
+  NOTFOUND 会让所有模块报 "Found relative path while evaluating include directories"
+  （并伴随误导性的 nanoid/Eigen 报错）。verse_ios configure 已加 `|| exit 1` 快速失败。
+- CMake 把 iOS 可执行文件视为 MACOSX_BUNDLE，`INSTALL(TARGETS ...)` 缺
+  `BUNDLE DESTINATION` 直接报错（`cmake/VerseMacros.cmake` 的 NEW_EXECUTABLE 已加，
+  其他平台忽略该项）；iOS 模式同时设 `VERSE_ENABLE_GLFW=OFF`（GL 验证工具仅宿主可用）。
+- iOS 没有 EGL（只有 EAGL / OpenGLES.framework）：
+  - GLEW_EGL 不能定义（`3rdparty/CMakeLists.txt` 与 `ui/CMakeLists.txt` 仅在非 iOS
+    定义），保留 `IMGUI_IMPL_OPENGL_ES3`；
+  - `readerwriter` 改用 `GraphicsWindowGLFW_Fallback.cpp`（`glfw3native.h` 依赖
+    `EGL/egl.h`），与 OHOS 相同的注册 stub 方案。
+- 平台宏惯用法：C/C++ 文件先 `#if defined(__APPLE__)` 再
+  `#include <TargetConditionals.h>`，然后用
+  `#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE` 包住 iOS 分支；CMake 侧用
+  `IF(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS")`。
+- 已入内的 iOS 特判（改动时不要破坏）：
+  - `3rdparty/metis/gklib/fs.c`：iOS 沙箱无 `system()`，`gk_mkpath/gk_rmpath`
+    直接返回 -1（仅调试 dump 使用）。
+  - `readerwriter/UtilitiesEx.cpp`：miniaudio 定义 `MA_NO_COREAUDIO`——AVFoundation
+    的 ObjC 头无法在 C++ TU 中解析，且 libhv 的 `hplatform.h` 把 `BOOL` typedef 成
+    int，与 ObjC 的 `bool BOOL` 冲突。
+  - `ui/ImGui.cpp`：iOS 跳过 `#include <GL/glew.h>`（glew 的 gl*→__glew* 宏重映射
+    与 Apple `<OpenGLES/ES3/gl.h>` 原型冲突），也跳过 `glewInit/glewIsSupported`
+    （直接链接 OpenGLES.framework）；文件顶部 `GL_GLES_PROTOTYPES 0` 防止重定义。
+- 验证：`lipo -info` 确认 arm64；`vtool -show-build <目标文件>` 确认 `platform IOS`、
+  `minos 15.0`。
 
 ## Resources
 
