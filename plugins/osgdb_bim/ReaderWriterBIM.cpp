@@ -149,6 +149,12 @@ void applyReadOptions(const osgDB::Options* options, bim::ReadOptions& ro)
     applyNoOption(options, "NoGrids", ro.includeGrids);
     applyNoOption(options, "NoProxy", ro.includeProxyElements);
 
+    bool flag = false;
+    if (getBoolOption(options, "ShowHiddenLayers", flag)) ro.showHiddenLayers = flag;
+    if (getBoolOption(options, "IncludePaperSpace", flag)) ro.includePaperSpace = flag;
+    if (getBoolOption(options, "CompanionGeometry", flag)) ro.loadCompanionGeometry = flag;
+    if (getBoolOption(options, "HealShapes", flag)) ro.healShapes = flag;
+
     std::string str = options->getPluginStringData("CurveDeflection");
     if (!str.empty())
     {
@@ -801,11 +807,11 @@ public:
         supportsExtension("dxf", "AutoCAD interchange format");
         supportsExtension("svf", "Autodesk SVF (LMV) scene package");
         supportsExtension("dgn", "MicroStation DGN (V8 compound file / legacy V7 ISFF)");
-        supportsExtension("sldprt", "SolidWorks part (container/properties; B-rep not decoded)");
+        supportsExtension("sldprt", "SolidWorks part (container/properties; optional cadmpeg STEP geometry)");
         supportsExtension("sldasm", "SolidWorks assembly (container/properties; B-rep not decoded)");
         supportsExtension("slddrw", "SolidWorks drawing (container/properties; B-rep not decoded)");
-        supportsExtension("catpart", "CATIA V5 part (container/properties; B-rep not decoded)");
-        supportsExtension("catproduct", "CATIA V5 product (container/properties; B-rep not decoded)");
+        supportsExtension("catpart", "CATIA V5 part (container/properties; optional companion/cadmpeg geometry)");
+        supportsExtension("catproduct", "CATIA V5 product (container/properties; optional companion geometry)");
         supportsExtension("catdrawing", "CATIA V5 drawing (container/properties; B-rep not decoded)");
         supportsExtension("step", "STEP Part 21 (requires the OpenCASCADE backend)");
         supportsExtension("stp", "STEP Part 21 (requires the OpenCASCADE backend)");
@@ -828,6 +834,11 @@ public:
         supportsOption("MaxElements", "Maximum number of elements to read (0 = no limit)");
         supportsOption("Units", "Override the drawing unit (mm|cm|m|in|ft or metres per unit)");
         supportsOption("UnitToMetre", "Metres per drawing unit, e.g. 0.001 for millimetres");
+        supportsOption("ShowHiddenLayers", "DWG/DXF: draw entities on hidden or frozen layers. Default: 0");
+        supportsOption("IncludePaperSpace", "DWG/DXF: include paper-space layout blocks. Default: 0");
+        supportsOption("CompanionGeometry", "Use same-stem STEP/IGES or cadmpeg for CATPart/SLDPRT "
+                                            "when the backend is available. Default: 0");
+        supportsOption("HealShapes", "OCCT: run ShapeFix_Shape before meshing. Default: 0");
         supportsOption("MetadataJson", "Attach element identity/properties as a MetadataJSON user "
                                        "value for tiling tools. Default: 1");
         supportsOption("STREAM_FILENAME", "File name hint for stream input (format detection)");
