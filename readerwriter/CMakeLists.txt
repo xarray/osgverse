@@ -20,9 +20,10 @@ SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES}
     ../3rdparty/lzma/LzmaDec.c ../3rdparty/lzma/Lzma2Dec.c
 )
 
-IF(VERSE_USE_OHOS)
+IF(VERSE_USE_OHOS OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
     #SET(LIBRARY_INCLUDE_FILES ${LIBRARY_INCLUDE_FILES} GraphicsWindowOHOS.h)
     #SET(LIBRARY_FILES ${LIBRARY_FILES} GraphicsWindowOHOS.cpp GraphicsWindowOHOS.h)  # TODO
+    # iOS has no EGL for glfw3native.h; keep only the registration stub
     SET(LIBRARY_FILES ${LIBRARY_FILES} GraphicsWindowGLFW_Fallback.cpp)
 ELSE(VERSE_USE_OHOS)
     SET(LIBRARY_INCLUDE_FILES ${LIBRARY_INCLUDE_FILES} GraphicsWindowGLFW.h)

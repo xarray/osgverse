@@ -13,7 +13,11 @@ MACRO(NEW_EXECUTABLE EXECUTABLE_NAME EXE_FLAG)
 
     TARGET_INCLUDE_DIRECTORIES(${EXECUTABLE_NAME} PUBLIC ${EXTERNAL_INCLUDES})
     TARGET_LINK_LIBRARIES(${EXECUTABLE_NAME} ${EXTERNAL_LIBRARIES})
+    # BUNDLE DESTINATION is required when cross-compiling for iOS: CMake treats
+    # executables as MACOSX_BUNDLE there and rejects INSTALL calls without it.
+    # The entry is ignored for regular executables on all other platforms.
     INSTALL(TARGETS ${EXECUTABLE_NAME} RUNTIME DESTINATION ${INSTALL_BINDIR}
+                                        BUNDLE DESTINATION ${INSTALL_BINDIR}
                                         LIBRARY DESTINATION ${INSTALL_ARCHIVEDIR}
                                         ARCHIVE DESTINATION ${INSTALL_ARCHIVEDIR} OPTIONAL)
 

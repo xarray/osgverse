@@ -13,6 +13,10 @@ the filesystem in a portable way.
 
 #include <GKlib.h>
 
+#if defined(__APPLE__)
+#   include <TargetConditionals.h>
+#endif
+
 
 
 /*************************************************************************
@@ -206,10 +210,17 @@ char *getpathname(char *path)
 **************************************************************************/
 int gk_mkpath(char *pathname)
 {
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    /* system() is unavailable in the iOS sandbox; these helpers are only
+       used by METIS debug file dumps and are never called on iOS */
+    (void)pathname;
+    return -1;
+#else
   char tmp[2048];
 
   sprintf(tmp, "mkdir -p %s", pathname);
   return system(tmp);
+#endif
 }
 
 
@@ -218,8 +229,13 @@ int gk_mkpath(char *pathname)
 **************************************************************************/
 int gk_rmpath(char *pathname)
 {
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    (void)pathname;
+    return -1;
+#else
   char tmp[2048];
 
   sprintf(tmp, "rm -r %s", pathname);
   return system(tmp);
+#endif
 }

@@ -43,6 +43,15 @@
 #undef compress
 #undef uncompress
 
+// miniaudio includes <AVFoundation/AVFoundation.h> on iOS, whose headers cannot
+// be parsed in a C++ translation unit; libhv's hplatform.h also typedefs BOOL as
+// int, clashing with the Objective-C BOOL. Disable the backend on iOS instead.
+#if defined(__APPLE__)
+#   include <TargetConditionals.h>
+#   if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#       define MA_NO_COREAUDIO
+#   endif
+#endif
 #define MINIAUDIO_IMPLEMENTATION
 #include <miniaudio.h>
 #define RGBCX_IMPLEMENTATION

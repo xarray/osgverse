@@ -1,7 +1,16 @@
+#if defined(__APPLE__)
+#   include <TargetConditionals.h>
+#endif
 // Prevent GLES2/gl2.h to redefine gl* functions
 #define GL_GLES_PROTOTYPES 0
 
-#include <GL/glew.h>
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    // iOS has no GLEW-style loader: glew.h would remap gl* to __glew*
+    // variables that clash with the system <OpenGLES/ES3/gl.h> prototypes
+    // pulled in through osg/GL. This file uses no GL function directly.
+#else
+#   include <GL/glew.h>
+#endif
 #include <osg/Version>
 #include <osg/Camera>
 #include <osgDB/FileUtils>
@@ -37,8 +46,12 @@ void newImGuiFrame(osg::RenderInfo& renderInfo, double& time, std::function<void
     ImGuiContext* context = ImGui::GetCurrentContext();
     if (!context) return; else if (time < 0.0f)
     {
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+        time = 0.0f;  // GLES symbols come directly from OpenGLES.framework on iOS
+#else
         glewInit(); time = 0.0f;
         s_useImguiLoaderGL3 = glewIsSupported("GL_VERSION_3_0");
+#endif
 #if defined(OSG_GLES1_AVAILABLE) || defined(OSG_GLES2_AVAILABLE) || defined(OSG_GLES3_AVAILABLE)
         ImGui_ImplOpenGL3_Init();
 #else

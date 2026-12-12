@@ -805,6 +805,7 @@ elif [ "$BuildMode" = '8' ]; then
         -DCMAKE_INSTALL_PREFIX=$CurrentDir/build/sdk_ios
         -DOPENGL_PROFILE=GLES3
         -DOSG_BUILD_PLATFORM_IPHONE=ON
+        -DOSG_WINDOWING_SYSTEM=IOS
         -DIPHONE_SDKVER=$IosSdkVersion
         -DDYNAMIC_OPENSCENEGRAPH=OFF
         -DDYNAMIC_OPENTHREADS=OFF
@@ -967,12 +968,19 @@ elif [ "$BuildMode" = '8' ]; then
 
     OsgRootLocation="$CurrentDir/build/sdk_ios"
     cd $CurrentDir/build/verse_ios
+    # OPENGL_INCLUDE_DIR must be set explicitly for iOS: there is no libGL to
+    # find, and the OSG iOS build leaves the variable at NOTFOUND, which CMake
+    # then rejects in every module that propagates the include directories.
+    # The GLES headers themselves (<OpenGLES/ES3/gl.h>) resolve through the
+    # iPhoneOS SDK framework search path that clang adds for the sysroot.
     $CMakeExe -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$IosSdkPath" \
         -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+        -DOPENGL_INCLUDE_DIR="$IosSdkPath/System/Library/Frameworks" \
         -DOPENGL_gl_LIBRARY="$IosSdkPath/System/Library/Frameworks/OpenGLES.framework" \
         -DVERSE_BUILD_EXAMPLES=OFF -DVERSE_BUILD_WITH_QT=OFF -DVERSE_BUILD_WITH_CUDA=OFF \
+        -DVERSE_ENABLE_GLFW=OFF \
         -DVERSE_STATIC_BUILD=ON -DVERSE_USE_OSG_STATIC=ON \
-        -DOSG_ROOT="$OsgRootLocation" $ThirdDepOptions $ExtraOptions $CurrentDir
+        -DOSG_ROOT="$OsgRootLocation" $ThirdDepOptions $ExtraOptions $CurrentDir || exit 1
     cmake --build . -j8 --config Release --target $VerseLibraryTargets || exit 1
 
 else

@@ -768,12 +768,22 @@ ELSE()
 ENDIF()
 
 IF(VERSE_USE_EXTERNAL_GLES2)
-    ADD_DEFINITIONS(-DGLEW_EGL -DIMGUI_IMPL_OPENGL_ES2)
+    IF(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        # iOS has no EGL (it renders through EAGL); GLEW_EGL would pull in
+        # <EGL/eglplatform.h>, which the iPhoneOS SDK does not provide
+        ADD_DEFINITIONS(-DIMGUI_IMPL_OPENGL_ES2)
+    ELSE()
+        ADD_DEFINITIONS(-DGLEW_EGL -DIMGUI_IMPL_OPENGL_ES2)
+    ENDIF()
 ELSEIF(VERSE_USE_EXTERNAL_GLES3)
-    ADD_DEFINITIONS(-DGLEW_EGL -DIMGUI_IMPL_OPENGL_ES3)
-    IF(APPLE)
-        ADD_DEFINITIONS(-DGLEW_APPLE_GLX)
-    ENDIF(APPLE)
+    IF(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        ADD_DEFINITIONS(-DIMGUI_IMPL_OPENGL_ES3)
+    ELSE()
+        ADD_DEFINITIONS(-DGLEW_EGL -DIMGUI_IMPL_OPENGL_ES3)
+        IF(APPLE)
+            ADD_DEFINITIONS(-DGLEW_APPLE_GLX)
+        ENDIF(APPLE)
+    ENDIF()
 ENDIF()
 
 INCLUDE_DIRECTORIES(libhv libhv/all libhv/mbedtls imgui flatgeobuf stb ozz leveldb ktx ktx/basisu/zstd ktx/dfdutils
