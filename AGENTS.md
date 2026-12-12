@@ -1258,7 +1258,8 @@ Automatic SIMD detection and compilation:
 
 - **README.md**: Full project documentation
 - **CODE_STYLE.md**: Detailed coding standards
-- **TODO_cn.md**: Development roadmap (Chinese)
+- **TODO_cn.md**: Current TODO table (Chinese). Update notes and completed items live in
+  **helpers/docs/todo-history_cn.md**; register new work only in the table, move finished rows there.
 - **THIRDPARTY_LICENSES.md**: Third-party license information
 
 ## Tiling（OsgbTileCreator / VectorTileCreator / SaveScene3dtiles）调试经验
