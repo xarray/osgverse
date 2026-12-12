@@ -47,6 +47,40 @@ MACRO(NEW_EXAMPLE EXECUTABLE_NAME SOURCE_FILE)
     SET_PROPERTY(TARGET ${EXECUTABLE_NAME} PROPERTY FOLDER "EXAMPLES")
 ENDMACRO(NEW_EXAMPLE)
 
+# --- CTest registration ------------------------------------------------------
+# Only programs that run without a window/GPU are registered here, because they must return 0
+# on success and must not hang on a driver: `ctest` (or `ctest -L smoke`) then works on a
+# headless machine. Labels: smoke = fast CPU self-test, net = needs internet access.
+# GPU/visual examples stay manual (`osgVerse_Test_Xxx --view`); add them with a "gpu" label
+# only after a real offscreen path exists.
+ENABLE_TESTING()
+
+# OSG binaries (and its osgPlugins folder) live next to OSG_LIB_DIR on Windows; putting that
+# directory into PATH is what the run-time loader needs, so ctest works outside the IDE too
+IF(OSG_LIB_DIR)
+    GET_FILENAME_COMPONENT(VERSE_OSG_SDK_DIR "${OSG_LIB_DIR}" DIRECTORY)
+    SET(VERSE_OSG_BIN_DIR "${VERSE_OSG_SDK_DIR}/bin")
+ENDIF()
+
+MACRO(ADD_VERSE_TEST TEST_NAME TEST_TARGET TEST_LABELS)
+    IF(TARGET ${TEST_TARGET})
+        ADD_TEST(NAME ${TEST_NAME} COMMAND $<TARGET_FILE:${TEST_TARGET}> ${ARGN})
+        SET_TESTS_PROPERTIES(${TEST_NAME} PROPERTIES
+            LABELS "${TEST_LABELS}"
+            TIMEOUT 300
+            WORKING_DIRECTORY "$<TARGET_FILE_DIR:${TEST_TARGET}>")
+        IF(VERSE_OSG_BIN_DIR)
+            # path_list_prepend keeps the platform separator right (Windows ';' vs ':' elsewhere)
+            SET_PROPERTY(TEST ${TEST_NAME} APPEND PROPERTY ENVIRONMENT_MODIFICATION
+                "PATH=path_list_prepend:${VERSE_OSG_BIN_DIR}")
+        ENDIF()
+        IF(EXISTS "${THIRDPARTY_ROOT}/bin")
+            SET_PROPERTY(TEST ${TEST_NAME} APPEND PROPERTY ENVIRONMENT_MODIFICATION
+                "PATH=path_list_prepend:${THIRDPARTY_ROOT}/bin")
+        ENDIF()
+    ENDIF()
+ENDMACRO(ADD_VERSE_TEST)
+
 MACRO(NEW_CUDA_EXAMPLE EXECUTABLE_NAME SOURCE_FILE)
     NEW_SIMPLE_EXECUTABLE(${EXECUTABLE_NAME} TRUE ${SOURCE_FILE})
     SET_PROPERTY(TARGET ${EXECUTABLE_NAME} PROPERTY FOLDER "EXAMPLES")
@@ -83,6 +117,8 @@ IF(VERSE_WITH_VKSPLAT)
     NEW_EXAMPLE(osgVerse_Test_Gaussian_Training gaussian_training_test.cpp)  # VkSplat-based 3DGS training example
 ENDIF(VERSE_WITH_VKSPLAT)
 NEW_EXAMPLE(osgVerse_Test_Earth earth_test.cpp)  # Lightweight earth, atmosphere and ocean creation example
+NEW_EXAMPLE(osgVerse_Test_OGC ogc_service_test.cpp)  # OGC web services (WMS / WMTS / OGC API) smoke test example
+NEW_TEST(osgVerse_Test_Node_Selector node_selector_test.cpp)  # NodeSelector overlay state and selection bookkeeping
 NEW_EXAMPLE(osgVerse_Test_Cloud_Rendering cloud_rendering_test.cpp)  # Volumetric cloud rendering example
 NEW_EXAMPLE(osgVerse_Test_Forward_Pbr forward_pbr_test.cpp)  # Forward PBR rendering pass example
 NEW_EXAMPLE(osgVerse_Test_PathTrace pathtrace_test.cpp)  # Progressive GPU path tracing pipeline example
@@ -183,3 +219,16 @@ IF(VERSE_BUILD_DEPRECATED_TESTS)
         ENDIF()
     ENDIF(NOT VERSE_USE_EXTERNAL_GLES)
 ENDIF(VERSE_BUILD_DEPRECATED_TESTS)
+
+# Headless smoke tests (CPU only or network only, no GL context required).
+# ADD_VERSE_TEST(<test name> <target> <labels> [args...])
+ADD_VERSE_TEST(osgVerse_Test_OSM_Parser osgVerse_Test_OSM_Parser smoke)
+ADD_VERSE_TEST(osgVerse_Test_Compressing osgVerse_Test_Compressing smoke --advisor)
+ADD_VERSE_TEST(osgVerse_Test_Node_Selector osgVerse_Test_Node_Selector smoke)
+ADD_VERSE_TEST(osgVerse_Test_OGC osgVerse_Test_OGC net --service wms --dump-only)
+
+# Plugin loading: proves that the built plugin set is found and instantiated without a GL context
+ADD_VERSE_TEST(osgVerse_Test_Plugins_OGC osgVerse_Test_Plugins smoke --ext verse_ogc)
+ADD_VERSE_TEST(osgVerse_Test_Plugins_TMS osgVerse_Test_Plugins smoke --ext verse_tms)
+ADD_VERSE_TEST(osgVerse_Test_Plugins_GeoJson osgVerse_Test_Plugins smoke --ext verse_geojson)
+ADD_VERSE_TEST(osgVerse_Test_Plugins_PmTiles osgVerse_Test_Plugins smoke --ext verse_pmtiles)

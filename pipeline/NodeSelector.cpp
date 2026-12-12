@@ -130,7 +130,14 @@ NodeSelector::NodeSelector()
     _auxiliaryRoot->getOrCreateStateSet()->setMode(GL_LIGHTING, osg::StateAttribute::OFF);
     _auxiliaryRoot->getOrCreateStateSet()->setAttributeAndModes(new osg::LineWidth(2.0f));
 #endif
-    //_auxiliaryRoot->getOrCreateStateSet()->setAttributeAndModes(new osg::Depth(osg::Depth::ALWAYS));
+    // The bound box lives in 3D and is often attached to a post-processing camera: it must stay
+    // visible when the selected object is occluded, and must be drawn after the (full screen)
+    // post-processing pass, otherwise it is either depth-rejected or overwritten. Always pass the
+    // depth test without writing depth, and use a late render bin. tests/perf_profile_test.cpp
+    // applies the same two states by hand for its own yellow bound box.
+    _auxiliaryRoot->getOrCreateStateSet()->setAttributeAndModes(
+        new osg::Depth(osg::Depth::ALWAYS, 0.0, 1.0, false));
+    _auxiliaryRoot->getOrCreateStateSet()->setRenderBinDetails(100000, "RenderBin");
     rebuildSelectorGeometry();
     rebuildBoundGeometry();
 }

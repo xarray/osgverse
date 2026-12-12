@@ -334,6 +334,29 @@ Tests are in `tests/` directory and categorized as:
 - `osgVerse_Test_Physics_Basic` - Physics simulation (requires Bullet)
 - And many more...
 
+### CTest (headless smoke tests)
+
+`ctest` is wired up for the programs that run **without a window**: the top-level `CMakeLists.txt`
+calls `ENABLE_TESTING()` and `tests/CMakeLists.txt` has
+
+```cmake
+ADD_VERSE_TEST(<target> <labels> [args...])   # labels: smoke | net (comma separated)
+```
+
+which sets `LABELS`, `TIMEOUT`, `WORKING_DIRECTORY=<bin>` and prepends the OSG SDK bin dir and
+`${THIRDPARTY_ROOT}/bin` to `PATH` through `ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:..."`
+(without the PATH modification the loader reports 0xc0000135 on Windows).
+
+```bat
+cd D:/Projects/osgVerse/verse-build/compat_x64
+ctest -C Release -L smoke -V      :: CPU-only self tests + plugin loading checks
+ctest -C Release -L net           :: tests that need internet (OGC service probe)
+ctest -C Release                  :: everything registered
+```
+`-C Release` is mandatory with Visual Studio/multi-config generators: without it every test
+degrades to `NOT_AVAILABLE` and `-L` matches nothing. When adding a case, only register programs
+that return 0 on success and never open a GL context; GPU/visual examples stay manual.
+
 ### Running Tests
 Tests are built when `VERSE_BUILD_EXAMPLES=ON` (default). In each mode's
 build tree (e.g. `build/verse_def`), binaries land in `bin/` and are also
@@ -1274,6 +1297,73 @@ weld）跑通，7042 瓦片、5.44GB、峰值 8.86GB、约 1.5 小时。
 - 验证命令：`osgVerse_Test_Paging_Lod create / vector / gaussian / verify /
   verify-gaussian / save3dtiles <rootTile...> <outDir> [--origin lon lat h]`，
   完整三数据集流水线脚本在 `TODO\test_tiling_pipeline.ps1`。
+
+## OGC 网络地图服务（osgdb_ogc：WMS / WMTS / OGC API）
+
+`plugins/osgdb_ogc/ReaderWriterOGC.cpp`（目标 `osgdb_verse_ogc`，伪扩展名 `verse_ogc`）在
+`osgdb_tms` 的基础上前进了一步：**先读服务元数据，再为每个瓦片生成请求 URL**。osgdb_tms 只
+能展开 `{z}/{x}/{y}` 模板，无法表达 WMS 的 BBOX 或 WMTS 的矩阵标识。
+
+### 支持范围与请求方式
+
+| 类型 | 元数据 | 每瓦片请求 |
+|------|--------|-----------|
+| WMS 1.1.1 / 1.3.0 | GetCapabilities XML | `GetMap` + 逐瓦片 BBOX（1.3.0 地理 CRS 用 lat,lon 轴序，1.1.1 恒为 lon,lat） |
+| WMTS 1.0.0 | GetCapabilities XML | KVP `GetTile`，或 RESTful `ResourceURL` 模板（`{TileMatrixSet}/{TileMatrix}/{TileRow}/{TileCol}` + `{Dimension}`） |
+| OGC API - Tiles | landing → collections → TileMatrixSets JSON | `/collections/{id}/tiles/{tms}/{z}/{y}/{x}?f=png\|mvt` |
+| OGC API - Maps | collection 的 `map` 链接 | `/collections/{id}/map?bbox=…&width=…&height=…` |
+| OGC API - Features | collection `itemType=feature` | `items?f=json&limit=N&bbox=…` → 交给 `verse_geojson` 建场景 |
+
+用法（`0-0-0` 是 TMS 兼容的根名）：
+```
+osgviewer 0-0-0.verse_ogc -O "URL=https://demo.mapserver.org/cgi-bin/wms Service=WMS Layer=bluemarble"
+osgviewer 0-0-0.verse_ogc -O "URL=https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/1.0.0/WMTSCapabilities.xml Service=WMTS Layer=BlueMarble_ShadedRelief_Bathymetry"
+osgviewer 0-0-0.verse_ogc -O "URL=https://demo.pygeoapi.io/master Service=OGCAPI-Features Layer=lakes UseEarth3D=0"
+```
+瓦片路径三种形式：`0-0-0`（根：起始矩阵全部瓦片）、`t<级别>-<列>-<行>`（单瓦片）、
+`m<级别>-<列>-<行>`（该瓦片的子瓦片组，PagedLOD 子文件名就用它）。
+
+### 关键设计
+
+- **矩阵驱动金字塔**：层级 = 服务声明的 TileMatrix 下标，几何直接由矩阵的
+  `TopLeftCorner + ScaleDenominator(0.00028) + TileWidth/MatrixWidth` 算出，不假设 2^z。
+  GIBS 的 `EPSG4326` 2km 集（2x1、3x2、5x3…）因此能对齐。子瓦片按父子矩形求交得到
+  （`addSubTiles`），比例异常（>32 个）时告警跳过。
+- **起始级别启发式**：选“第一个 ≥2x2 且网格与覆盖范围完全吻合”的矩阵。GIBS `EPSG4326`
+  的 0..2 级矩阵大于世界范围（144°/72° 瓦片），直接使用会出现黑楔形空洞 + 挤压纹理；
+  3 级（10x5，36°）才精确，启发式会自动选它。
+- **extent space 约定**（与 `TileCallback` 一致）：X 恒为经度；Y 在
+  `setUseWebMercator(true)` 时是“半墨卡托度”（`yMetres = R*radians(2*value)`，±90 对应
+  整个墨卡托方形），否则是真实纬度。CRS 只支持 CRS84/EPSG:4326 与 EPSG:3857/900913。
+- 影像下载走 `TileCallback::createLayerImage()`（DatabasePager 线程），失败时仍保留几何与
+  子树（标记 FAILED），不像 osgdb_tms 那样整块丢弃，避免局部 404 杀掉整棵金字塔。
+- 元数据在进程内按选项串缓存（`OgcConfigCache`），6MB 的 GIBS capabilities 只解析一次。
+
+### 测试与坑（2026-12-12 实测）
+
+`tests/ogc_service_test.cpp`（`osgVerse_Test_OGC`）：`--service wms|wmts|wmts-4326|ogcapi|
+ogcapi-items|wfs|wcs`，可加 `--dump-only`、`--view`、`--snapshot <png>`、`--options "k=v"`、
+`--caps <本地capabilities>`。已通过：demo.mapserver.org（WMS 1.1.1/1.3.0）、
+gibs.earthdata.nasa.gov（WMTS 3857 + 4326 非 2^z）、demo.pygeoapi.io（OGC API Tiles→MVT 栅格化、
+Features→GeoJSON）。WFS/WCS 仅打印“计划中”提示（见 TODO_cn.md）。
+
+- **OSG_NOTICE 必须用 `std::endl` 结尾**：`ConsoleHandler` 只在流刷新时派发消息，用 `"\n"`
+  的消息会**静默丢失**（本插件最初所有提示都看不到，排查耗时）。`OSG_WARN` 同理。
+- **rapidxml 用 `doc.parse<0>()`**（在我们自己的 buffer 副本上破坏性解析）。用
+  `parse_non_destructive` 时节点名没有结束符，`node->name()` 会一路读进属性区，
+  表现为“不支持的根元素”。
+- **WMS 1.3.0 的 `<BoundingBox CRS="EPSG:4326">` 是 lat,lon 顺序**（minx 其实是纬度），
+  与 1.1.1 的 `LatLonBoundingBox` 相反；`EX_GeographicBoundingBox` 的
+  west/east/south/north 才是无歧义的，解析优先级最高。
+- **GIBS 4326 的 `ScaleDenominator` 才是权威**（`matrixWidth = ceil(360 / 瓦片跨度)`），
+  所以粗层矩阵会“超出”世界范围；按矩阵取瓦片后再把几何裁剪到覆盖范围（否则经度 252°
+  会绕回球背面）。
+- OGC API 的矢量瓦片集（`rel=…tilesets-vector`）默认 `f=mvt`，由 `verse_mvt` 的
+  `readImage` 栅格化；为此在 `readerwriter/MimeTypes.cpp` 增加
+  `application/vnd.mapbox-vector-tile → mvt` 映射，web 插件才能按 Content-Type 找到插件。
+- 服务端点没有 `GetCapabilities` 关键字时按 `Service=` 拼查询串；`URL` 给的是 landing page
+  且未指定 `Service` 时按原样请求并用内容自动识别（JSON → OGC API，XML 根元素 → WMS/WMTS，
+  `ExceptionReport` → 直接报服务器异常文本）。
 
 ## Contributing
 

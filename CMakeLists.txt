@@ -877,6 +877,9 @@ IF(OSG_INCLUDE_DIR AND OSG_LIB_DIR)
     ELSE()
         MESSAGE(STATUS "[osgVerse] Desktop toolchain is used. (API = ${VERSE_GRAPHICS_API})")
         IF(VERSE_BUILD_EXAMPLES)
+            # CTest must be enabled in the top-level directory so that `ctest` can be run from
+            # the build root; tests/CMakeLists.txt registers the cases that run without a window
+            ENABLE_TESTING()
             ADD_SUBDIRECTORY(tests)
         ENDIF(VERSE_BUILD_EXAMPLES)
         ADD_SUBDIRECTORY(applications)

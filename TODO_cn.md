@@ -6,6 +6,31 @@
 - 已完成的"新增"任务如果需要修改/除虫，则新建TODO列表行
 - 已完成的"优化/除虫"任务如果需要再次优化/除虫，则在原列表行直接改动
 
+#### 更新说明（2026-12-12，OGC 网络服务插件）
+- 新增 `plugins/osgdb_ogc`（目标 `osgdb_verse_ogc`，伪扩展名 `verse_ogc`）：先解析服务元数据再逐瓦片生成请求，覆盖 WMS 1.1.1/1.3.0、WMTS 1.0.0（KVP + RESTful 模板）、OGC API Tiles/Maps/Features。金字塔按服务声明的 TileMatrix 驱动（GIBS `EPSG4326` 那种 2x1/3x2/5x3 的非 2^z 网格也能对齐），几何仍由 `TileCallback` 生成，未引入新第三方库（rapidxml + picojson + libhv）。
+- 新增 `tests/ogc_service_test.cpp`（`osgVerse_Test_OGC`）：能力文档 → 建瓦片 → 统计带纹理的 drawable，支持 `--dump-only / --view / --snapshot / --caps（离线容量文档）/ --options`。实测通过：demo.mapserver.org（WMS 1.1.1/1.3.0）、gibs.earthdata.nasa.gov（WMTS 3857 与 4326）、demo.pygeoapi.io（OGC API Tiles→MVT 栅格化、Features→GeoJSON）。
+- `readerwriter/MimeTypes.cpp` 增加 `application/vnd.mapbox-vector-tile → mvt` 映射：web 插件之前按 Content-Type 找不到矢量瓦片插件（pmtiles 的 MVT 路径也受此影响）。
+- 未实现部分（WFS/GML、WCS/GeoTIFF、自有瓦片对象、服务端、OGC API 其余部分）已按优先级拆到下面表格的新增行；WFS/WCS 目前由测试程序明确提示"计划中"，不会伪装成功。
+- 排障要点见 AGENTS.md "OGC 网络地图服务（osgdb_ogc）" 一节（OSG_NOTICE 必须 `std::endl`、rapidxml 用破坏性解析、WMS 1.3.0 BBOX 轴序、GIBS 粗层矩阵外溢等）。
+
+#### 更新说明（2026-12-12，ctest 骨架、TODO 复核与 NodeSelector 遮挡修复）
+- **P0.2 自动化回归（40%）**：顶层 `CMakeLists.txt` 加 `ENABLE_TESTING()`，`tests/CMakeLists.txt` 新增
+  `ADD_VERSE_TEST(<用例名> <目标> <标签> [参数...])`，自动设置 `LABELS`/`TIMEOUT`/`WORKING_DIRECTORY`
+  并用 `ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:..."` 注入 OSG SDK 与三方 DLL 目录
+  （Windows 下缺这条会 0xc0000135）。已注册并实测通过 8 例：`osgVerse_Test_OSM_Parser`、
+  `osgVerse_Test_Compressing --advisor`、`osgVerse_Test_Node_Selector`、`osgVerse_Test_Plugins --ext
+  {verse_ogc,verse_tms,verse_geojson,verse_pmtiles}`（smoke）与 `osgVerse_Test_OGC --service wms
+  --dump-only`（net）。用法 `ctest -C Release -L smoke`；VS 多配置生成器不带 `-C` 时用例退化为
+  NOT_AVAILABLE 且 `-L` 匹配不到（踩过一次）。CI 矩阵（编译器×平台）仍未接。
+- **P1.0 NodeSelector 遮挡**：辅助根补 `Depth(ALWAYS, writeMask=false)` + 晚 render bin，见该行备注；
+  新增 `tests/node_selector_test.cpp` 锁定状态，`osgVerse_Viewer`/`osgVerse_SceneEditor` 已重新链接
+  （`osgVersePipeline` 是静态库，改它必须重链所有引用它的可执行程序）。
+- **TODO 复核**：三条已完成的条目从待办表移入「历史完成项」——MicroStation DGN（2026-12-03 已接通，
+  `supportsExtension("dgn")` + `acceptsExtension` 分派 + `dgn → verse_bim` 别名）、EVSM/PCSS（PCSS 的
+  blocker search 在 `shadowing.module.glsl`）、Forward 输出接入后处理（`Pipeline.cpp:1290-1292` 绑定
+  `ExposureBuffer` + `ForwardExposureEnabled`，shader 侧 ACES）。前两条与代码不符的原因是 TODO 未跟进。
+- 上游 `git fetch` 无新提交（本地领先 origin/master 1 个提交），无需 merge。
+
 #### 本次审视说明（2026-11-17）
 - 范围：原 93 条 TODO、当前工作区与最近提交、关键源码与测试目录、README/AGENTS/HELP 文档；以代码证据为主，未做全平台运行时回归。
 - 排序：有缺漏/未修复条目按优先级 P0→P3 排列；复核后未见明显问题的历史完成项统一放到表格末尾。P0=阻断构建或主流程，P1=核心功能/稳定性缺失，P2=重要完善，P3=覆盖度与体验，"-"=保留项。
@@ -97,16 +122,13 @@
 
 | 模块 | 所属库 | 类型 | 完成情况 | 优先级 | 具体内容描述 | 备注 |
 |---|---|---|---|---|---|---|
-| 系统 |  | 新增 |  | P0.2 | 自动化回归测试与持续集成 | `tests/CMakeLists.txt` 的 NEW_TEST/NEW_EXAMPLE 只生成手工程序，无 `enable_testing()/add_test()`，仓库无 GitHub Actions/其他 CI 配置；多平台提交无法自动验收 |
-| 渲染 | pipeline | 除虫 | 40% | P1.0 | NodeSelector 会被物体遮挡 | 原 100% 降级；`NodeSelector.cpp:133` 的 `Depth(ALWAYS)` 关键代码被注释，仅 ColorMask 处理不足以穿墙 |
-| 插件 | osgdb_bim | 除虫 |  | P1.0 | 打通 MicroStation DGN 读取 | `bim_reader` 已有 `DgnReader.cpp`，但 `ReaderWriterBIM::acceptsExtension` 未含 `dgn`；补注册与格式分派即可，无新依赖 |
+| 系统 |  | 新增 | 40% | P0.2 | 自动化回归测试与持续集成 | ctest 骨架已就绪（2026-12-12）：顶层 `ENABLE_TESTING()` + `tests/CMakeLists.txt` 的 `ADD_VERSE_TEST(target label [args])` 注册，自动带 `LABELS`（smoke/net）、`TIMEOUT`、`WORKING_DIRECTORY=<bin>` 与 `ENVIRONMENT_MODIFICATION` 注入 OSG/三方 DLL 的 PATH（Windows 下不用它就必须在 start_compat 终端里跑）。已注册 8 例并实测通过（7 smoke + 1 net）：`osgVerse_Test_OSM_Parser`(smoke)、`osgVerse_Test_Compressing --advisor`(smoke)、`osgVerse_Test_OGC --service wms --dump-only`(net)，以及 `osgVerse_Test_Plugins --ext verse_ogc|verse_tms|verse_geojson|verse_pmtiles`(smoke，验证插件集被找到并实例化)；用法 `ctest -C Release -L smoke`（VS 多配置生成器必须带 `-C`，否则用例退化为 NOT_AVAILABLE）。剩余：GitHub Actions/Gitee Go 的编译器×平台矩阵（MSVC 2015/2017/最新、MinGW、GCC/Clang、WASM、Android），以及把分页/渲染类用例接成 gpu 标签 + 离屏截图回归 |
+| 渲染 | pipeline | 除虫 | 80% | P1.0 | NodeSelector 会被物体遮挡 | 已完成（2026-12-12）：根因是 `NodeSelector.cpp` 构造函数里 `osg::Depth(osg::Depth::ALWAYS)` 被注释掉，且辅助根没有独立 render bin——包围盒既会被深度剔除，又可能被后处理全屏 pass 覆盖。现给 `_auxiliaryRoot` 统一加 `Depth(ALWAYS, 0.0, 1.0, false)`（恒过深度测试且不写深度，避免污染后续 pass）与 `setRenderBinDetails(100000, "RenderBin")`，与 `tests/perf_profile_test.cpp:543-546` 手工做法一致（该处注释即写明原因）。新增 `tests/node_selector_test.cpp` 做状态回归（ctest smoke，15 项断言：Depth 函数/写掩码/渲染 bin/HUD 不受影响/选中-取消选中簿记）。剩余：在 scene_editor 与 viewer inspector 里人工目检穿墙显示（本机无自动化手段驱动选择操作） |
 | 数据读写 | readerwriter | 优化 | 80% | P1.0 | 倾斜摄影场景常驻预算与 LOD 调参（降低 --pager-max-lod、--lod-scale、--no-shadows） | 已提供（2026-12-07）viewer `--photogrammetry` 预设：8 读取线程、共享纹理、lod-scale 2.5、关闭阴影；pager-max-lod 仍按机器内存用 --pager-max-lod 调整，未纳入预设。 |
 | 系统 |  | 新增 |  | P1.1 | 编译器与平台矩阵自动构建 | 近期连续修 VS2015/VS2017/Windows lottie/MLT 问题，说明矩阵缺少 CI 闸门；至少覆盖 MSVC 2015/2017/最新版、MinGW、GCC/Clang、WASM、Android |
 | 数据读写 | readerwriter | 新增 | 70% | P1.1 | 分页读取分阶段计时（--paging-stats：排队/下载/反序列化/纹理解码/合并） | 已实现（2026-12-07）：`--paging-stats` / `PagingStats=1` / `VERSE_PAGING_STATS=1` 让 MongoDB 插件输出每个文件的 download/decode 耗时；排队与合并耗时仍需扩展 osgVerse::DatabasePager。 |
 | 渲染 | pipeline | 除虫 |  | P1.2 | Viewer 的 DrawThreadPerContext / ThreadPerCamera 多线程绘制 | 实际未支持，`viewer_composite/viewer_main.cpp:204`、`viewer_main.cpp:280`、`pipeline_test.cpp:331` 均强制 SingleThreaded，原因是共享阴影/RTT 纹理未同步 |
-| 渲染 | pipeline | 优化 | 50% | P1.2 | ShadowModule 支持 EVSM/PCSS 软阴影 | 原 100% 降级；EVSM 与 blur 链已实现，PCSS 全仓未实现 |
 | 渲染 | pipeline | 除虫 | 65% | P1.2 | SkyBox 大坐标显示/裁切与 tex2d 接缝 | 原 100% 降级；eye 平移+far 缩放与 CLAMP_TO_EDGE 已有，但 equirect 采样 atan 跳变仍可能出缝，未见边界混合；`COMPLEX_SKYBOX` 未定义 |
-| 渲染 | pipeline | 新增 |  | P1.2 | Forward 输出接入后处理链（色调映射/曝光） | 模式 1/2 验证发现：forward 相机在 display 阶段之后直接画后备缓冲，输出未做色调映射与曝光（高光溢出、与 deferred 亮度不可比）；方案：forward 场景画进后处理链读取的缓冲，或在 forward pass 后追加 tonemap 阶段 |
 | 插件 | osgdb_gpkg | 新增 |  | P1.2 | GeoPackage 要素读取 | 复用内置 sqlite3，解析 `gpkg_contents`/`geometry_columns` 与 GPKG geometry BLOB（WKB），先支持 EPSG:4326/3857；无新依赖，测试数据 `Beijing.osm.geopackage.zip` |
 | 渲染 | pipeline | 优化 | 70% | P1.2 | 实验启用 SharedStateManager 共享 GPU 纹理，抑制显存膨胀 | 已实现（2026-12-07）：viewer `--shared-textures` 启用 SharedStateManager 并关闭 pager 的 unrefImageDataAfterApply（否则 apply 后 Texture2D::_image 置空，无法比较）；场景图验证两个共享瓦片 80 张纹理 share 后 79 张为同一指针，模拟 apply 清空 image 后仅剩 1 张可共享。待真实窗口的显存/帧率验证。 |
 | 渲染 | pipeline | 除虫 | 85% | P1.3 | 多 Slave（Across Screen）与 CompositeViewer 支持 | 原两行 75% 已合并；`applyStagesToView(View*)` 和 `applications/viewer_composite` 已可用，resize 处理 slave 投影偏移；遗留 `Pipeline.cpp:1146` FIXME：前向天空盒/前向场景被禁用；TAA 场景也需移除天空盒 |
@@ -157,8 +179,14 @@
 | 系统 |  | 新增 |  | P2.2 | 发布流程、CHANGELOG、SBOM 与许可证门禁 | 有 LICENSE/THIRDPARTY_LICENSES，无 CHANGELOG、发布脚本、SBOM 与自动合规检查 |
 | 渲染 | pipeline | 新增 |  | P2.2 | 点光源延迟接触阴影（screen-space raymarch） | 在 lighting 阶段对深度缓冲光线步进，叠加在现有 cluster lighting 之上，低成本补足点光源阴影缺口（另见多光源阴影行） |
 | 插件 | osgdb_gml | 新增 |  | P2.2 | GML 要素读取 | 复用 rapidxml/现有 XML 扫描，先覆盖 Point/LineString/Polygon 与 srsName，输出 FeatureCollection；不引入 GDAL，CityGML 语义另议 |
-| 插件 | osgdb_wms | 新增 |  | P2.2 | WMS 客户端 | GetCapabilities 用 rapidxml，GetMap 按 bbox 取图并复用 libhv/loadFileData；无新依赖，可与 WMTS 合并为 `osgdb_ogc` |
-| 插件 | osgdb_wmts | 新增 |  | P2.2 | WMTS 标准客户端 | 解析 KVP/REST Capabilities，复用 tms 的瓦片调度与 URL 模板；无新依赖 |
+| 插件 | osgdb_ogc | 新增 | 80% | P2.2 | OGC 网络地图服务客户端（WMS / WMTS / OGC API） | 已实现：WMS 1.1.1/1.3.0（逐瓦片 BBOX、1.3.0 轴序）、WMTS 1.0.0（KVP + RESTful 模板、矩阵驱动的非 2^z 金字塔、Dimension）、OGC API Tiles（MVT 经 verse_mvt 栅格化）/Maps/Features（GeoJSON→verse_geojson）；rapidxml + picojson + libhv，无新依赖。测试 `tests/ogc_service_test.cpp` 已在 demo.mapserver.org / gibs.earthdata.nasa.gov / demo.pygeoapi.io 通过。剩余：OGC 高程与掩膜图层、视锥/遮挡裁剪、异步影像请求（当前在 pager 线程同步下载）、3857/4326 以外的 CRS、GetFeatureInfo/DescribeLayer、服务端 |
+| 插件 | osgdb_ogc | 新增 |  | P2.2 | WFS 要素客户端（GML 解析） | WFS 2.0 的 `outputFormat=application/json` 只有部分服务器支持（demo.mapserver.org 不支持），需要 rapidxml 解析 GML FeatureCollection（Point/LineString/Polygon + srsName）并转成 FeatureCollection 交给 verse_geojson；解析器可与 osgdb_gml 行合并 |
+| 插件 | osgdb_ogc | 新增 |  | P2.2 | WCS 覆盖客户端（GeoTIFF 地理参考） | GetCoverage 拿到的 GeoTIFF 需要 GeoKey/ModelTiepoint 解析才能铺到正确 bbox；建议先给 osgdb_tiff 加 GeoTIFF 元数据，再让 WCS 复用 TileCallback 做单瓦片覆盖图层（也顺带解决 WMS/WMTS 的影像高程） |
+| 插件 | osgdb_ogc | 新增 |  | P2.3 | OGC 自有瓦片对象（UV 子区 / overzoom / 高程图层） | 现实现用 TileCallback 拼几何，服务矩阵与场景网格不一致时只能裁剪（粗层纹理被挤压）；需要自己的 `TileGeometryHandler` + UV 子区采样，才能精确取子区、overzoom 回退与 OGC 高程图层。改动较大，留作下一步 |
+| 插件 | osgdb_ogc_server | 新增 |  | P2.4 | OGC 服务端（WMS / WMTS / OGC API Tiles） | 基于 `WebAuxiliary::httpServer`（libhv）实现：GetCapabilities（XML/JSON）、GetMap（bbox→渲染或影像合成）、GetTile（转发 mbtiles/pmtiles 瓦片）、OGC API 的 landing/conformances/collections/TileMatrixSets。需要先有 bbox→相机或栅格合成能力，工作量大于客户端 |
+| 数据读写 | readerwriter | 新增 |  | P2.4 | OGC 常用 CRS 投影注册表 | 现在只认 CRS84/EPSG:4326 与 EPSG:3857/900913，UTM/Albers/CGCS2000 等地方投影服务无法上台；需要自带常用投影公式或引入 proj（可与 osgdb_tiff 的 GeoTIFF 投影共用） |
+| 插件 | osgdb_ogc | 新增 |  | P3.0 | WPS / SOS / CSW / WMC / OWS Context 等非地图类 OGC 标准 | 评估结论：WPS/SOS/CSW 属服务编排与目录检索，与渲染器关系弱且 XML schema 复杂，优先级最低；WMC/OWS Context 是"图层清单文档"，可解析成 TMS/OGC 图层后直接复用现有插件，成本低但价值一般；OpenSearch/WaterML/ISO 19139 只涉及元数据展示 |
+| 数据读写 | readerwriter | 新增 |  | P3.0 | OGC API 其余部分与高级特性 | Records（CSW 后继）、Processes（WPS 后继）、Coverages、EDR、Connected Systems、CQL2 过滤、Features Part 4 CRUD；参考 OWSLib 支持列表（本仓 `TODO/OGC/OWSLib`）与 https://owslib.readthedocs.io/en/latest/features.html |
 | 渲染 | pipeline | 新增 |  | P2.3 | 支持后处理 Atmospheric Scattering 天空盒 | 未见实现，可与 SkyBox 接缝/大坐标问题合并推进 |
 | 渲染 | pipeline | 新增 | 80% | P2.3 | 支持自定义扩展 Pipeline::Stage | `tests/pipeline_test.cpp:218-308` 已演示 GBuffer/中间 Stage/显示 Stage/VR 扩展及 HistoryBufferCallback，可提升进度 |
 | 渲染 | pipeline | 新增 |  | P2.3 | NV HBAO 自定义 Stage 演示 | 全仓无 HBAO 实现，先补 AO 算法本体再谈演示 |
@@ -225,6 +253,9 @@
 
 | 模块 | 所属库 | 类型 | 完成情况 | 优先级 | 具体内容描述 | 备注 |
 |---|---|---|---|---|---|---|
+| 插件 | osgdb_bim | 除虫 | 100% | - | 打通 MicroStation DGN 读取 | 2026-12-12 复核：`ReaderWriterBIM` 已 `supportsExtension("dgn")` 并在 `acceptsExtension` 中分派（V8 复合文件 / 旧 V7 ISFF），`pipeline/Utilities.cpp` 也注册了 `dgn → verse_bim` 别名，原 TODO 描述的缺口不存在 |
+| 渲染 | pipeline | 优化 | 100% | - | ShadowModule 支持 EVSM/PCSS 软阴影 | EVSM 与 blur 链早已实现；PCSS 已完成（2026-11-24）：`shadowing.module.glsl` 的 `ShadowPoissonRadius` 分支做 blocker search（8 tap + IGN 旋转）并按 blocker-接收者距离张开采样盘，`--shadow-blur W` 即光源世界尺寸，级联光空间深度为 NDC[-1,1]，距离换算用 |ndc差|*range/2 |
+| 渲染 | pipeline | 新增 | 100% | - | Forward 输出接入后处理链（色调映射/曝光） | 已完成（2026-11-24）：`Pipeline.cpp:1290-1292` 给 forward StateSet 绑定 `ExposureBuffer` 并置 `ForwardExposureEnabled=1`，`assets/shaders/forward/std_forward_render.frag.glsl:190-198` 按 log2 曝光 + ACES 输出，与 deferred 亮度可比；`ExposureController::setForwardExposureEnabled` 提供运行时开关 |
 | 渲染 | pipeline | 优化 | 100% | - | Forward 渲染路径接入光照簇（与 deferred 共享 LightCluster） | P1；`std_forward_render.frag.glsl` 新增 `VERSE_LIGHT_CLUSTER` 分支与 `getClusterIndex()`，`LightModule::applyToStateSet()` 返回下一可用纹理单元；many_lights/forward_pbr A/B 验证与基线差异仅 HUD 文本与容差噪声 |
 | 渲染 | pipeline | 优化 | 100% | - | SSAO 应用位置审查：只遮蔽间接光 | P1；漫反射 `min(materialAO, SSAO)`、镜面 GTSO（Jimenez 2016）；A/B 与 HEAD 基线几乎逐像素一致（5/1,024,000 像素），负向对照 116,576 像素证明测试敏感 |
 | 渲染 | pipeline | 优化 | 100% | - | GBuffer 法线八面体编码 | P1；新增 `normal_encoding.module.glsl` 共享模块，GBuffer/lighting/shadow combine/forward 全链路同步 |
