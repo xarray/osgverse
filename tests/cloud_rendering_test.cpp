@@ -345,5 +345,6 @@ int main(int argc, char** argv)
         viewer.getCamera(), displayCamera, fovY, znear, zfar));
 
     osgVerse::configureViewerForAgent(arguments, &viewer);
-    return viewer.run();
+    viewer.run();
+    return osgVerse::getAgentExitCode();
 }

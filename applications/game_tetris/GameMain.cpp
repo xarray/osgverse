@@ -105,5 +105,5 @@ int main(int argc, char** argv)
                    (gameLogic.paused() ? L"PAUSED" : L""));
         viewer.frame();
     }
-    return 0;
+    return osgVerse::getAgentExitCode();
 }

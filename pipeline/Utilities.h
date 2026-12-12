@@ -80,12 +80,46 @@ namespace osgVerse
 #ifndef ONLY_CUDA_DEFINITIONS
     class Pipeline;
 
-    /** Configure a viewer for automated (AI agent) testing. It parses the agent options below
-        from the command line, optionally sets the initial camera view, captures screenshot(s)
-        after a number of frames, and quits automatically. It is meant to be called once before
-        the rendering loop, in both test examples and the viewer application, so that an AI agent
-        (or a script) is able to launch a case, look at a wanted view and inspect the output
-        without any manual interaction. Returns true if the agent mode is enabled.
+    /** One capture point of a multi-shot agent run (--agent-shots). Several shots in the same
+        process make A/B comparisons meaningful: only the keys differ, so the difference between
+        two images can not come from a different process, cache or window state. */
+    struct AgentShot
+    {
+        int frame;                      // frame index at which the keys are posted
+        std::vector<int> keys;          // key codes pressed and released for this shot
+        std::string name;               // optional file suffix, defaults to "shot<N>"
+    };
+
+    /** Parsed form of the agent options. Programs can inspect the values, override them and apply
+        them later with applyAgentOptions(), which is also what configureViewerForAgent() does. */
+    struct AgentOptions
+    {
+        bool enabled, keepOpen, record;
+        int frames, fps, width, height, timeoutSeconds;
+        double orbitDeg;
+        bool hasEye;
+        osg::Vec3 eye, center, up;
+        std::string output, keys, report;
+        std::vector<AgentShot> shots;
+
+        AgentOptions();
+    };
+
+    /** Parse (and always consume) all --agent* options from the command line. Consuming them even
+        when the mode stays disabled is what keeps them from leaking into
+        osgDB::readNodeFiles() and being mistaken for file names. */
+    extern AgentOptions parseAgentOptions(osg::ArgumentParser& arguments);
+
+    /** Apply parsed options to a viewer: window size, initial view, snapshot callback, automation
+        driver and optional orbit motion. Call it once before the rendering loop. Returns true if
+        the agent mode is enabled. */
+    extern bool applyAgentOptions(osgViewer::View* viewer, const AgentOptions& options);
+
+    /** Configure a viewer for automated (AI agent) testing: parseAgentOptions() followed by
+        applyAgentOptions(). It optionally sets the initial camera view, captures screenshot(s)
+        after a number of frames, and quits automatically, so that an AI agent (or a script) is
+        able to launch a case, look at a wanted view and inspect the output without any manual
+        interaction. Returns true if the agent mode is enabled.
 
         Supported command line options:
         - --agent / --ai          : enable the agent automation mode
@@ -95,11 +129,45 @@ namespace osgVerse
         - --agent-eye X Y Z       : eye position of the initial view
         - --agent-center X Y Z    : center (look-at) position of the initial view
         - --agent-up X Y Z        : up vector of the initial view (default 0 0 1)
-        - --agent-size W H        : window/viewport size (best-effort; use it before realize())
+        - --agent-size W H        : window size; applied on the first frame (the window does not
+                                    exist before realize()) and the screenshots are viewport sized
         - --agent-keys "c,s"      : keys pressed right before capturing, to toggle features
         - --agent-keep            : do not quit after capturing (keep the window open)
+        - --agent-shots "F[:K]"   : multi-shot A/B mode, ';' separated, e.g. "60:c;120:e";
+                                    frame F posts the optional keys K, the image is written as
+                                    PREFIX_<shot name>_<idx>.png; overrides --agent-frames
+        - --agent-timeout SEC     : quit with a timeout (and exit code 2) after SEC seconds
+        - --agent-report FILE     : write the run state as JSON (frames, images, exit reason)
+        - --agent-record          : record every frame from frame 10 on (for delta analysis)
+        - --agent-orbit DEG       : rotate the camera DEG degrees per frame between frames 30-130
+
+        Programs should return getAgentExitCode() instead of 0 at the end of main(), so that a
+        failed capture becomes a non-zero exit code for ctest and CI.
     */
     extern bool configureViewerForAgent(osg::ArgumentParser& arguments, osgViewer::View* viewer);
+
+    /** State of the single agent run of this process, updated by the automation driver. */
+    struct AgentRunState
+    {
+        bool enabled, captureRequested, captureDone, timedOut;
+        int framesRendered, failedSnapshots;
+        double seconds;
+        std::string exitReason;                 // completed / timeout / no-capture / not-enabled
+        std::vector<std::string> snapshotFiles;
+
+        AgentRunState();
+        bool succeeded() const;                 // captureDone && failedSnapshots == 0
+    };
+    extern AgentRunState& getAgentRunState();
+
+    /** Exit code that main() should return, so that ctest/CI sees automation failures:
+        0 = agent mode off or every snapshot written, 1 = capture/write failed or nothing was
+        captured, 2 = timeout (--agent-timeout). */
+    extern int getAgentExitCode();
+
+    /** Write the run state as JSON, for CI logs and AI agents to read without parsing stdout.
+        Returns false if the file can not be opened. */
+    extern bool writeAgentReport(const std::string& file, const AgentRunState& state = getAgentRunState());
 
     /** Get unique node-path like name (e.g. rootName/childA/subChildB/0) */
     extern std::string getNodePathID(osg::Object& obj, osg::Node* root = NULL, char sep = '/');
@@ -277,6 +345,12 @@ namespace osgVerse
         virtual void operator()(const osg::Camera& camera) const;
         void flush(const std::string& prefix);
 
+        /** Files written by the last flush() calls, and how many images failed to be written.
+            Automation uses them to decide whether a run really produced its screenshots. */
+        const std::vector<std::string>& getWrittenFiles() const { return _writtenFiles; }
+        int getFailedCount() const { return _failedCount; }
+        void clearFileHistory() { _writtenFiles.clear(); _failedCount = 0; }
+
         void setCapturing(bool c) { _capturing = c; if (!c) _count = 0; }
         bool getCapturing() const { return _capturing; }
 
@@ -293,6 +367,8 @@ namespace osgVerse
         std::map<std::string, osg::ref_ptr<osg::Image>> _outputList;
         osg::ref_ptr<osg::Image> _image;
         std::string _filePrefix;
+        std::vector<std::string> _writtenFiles;
+        int _failedCount;
         mutable osg::Timer_t _lastTime; mutable int _count;
         double _interval; bool _capturing;
     };

@@ -462,10 +462,10 @@ Run the installed binary from `build/sdk_<mode>/bin` (RPATH is `$ORIGIN:$ORIGIN/
 $ORIGIN/../lib`). Check `CMAKE_INSTALL_PREFIX` in the mode's `CMakeCache.txt` if unsure.
 
 **2. Drive the viewer head-lessly-ish and capture images.** `configureViewerForAgent()`
-(`pipeline/Utilities.h`, impl `pipeline/UtilitiesEx.cpp`) turns any test or the viewer into
+(`pipeline/Utilities.h`, impl `pipeline/UtilitiesAgent.cpp`) turns any test or the viewer into
 a scriptable case: it renders N frames, presses optional keys, writes PNGs and quits. It is
-already wired into `viewer`, `pipeline_test`, `shadow_test`, `many_lights_test` and
-`forward_pbr_test`:
+already wired into `viewer`, `valdrada`, `Game_Tetris3D`, `sdl_es_viewer` and
+`cloud_rendering_test`; adding it to another example is one call before the render loop:
 
 ```bash
 cd build/sdk_core/bin
@@ -477,10 +477,40 @@ cd build/sdk_core/bin
 
 Options: `--agent`/`--ai` enable it; `--agent-frames N` (default 60); `--agent-output PREFIX`;
 `--agent-fps N` (`0` = every frame); `--agent-eye/--agent-center/--agent-up X Y Z`;
-`--agent-size W H`; `--agent-keys "c,s"` (single chars or numeric key codes, pressed a couple
+`--agent-size W H` (the window is resized on the first frame, so screenshots really have that
+size — before 2026-12 it silently kept the desktop resolution and the picture sat in a corner);
+`--agent-keys "c,s"` (single chars or numeric key codes, pressed a couple
 of frames before the capture so their effect is in the image); `--agent-keep` (don't quit).
 `--agent-keys` is how you A/B a feature in one run: e.g. `many_lights_test` toggles light
 clustering with `[C]`, animation with `[A]`, light wireframe with `[L]`.
+
+Machine readable results (what CI and agents should use instead of grepping stdout):
+
+- `--agent-shots "60:c;120:e"` captures after frame 60 with `c` pressed and after frame 120 with
+  `e` pressed, writing `PREFIX_shot1_<idx>.png` and `PREFIX_shot2_<idx>.png`. Both images come
+  from **one process**, so an A/B difference can only come from the toggled feature.
+- `--agent-timeout SEC` ends a stuck run (exit code 2) instead of blocking CI forever.
+- `--agent-report FILE` writes the run state as JSON: `exitReason`, `framesRendered`,
+  `failedSnapshots`, `seconds` and the list of written `snapshots`.
+- Programs return `getAgentExitCode()` instead of `0` (`viewer`, `valdrada`, `Game_Tetris3D`,
+  `sdl_es_viewer`, `cloud_rendering_test` already do): 0 = ok or agent mode off, 1 = capture
+  failed/nothing captured, 2 = timeout. `getAgentRunState()` exposes the same state in-process,
+  and `parseAgentOptions()` + `applyAgentOptions()` split parsing from viewer wiring when a
+  program needs to inspect or override the options first.
+
+Machine readable results (what CI and agents should use instead of grepping stdout):
+
+- `--agent-shots "60:c;120:e"` captures after frame 60 with `c` pressed and after frame 120 with
+  `e` pressed, writing `PREFIX_shot1_<idx>.png` and `PREFIX_shot2_<idx>.png`. Both images come
+  from **one process**, so an A/B difference can only come from the toggled feature.
+- `--agent-timeout SEC` ends a stuck run (exit code 2) instead of blocking CI forever.
+- `--agent-report FILE` writes the run state as JSON: `exitReason`, `framesRendered`,
+  `failedSnapshots`, `seconds` and the list of written `snapshots`.
+- Programs return `getAgentExitCode()` instead of `0` (`viewer`, `valdrada`, `Game_Tetris3D`,
+  `sdl_es_viewer`, `cloud_rendering_test` already do): 0 = ok or agent mode off, 1 = capture
+  failed/nothing captured, 2 = timeout. `getAgentRunState()` exposes the same state in-process,
+  and `parseAgentOptions()` + `applyAgentOptions()` split parsing from viewer wiring when a
+  program needs to inspect or override the options first.
 
 For a plain `timeout N ./osgVerse_Viewer` run (no `--agent`), the window is still created on
 the machine's display; redirect the log to a file and inspect it as below.

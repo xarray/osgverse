@@ -535,5 +535,6 @@ int main(int argc, char** argv)
     {
         viewer.frame();
     }
-    return 0;
+    // Non-zero when an --agent run failed to capture what it asked for (ctest/CI visible)
+    return osgVerse::getAgentExitCode();
 }

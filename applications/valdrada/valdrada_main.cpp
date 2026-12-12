@@ -846,5 +846,5 @@ int main(int argc, char** argv)
                    << " nodes=" << rg->getNodeCount() << " outLinks=" << nOut
                    << " signals=" << nSig << std::endl;
     }
-    return 0;
+    return osgVerse::getAgentExitCode();
 }

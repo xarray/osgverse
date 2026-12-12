@@ -224,5 +224,5 @@ int main(int argc, char** argv)
     {
         viewer->frame();
     }
-    return 0;
+    return osgVerse::getAgentExitCode();
 }
