@@ -8,6 +8,9 @@ IF(WIN32)
     LIST(APPEND LIBRARY_FILES WebcamCaptureMF.cpp)
 ELSEIF(UNIX AND NOT APPLE)
     LIST(APPEND LIBRARY_FILES WebcamCaptureV4L2.cpp)
+ELSE()
+    # No capture backend on this platform (e.g. macOS): provide a NULL factory
+    LIST(APPEND LIBRARY_FILES WebcamCaptureFallback.cpp)
 ENDIF()
 
 SET_PROPERTY(GLOBAL APPEND PROPERTY VERSE_PLUGIN_LIBRARIES "${LIB_NAME}")

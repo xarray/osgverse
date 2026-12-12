@@ -1,4 +1,7 @@
-#if defined(__ARM_NEON__)
+#if defined(__ARM_NEON__) && !defined(__APPLE__)
+// The pixman NEON assembly (vdrawhelper_neon_asm.S) is not vendored, and APPLE's
+// Mach-O assembler needs different directives anyway, so macOS uses the scalar
+// implementations in vdrawhelper.cpp instead
 
 #include "vdrawhelper.h"
 

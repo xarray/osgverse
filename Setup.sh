@@ -36,9 +36,19 @@ elif [ "$MingwSystem" != "" ]; then
     CMakeExe=$(printf 'cmake -DCYGWIN=ON -DCMAKE_BUILD_TYPE=Release')
 fi
 
+# macOS specifics: GLES is served by GoogleAngle (Metal backend), and the
+# deployment target must match the architecture (arm64 starts at macOS 11.0)
+PlatformMac=0
+if [ "$CurrentSystem" = "Darwin" ]; then
+    PlatformMac=1
+fi
+MacOsxArch=$(uname -m)
+MacOsxDeploymentTarget="11.0"
+AngleRoot=""       # GoogleAngle SDK path, e.g. /path/to/angle_sdk_mac
+
 # Pre-build Checks
 if [ "$CheckCmakeExe" = "" ]; then
-    echo "CMake not found. Please run 'apt install cmake'."
+    echo "CMake not found. Please run 'apt install cmake' (Linux) or 'brew install cmake' (macOS)."
     exit 1
 fi
 
@@ -71,47 +81,100 @@ case "$QuietModeString" in
                  QuietMode=1 ;;
     "WEBGPU")    BuildMode="7"
                  QuietMode=1 ;;
+    "IOS")       BuildMode="8"
+                 QuietMode=1 ;;
 esac
 
 if [ -z "$BuildMode" ]; then
-    GLES_LibPath="$1/libGLESv2.so"
-    EGL_LibPath="$1/libEGL.so"
+    GlesRootArg="$1"
     EmsdkToolchain="$1/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake"
     AngleWasmRoot="$2"
 else
-    GLES_LibPath="$2/libGLESv2.so"
-    EGL_LibPath="$2/libEGL.so"
+    GlesRootArg="$2"
     EmsdkToolchain="$2/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake"
     AngleWasmRoot="$3"  # WEBGPU takes the gles-on-webgpu wasm SDK as the 3rd argument
 fi
 
+if [ "$PlatformMac" = 1 ]; then
+    # On macOS the GLES interface comes from a GoogleAngle SDK (include/ + lib/)
+    if [ "$GlesRootArg" != "" ]; then
+        AngleRoot="$GlesRootArg"
+    fi
+    GLES_LibPath="$AngleRoot/lib/libGLESv2.dylib"
+    EGL_LibPath="$AngleRoot/lib/libEGL.dylib"
+else
+    GLES_LibPath="$GlesRootArg/libGLESv2.so"
+    EGL_LibPath="$GlesRootArg/libEGL.so"
+fi
+
 # Select how to compile
 if [ "$QuietMode" = 0 ]; then
-    echo "
-    How do you like to compile OSG and osgVerse?
-    -----------------------------------
-    Please Select:
+    if [ "$PlatformMac" = 1 ]; then
+        echo "
+        How do you like to compile OSG and osgVerse?
+        -----------------------------------
+        Please Select:
 
-    0. Desktop / OpenGL Compatible Mode
-    1. Desktop / OpenGL Core Mode
-    2. Desktop / OpenGL ES
-    3. WASM / WebGL 1.0
-    4. WASM / WebGL 2.0 (optional with osgEarth)
-    5. Android / OpenGLES 3
-    6. Harmony / OpenGLES 3
-    7. WASM / WebGPU (with gles-on-webgpu)
-    q. Quit
-    -----------------------------------"
-    read -p "Enter selection [0-7] > " BuildMode
+        0. Desktop / OpenGL ES 3 (GoogleAngle to Metal)
+        1. IOS / OpenGL ES 3
+        2. Desktop / OpenGL Compatible Mode (native, deprecated)
+        3. WASM / WebGL 1.0
+        4. WASM / WebGL 2.0 (optional with osgEarth)
+        5. Android / OpenGLES 3
+        6. Harmony / OpenGLES 3
+        7. WASM / WebGPU (with gles-on-webgpu)
+        q. Quit
+        -----------------------------------"
+        read -p "Enter selection [0-7] > " MenuSelection
+        case "$MenuSelection" in
+            0)  BuildMode="2" ;;    # GoogleAngle based desktop GLES3
+            1)  BuildMode="8" ;;    # IOS GLES3
+            2)  BuildMode="0" ;;    # native OpenGL compatible mode (deprecated by Apple)
+            q)  exit 0 ;;
+            *)  BuildMode="$MenuSelection" ;;
+        esac
+
+        # The desktop GLES mode needs the GoogleAngle SDK location
+        if [ "$BuildMode" = '2' ] && [ ! -f "$AngleRoot/include/GLES3/gl3.h" ]; then
+            read -p "Please input the GoogleAngle SDK path (contains include/ and lib/) > " AngleRoot
+            GLES_LibPath="$AngleRoot/lib/libGLESv2.dylib"
+            EGL_LibPath="$AngleRoot/lib/libEGL.dylib"
+        fi
+    else
+        echo "
+        How do you like to compile OSG and osgVerse?
+        -----------------------------------
+        Please Select:
+
+        0. Desktop / OpenGL Compatible Mode
+        1. Desktop / OpenGL Core Mode
+        2. Desktop / OpenGL ES
+        3. WASM / WebGL 1.0
+        4. WASM / WebGL 2.0 (optional with osgEarth)
+        5. Android / OpenGLES 3
+        6. Harmony / OpenGLES 3
+        7. WASM / WebGPU (with gles-on-webgpu)
+        q. Quit
+        -----------------------------------"
+        read -p "Enter selection [0-7] > " BuildMode
+    fi
 fi
 
 case "$BuildMode" in
     1)  echo "OpenGL Core Mode."
-        BuildResultChecker=build/sdk_core/bin/osgviewer
+        if [ "$PlatformMac" = 1 ]; then
+            BuildResultChecker=build/sdk_core/lib/libosgViewer.dylib
+        else
+            BuildResultChecker=build/sdk_core/bin/osgviewer
+        fi
         CMakeResultChecker=build/osg_core/CMakeCache.txt
         ;;
     2)  echo "OpenGL ES Mode."
-        BuildResultChecker=build/sdk_es/bin/osgviewer
+        if [ "$PlatformMac" = 1 ]; then
+            BuildResultChecker=build/sdk_es/lib/libosgViewer.dylib
+        else
+            BuildResultChecker=build/sdk_es/bin/osgviewer
+        fi
         CMakeResultChecker=build/osg_es/CMakeCache.txt
         ;;
     3)  echo "WebAssembly WebGL 1."
@@ -130,17 +193,64 @@ case "$BuildMode" in
         BuildResultChecker=build/sdk_wasm_webgpu/lib/libosgViewer.a
         CMakeResultChecker=build/osg_webgpu/CMakeCache.txt
         ;;
+    8)  echo "IOS GLES 3 (Experimental)."
+        BuildResultChecker=build/sdk_ios/lib/libosgViewer.a
+        CMakeResultChecker=build/osg_ios/CMakeCache.txt
+        ;;
     q)  exit 0
         ;;
     *)  echo "OpenGL Compatible Mode."
-        BuildResultChecker=build/sdk/bin/osgviewer
+        if [ "$PlatformMac" = 1 ]; then
+            BuildResultChecker=build/sdk/lib/libosgViewer.dylib
+        else
+            BuildResultChecker=build/sdk/bin/osgviewer
+        fi
         CMakeResultChecker=build/osg_def/CMakeCache.txt
         ;;
 esac
 
 if [ "$BuildMode" = '2' ]; then
     # GLES toolchain
-    if [ ! -f "$GLES_LibPath" ] || [ ! -f "$EGL_LibPath" ]; then
+    if [ "$PlatformMac" = 1 ]; then
+        # macOS: GoogleAngle SDK with Metal backend
+        if [ ! -f "$AngleRoot/include/GLES3/gl3.h" ] || [ ! -f "$AngleRoot/include/EGL/eglext_angle.h" ] || \
+           [ ! -f "$GLES_LibPath" ] || [ ! -f "$EGL_LibPath" ]; then
+            echo "GoogleAngle SDK not found. Please run as follows:"
+            echo "  ./Setup.sh GLES3 <your_path_of_GoogleAngle_SDK>"
+            echo "  e.g. ./Setup.sh GLES3 /Users/$(whoami)/Projects/angle_sdk_mac"
+            exit 1
+        fi
+
+        # Apple Silicon and Intel binaries can not be mixed
+        case " $(lipo -archs "$GLES_LibPath" 2>/dev/null) " in
+            *" $MacOsxArch "*) ;;
+            *)  echo "Error: GoogleAngle libraries are built for '$(lipo -archs "$GLES_LibPath" 2>/dev/null)',"
+                echo "       but this Mac is '$MacOsxArch'. Please use a matching GoogleAngle SDK."
+                exit 1
+                ;;
+        esac
+
+        # SDL2 provides the native window and its CAMetalLayer used by the EGL surface
+        Sdl2Root=$(command -v brew >/dev/null 2>&1 && brew --prefix sdl2 2>/dev/null)
+        if [ ! -f "$Sdl2Root/include/SDL2/SDL.h" ] && command -v pkg-config >/dev/null 2>&1; then
+            Sdl2Root=$(pkg-config --variable=prefix sdl2 2>/dev/null)
+        fi
+        Sdl2CandidateList="$Sdl2Root /opt/homebrew/opt/sdl2 /usr/local/opt/sdl2"
+        Sdl2Root=""
+        for Sdl2Candidate in $Sdl2CandidateList; do
+            if [ -f "$Sdl2Candidate/include/SDL2/SDL.h" ] && [ -f "$Sdl2Candidate/lib/libSDL2main.a" ]; then
+                Sdl2Root="$Sdl2Candidate"
+                break
+            fi
+        done
+        if [ "$Sdl2Root" = "" ]; then
+            echo "SDL2 not found. Please install it first: brew install sdl2"
+            exit 1
+        fi
+        SDL2_IncludeDir="$Sdl2Root/include/SDL2"
+        SDL2_LibDir="$Sdl2Root/lib"
+        echo "SDL2 found: $Sdl2Root"
+    elif [ ! -f "$GLES_LibPath" ] || [ ! -f "$EGL_LibPath" ]; then
         echo "libEGL.so or libGLESv2.so not found. Please run as follows: ./Setup.sh <path_of_libEGL>"
         exit 1
     fi
@@ -156,6 +266,29 @@ elif [ "$BuildMode" = '3' ] || [ "$BuildMode" = '4' ] || [ "$BuildMode" = '7' ];
         echo "  ./Setup.sh WEBGPU <your_path>/emsdk <your_path>/angle-wasm-sdk"
         exit 1
     fi
+elif [ "$BuildMode" = '8' ]; then
+    # IOS toolchain
+    if [ "$PlatformMac" != 1 ]; then
+        echo "IOS builds are only supported on macOS with Xcode installed."
+        exit 1
+    fi
+
+    IosSdkPath=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null)
+    IosSdkVersion=$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null)
+    if [ "$IosSdkPath" = "" ] || [ ! -d "$IosSdkPath" ]; then
+        echo "iPhoneOS SDK not found. Please install Xcode first."
+        exit 1
+    fi
+
+    # OpenSceneGraph locates the iOS SDK with an Xcode.app path built from
+    # IPHONE_DEVROOT (hardcoded to /Applications) and the SDK version string
+    if [ ! -d "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS${IosSdkVersion}.sdk" ]; then
+        echo "OpenSceneGraph expects the iPhoneOS SDK at:"
+        echo "  /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS${IosSdkVersion}.sdk"
+        echo "but it was not found (current Xcode: $(xcode-select -p))."
+        exit 1
+    fi
+    echo "IOS toolchain will use: $IosSdkPath"
 elif [ "$BuildMode" = '5' ]; then
     # Android toolchain: Gradle 8.5 with AGP 7.4.2 only accepts JDK 11 or 17,
     # so automatically pick a usable one instead of relying on the default java
@@ -226,7 +359,8 @@ elif [ "$BuildMode" = '5' ]; then
 
     # Migrate the deprecated ndk.dir entry to ndk.path (read by gradle.ext.ndkPath)
     if [ -f "$GradleLocalPropFile" ] && grep -q '^ndk\.dir=' "$GradleLocalPropFile"; then
-        sed -i 's/^ndk\.dir=/ndk.path=/' "$GradleLocalPropFile"
+        # BSD sed (macOS) requires an attached suffix after -i, GNU sed accepts both forms
+        sed -i.bak 's/^ndk\.dir=/ndk.path=/' "$GradleLocalPropFile" && rm -f "$GradleLocalPropFile.bak"
         echo "Replaced deprecated ndk.dir with ndk.path in local.properties..."
     fi
 
@@ -329,6 +463,12 @@ elif [ "$BuildMode" = '5' ]; then
     # Android toolchain
     echo "The compilation will be processed by Gradle..."
 
+elif [ "$BuildMode" = '8' ]; then
+
+    # IOS toolchain: the desktop third-party archives are compiled for the host
+    # machine and can not be linked to ARM iOS binaries, so use the iOS SDK only
+    echo "The compilation will use the IOS toolchain..."
+
 else
 
     # Default toolchain for desktop builds
@@ -347,33 +487,54 @@ else
 fi
 
 # Generate 3rdparty options
-ThirdDepOptions="
-    -DFREETYPE_INCLUDE_DIR_freetype2=$CurrentDir/helpers/toolchain_builder/freetype/include
-    -DFREETYPE_INCLUDE_DIR_ft2build=$CurrentDir/helpers/toolchain_builder/freetype/include
-    -DFREETYPE_LIBRARY_RELEASE=$ThirdPartyBuildDir/freetype/libfreetype.a
-    -DJPEG_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/jpeg
-    -DJPEG_LIBRARY_RELEASE=$ThirdPartyBuildDir/jpeg/libjpeg.a
-    -DPNG_PNG_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/png
-    -DPNG_LIBRARY_RELEASE=$ThirdPartyBuildDir/png/libpng.a
-    -DZLIB_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/zlib
-    -DZLIB_LIBRARY_RELEASE=$ThirdPartyBuildDir/zlib/libzlib.a
-    -DVERSE_BUILD_3RDPARTIES=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5"
-if [ "$BuildMode" = '3' ] || [ "$BuildMode" = '4' ] || [ "$BuildMode" = '7' ]; then
-    if [ -e "$CurrentDir/../Dependencies/wasm/lib/libtiff.a" ]; then
-        ThirdDepOptions="
-            $ThirdDepOptions
-            -DTIFF_INCLUDE_DIR=$CurrentDir/../Dependencies/wasm/include
-            -DTIFF_LIBRARY_RELEASE=$CurrentDir/../Dependencies/wasm/lib/libtiff.a"
-    fi
+if [ "$BuildMode" = '8' ]; then
+    # IOS is cross-compiled: host static libraries would silently link for the
+    # wrong platform, so only use what the iOS SDK provides
+    ThirdDepOptions="-DVERSE_BUILD_3RDPARTIES=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5"
 else
-    if [ -e "$ThirdPartyBuildDir/tiff/libtiff.a" ]; then
-        # The bundled libtiff is static and includes its JPEG codec (tif_jpeg*.c), so its JPEG
-        # symbols must be resolved by also linking the bundled libjpeg. Without it, OSG's tiff
-        # plugin is built with 22 unresolved jpeg_* symbols and fails to load at runtime
-        ThirdDepOptions="
-            $ThirdDepOptions
-            -DTIFF_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/tiff;$ThirdPartyBuildDir/tiff
-            -DTIFF_LIBRARY_RELEASE=$ThirdPartyBuildDir/tiff/libtiff.a;$ThirdPartyBuildDir/jpeg/libjpeg.a"
+    # The bundled freetype always enables FT_CONFIG_OPTION_USE_PNG (and the system
+    # zlib option), so its static archive references png_*/zlib symbols. Linux
+    # tolerates undefined symbols in shared objects through lazy binding, but the
+    # macOS linker refuses them, hence the freetype plug-in has to link the bundled
+    # libpng and libzlib as well on macOS
+    FreetypeLibraries="$ThirdPartyBuildDir/freetype/libfreetype.a"
+    if [ "$PlatformMac" = 1 ]; then
+        FreetypeLibraries="$FreetypeLibraries;$ThirdPartyBuildDir/png/libpng.a;$ThirdPartyBuildDir/zlib/libzlib.a"
+    fi
+    ThirdDepOptions="
+        -DFREETYPE_INCLUDE_DIR_freetype2=$CurrentDir/helpers/toolchain_builder/freetype/include
+        -DFREETYPE_INCLUDE_DIR_ft2build=$CurrentDir/helpers/toolchain_builder/freetype/include
+        -DFREETYPE_LIBRARY_RELEASE=$FreetypeLibraries
+        -DJPEG_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/jpeg
+        -DJPEG_LIBRARY_RELEASE=$ThirdPartyBuildDir/jpeg/libjpeg.a
+        -DPNG_PNG_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/png
+        -DPNG_LIBRARY_RELEASE=$ThirdPartyBuildDir/png/libpng.a
+        -DZLIB_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/zlib
+        -DZLIB_LIBRARY_RELEASE=$ThirdPartyBuildDir/zlib/libzlib.a
+        -DVERSE_BUILD_3RDPARTIES=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+    if [ "$BuildMode" = '3' ] || [ "$BuildMode" = '4' ] || [ "$BuildMode" = '7' ]; then
+        if [ -e "$CurrentDir/../Dependencies/wasm/lib/libtiff.a" ]; then
+            ThirdDepOptions="
+                $ThirdDepOptions
+                -DTIFF_INCLUDE_DIR=$CurrentDir/../Dependencies/wasm/include
+                -DTIFF_LIBRARY_RELEASE=$CurrentDir/../Dependencies/wasm/lib/libtiff.a"
+        fi
+    else
+        if [ -e "$ThirdPartyBuildDir/tiff/libtiff.a" ]; then
+            # The bundled libtiff is static and includes its JPEG/ZIP codecs (tif_jpeg*.c,
+            # tif_zip.c), so its jpeg_*/inflate_* symbols must be resolved by also linking
+            # the bundled libjpeg (and libzlib on macOS, whose linker rejects unresolved
+            # symbols in dylibs). Without it, OSG's tiff plugin is built with unresolved
+            # symbols and fails to load at runtime
+            TiffLibraries="$ThirdPartyBuildDir/tiff/libtiff.a;$ThirdPartyBuildDir/jpeg/libjpeg.a"
+            if [ "$PlatformMac" = 1 ]; then
+                TiffLibraries="$TiffLibraries;$ThirdPartyBuildDir/zlib/libzlib.a"
+            fi
+            ThirdDepOptions="
+                $ThirdDepOptions
+                -DTIFF_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/tiff;$ThirdPartyBuildDir/tiff
+                -DTIFF_LIBRARY_RELEASE=$TiffLibraries"
+        fi
     fi
 fi
 
@@ -432,6 +593,16 @@ if [ "$SkipOsgBuild" = 0 ]; then
     if [ "$BuildMode" = '3' ] || [ "$BuildMode" = '4' ] || [ "$BuildMode" = '7' ]; then
         PatchFileSafely 's#isTexture2DArraySupported = validContext#isTexture2DArraySupported = isTexture3DSupported;\/\/validContext#g' "$OpenSceneGraphRoot/src/osg/GLExtensions.cpp"
     fi
+
+    # OpenSceneGraph's Apple branch unconditionally resets OPENGL_INCLUDE_DIR and
+    # OPENGL_gl_LIBRARY to the system OpenGL framework before FindOpenGL(), which
+    # makes it impossible to use a GoogleAngle SDK on macOS. Comment out the two
+    # UNSET lines so the ANGLE paths passed on the command line survive.
+    # These patches are reverted in the unpatching section at the end of the script.
+    if [ "$PlatformMac" = 1 ] && [ "$BuildMode" = '2' ]; then
+        PatchFileSafely 's/^\([[:space:]]*\)UNSET(OPENGL_gl_LIBRARY CACHE)/\1#UNSET(OPENGL_gl_LIBRARY CACHE)/g' "$OpenSceneGraphRoot/CMakeLists.txt"
+        PatchFileSafely 's/^\([[:space:]]*\)UNSET(OPENGL_INCLUDE_DIR CACHE)/\1#UNSET(OPENGL_INCLUDE_DIR CACHE)/g' "$OpenSceneGraphRoot/CMakeLists.txt"
+    fi
 fi
 
 # OpenSceneGraph 3.6.x only checks OSG_GLES1/GLES2 in the Android branch of
@@ -475,22 +646,65 @@ elif [ "$BuildMode" = '2' ]; then
         mkdir $CurrentDir/build/osg_es
     fi
 
-    ExtraOptions="
-        -DCMAKE_INSTALL_RPATH=$CurrentDir/build/sdk_es/lib
-        -DOPENGL_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/opengl
-        -DCMAKE_INSTALL_PREFIX=$CurrentDir/build/sdk_es
-        -DEGL_LIBRARY=$EGL_LibPath -DOPENGL_gl_LIBRARY=$GLES_LibPath
-        -DOSG_WINDOWING_SYSTEM=None"
-    if [ "$SkipOsgBuild" = 0 ]; then
-        cd $CurrentDir/build/osg_es
-        if [ "$SkipCMakeConfig" = 0 ]; then
-            if [ "$UsingGles2" = 0 ]; then
-                $CMakeExe $ThirdDepOptions $ExtraOptions -DOPENGL_PROFILE=GLES3 $OpenSceneGraphRoot
-            else
-                $CMakeExe $ThirdDepOptions $ExtraOptions -DOPENGL_PROFILE=GLES2 $OpenSceneGraphRoot
-            fi
+    if [ "$PlatformMac" = 1 ]; then
+        # macOS: GoogleAngle provides GLES3 on top of Metal. Copy the dylibs to the
+        # SDK folder first so that OSG and osgVerse always link the same copies.
+        # The original files have './libXXX.dylib' install names, and arm64 refuses
+        # to load modified-but-unsigned binaries, hence the -id and codesign steps
+        mkdir -p "$CurrentDir/build/sdk_es/lib"
+        for AngleLib in libEGL.dylib libGLESv2.dylib; do
+            cp -f "$AngleRoot/lib/$AngleLib" "$CurrentDir/build/sdk_es/lib/$AngleLib" || exit 1
+            install_name_tool -id "@rpath/$AngleLib" "$CurrentDir/build/sdk_es/lib/$AngleLib" || exit 1
+            codesign -f -s - "$CurrentDir/build/sdk_es/lib/$AngleLib" || exit 1
+        done
+
+        if [ "$UsingGles2" = 0 ]; then
+            AngleGlHeader="#include<GLES3/gl3.h>"
+        else
+            AngleGlHeader="#include<GLES2/gl2.h>"
         fi
-        cmake --build . -j8 --target install --config Release || exit 1
+        ExtraOptions="
+            -DCMAKE_INSTALL_RPATH=$CurrentDir/build/sdk_es/lib
+            -DCMAKE_INSTALL_NAME_DIR=@rpath
+            -DCMAKE_INSTALL_PREFIX=$CurrentDir/build/sdk_es
+            -DCMAKE_OSX_ARCHITECTURES=$MacOsxArch
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=$MacOsxDeploymentTarget
+            -DOPENGL_INCLUDE_DIR=$AngleRoot/include
+            -DEGL_INCLUDE_DIR=$AngleRoot/include
+            -DEGL_LIBRARY=$CurrentDir/build/sdk_es/lib/libEGL.dylib
+            -DOPENGL_gl_LIBRARY=$CurrentDir/build/sdk_es/lib/libGLESv2.dylib
+            -DOPENGL_HEADER1=$AngleGlHeader
+            -DOPENGL_HEADER2=
+            -DOSG_WINDOWING_SYSTEM=None"
+        if [ "$SkipOsgBuild" = 0 ]; then
+            cd $CurrentDir/build/osg_es
+            if [ "$SkipCMakeConfig" = 0 ]; then
+                if [ "$UsingGles2" = 0 ]; then
+                    $CMakeExe $ThirdDepOptions $ExtraOptions -DOPENGL_PROFILE=GLES3 $OpenSceneGraphRoot
+                else
+                    $CMakeExe $ThirdDepOptions $ExtraOptions -DOPENGL_PROFILE=GLES2 $OpenSceneGraphRoot
+                fi
+            fi
+            cmake --build . -j8 --target install --config Release || exit 1
+        fi
+    else
+        ExtraOptions="
+            -DCMAKE_INSTALL_RPATH=$CurrentDir/build/sdk_es/lib
+            -DOPENGL_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/opengl
+            -DCMAKE_INSTALL_PREFIX=$CurrentDir/build/sdk_es
+            -DEGL_LIBRARY=$EGL_LibPath -DOPENGL_gl_LIBRARY=$GLES_LibPath
+            -DOSG_WINDOWING_SYSTEM=None"
+        if [ "$SkipOsgBuild" = 0 ]; then
+            cd $CurrentDir/build/osg_es
+            if [ "$SkipCMakeConfig" = 0 ]; then
+                if [ "$UsingGles2" = 0 ]; then
+                    $CMakeExe $ThirdDepOptions $ExtraOptions -DOPENGL_PROFILE=GLES3 $OpenSceneGraphRoot
+                else
+                    $CMakeExe $ThirdDepOptions $ExtraOptions -DOPENGL_PROFILE=GLES2 $OpenSceneGraphRoot
+                fi
+            fi
+            cmake --build . -j8 --target install --config Release || exit 1
+        fi
     fi
 
 elif [ "$BuildMode" = '3' ]; then
@@ -576,6 +790,34 @@ elif [ "$BuildMode" = '7' ]; then
         exit 1
     fi
 
+elif [ "$BuildMode" = '8' ]; then
+
+    # IOS toolchain (cross-compiled GLES 3 static libraries)
+    if [ ! -d "$CurrentDir/build/osg_ios" ]; then
+        mkdir $CurrentDir/build/osg_ios
+    fi
+
+    ExtraOptions="
+        -DCMAKE_SYSTEM_NAME=iOS
+        -DCMAKE_OSX_SYSROOT=$IosSdkPath
+        -DCMAKE_OSX_ARCHITECTURES=arm64
+        -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+        -DCMAKE_INSTALL_PREFIX=$CurrentDir/build/sdk_ios
+        -DOPENGL_PROFILE=GLES3
+        -DOSG_BUILD_PLATFORM_IPHONE=ON
+        -DIPHONE_SDKVER=$IosSdkVersion
+        -DDYNAMIC_OPENSCENEGRAPH=OFF
+        -DDYNAMIC_OPENTHREADS=OFF
+        -DBUILD_OSG_APPLICATIONS=OFF
+        -DBUILD_OSG_EXAMPLES=OFF"
+    if [ "$SkipOsgBuild" = 0 ]; then
+        cd $CurrentDir/build/osg_ios
+        if [ "$SkipCMakeConfig" = 0 ]; then
+            $CMakeExe $ThirdDepOptions $ExtraOptions $OpenSceneGraphRoot
+        fi
+        cmake --build . -j8 --target install --config Release || exit 1
+    fi
+
 else
 
     # OpenGL default
@@ -586,6 +828,13 @@ else
     ExtraOptions="
         -DCMAKE_INSTALL_RPATH=$CurrentDir/build/sdk/lib
         -DCMAKE_INSTALL_PREFIX=$CurrentDir/build/sdk"
+    if [ "$PlatformMac" = 1 ]; then
+        # OSG defaults the macOS deployment target to 10.9 / x86_64, which the
+        # arm64 toolchain of Apple Silicon does not accept
+        ExtraOptions="$ExtraOptions
+        -DCMAKE_OSX_ARCHITECTURES=$MacOsxArch
+        -DCMAKE_OSX_DEPLOYMENT_TARGET=$MacOsxDeploymentTarget"
+    fi
     if [ "$SkipOsgBuild" = 0 ]; then
         cd $CurrentDir/build/osg_def
         if [ "$SkipCMakeConfig" = 0 ]; then
@@ -708,6 +957,24 @@ elif [ "$BuildMode" = '7' ]; then
     echo "  python3 $CurrentDir/wasm/run_webserver.py"
     echo "  then open http://127.0.0.1:8000/osgVerse_WebGPUSimple.html"
 
+elif [ "$BuildMode" = '8' ]; then
+
+    # IOS toolchain (experimental): only the osgVerse static libraries are built,
+    # against the OSG static SDK in build/sdk_ios produced in the section above
+    if [ ! -d "$CurrentDir/build/verse_ios" ]; then
+        mkdir $CurrentDir/build/verse_ios
+    fi
+
+    OsgRootLocation="$CurrentDir/build/sdk_ios"
+    cd $CurrentDir/build/verse_ios
+    $CMakeExe -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$IosSdkPath" \
+        -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+        -DOPENGL_gl_LIBRARY="$IosSdkPath/System/Library/Frameworks/OpenGLES.framework" \
+        -DVERSE_BUILD_EXAMPLES=OFF -DVERSE_BUILD_WITH_QT=OFF -DVERSE_BUILD_WITH_CUDA=OFF \
+        -DVERSE_STATIC_BUILD=ON -DVERSE_USE_OSG_STATIC=ON \
+        -DOSG_ROOT="$OsgRootLocation" $ThirdDepOptions $ExtraOptions $CurrentDir
+    cmake --build . -j8 --config Release --target $VerseLibraryTargets || exit 1
+
 else
 
     # Default toolchain
@@ -719,8 +986,20 @@ else
         fi
         cd $CurrentDir/build/verse_core
     elif [ "$BuildMode" = '2' ]; then
-        ExtraOptions2="-DOPENGL_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/opengl
-                       -DOSG_EGL_LIBRARY=$EGL_LibPath -DOSG_GLES_LIBRARY=$GLES_LibPath"
+        if [ "$PlatformMac" = 1 ]; then
+            ExtraOptions2="
+                -DCMAKE_BUILD_RPATH=$CurrentDir/build/sdk_es/lib
+                -DVERSE_BUILD_WITH_ANGLE=ON
+                -DOSG_EGL_INCLUDE_DIR=$AngleRoot/include
+                -DOSG_GLES_INCLUDE_DIR=$AngleRoot/include
+                -DOSG_EGL_LIBRARY=$CurrentDir/build/sdk_es/lib/libEGL.dylib
+                -DOSG_GLES_LIBRARY=$CurrentDir/build/sdk_es/lib/libGLESv2.dylib
+                -DSDL2_INCLUDE_DIR=$SDL2_IncludeDir
+                -DSDL2_LIB_DIR=$SDL2_LibDir"
+        else
+            ExtraOptions2="-DOPENGL_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/opengl
+                           -DOSG_EGL_LIBRARY=$EGL_LibPath -DOSG_GLES_LIBRARY=$GLES_LibPath"
+        fi
         OsgRootLocation="$CurrentDir/build/sdk_es"
         if [ ! -d "$CurrentDir/build/verse_es" ]; then
             mkdir $CurrentDir/build/verse_es
@@ -749,4 +1028,14 @@ if [ "$SkipOsgBuild" = 0 ]; then
     PatchFileSafely 's#NULL;\/\/dlopen\/\/(#dlopen(#g' "$OpenSceneGraphRoot/src/osgDB/DynamicLibrary.cpp"
     PatchFileSafely 's#;\/\/glTexParameterf(target, \/\/GL_TEXTURE_LOD_BIAS, _lodbias)#glTexParameterf(target, GL_TEXTURE_LOD_BIAS, _lodbias)#g' "$OpenSceneGraphRoot/src/osg/Texture.cpp"
     PatchFileSafely 's#isTexture2DArraySupported = isTexture3DSupported;\/\/validContext#isTexture2DArraySupported = validContext#g' "$OpenSceneGraphRoot/src/osg/GLExtensions.cpp"
+    if [ "$PlatformMac" = 1 ] && [ "$BuildMode" = '2' ]; then
+        PatchFileSafely 's/^\([[:space:]]*\)#UNSET(OPENGL_gl_LIBRARY CACHE)/\1UNSET(OPENGL_gl_LIBRARY CACHE)/g' "$OpenSceneGraphRoot/CMakeLists.txt"
+        PatchFileSafely 's/^\([[:space:]]*\)#UNSET(OPENGL_INCLUDE_DIR CACHE)/\1UNSET(OPENGL_INCLUDE_DIR CACHE)/g' "$OpenSceneGraphRoot/CMakeLists.txt"
+    fi
+fi
+
+# Remind how to launch the macOS GLES viewer (GoogleAngle to Metal)
+if [ "$PlatformMac" = 1 ] && [ "$BuildMode" = '2' ]; then
+    echo "To run the macOS GLES 3 viewer:"
+    echo "  cd $CurrentDir/build/sdk_es/bin && ./osgVerse_Viewer_SDL"
 fi

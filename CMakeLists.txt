@@ -838,7 +838,15 @@ IF(OSG_INCLUDE_DIR AND OSG_LIB_DIR)
         IF(TIFF_FOUND OR TIFF_LIBRARY_RELEASE)
             SET(TIFF_FOUND ON)
             SET(VERSE_WITH_TIFF_LIBRARY ON)
-            SET(THIRDPARTY_LIBRARIES ${THIRDPARTY_LIBRARIES} ${TIFF_LIBRARY_RELEASE})
+            IF(APPLE)
+                # The macOS linker resolves static archives strictly left-to-right and
+                # does not rescan them, so the libtiff archive (which references the
+                # bundled jpeg/zlib codecs) must precede its jpeg/png/zlib dependencies
+                SET(THIRDPARTY_LIBRARIES ${FREETYPE_LIBRARY_RELEASE} ${TIFF_LIBRARY_RELEASE}
+                                         ${JPEG_LIBRARY_RELEASE} ${PNG_LIBRARY_RELEASE} ${ZLIB_LIBRARY_RELEASE})
+            ELSE()
+                SET(THIRDPARTY_LIBRARIES ${THIRDPARTY_LIBRARIES} ${TIFF_LIBRARY_RELEASE})
+            ENDIF()
         ENDIF()
     ENDIF(VERSE_BUILD_3RDPARTIES)
 
