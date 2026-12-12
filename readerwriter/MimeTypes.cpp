@@ -29,7 +29,7 @@ const char* osgv_builtinMimeTypeExtMappings[] =
     "application/x-world","wrl",
     "application/x-zip-compressed","zip",
     "application/xml","xml",
-    "application/wasm","wasm",
+    "application/vnd.mapbox-vector-tile","mvt",
     "application/zip","zip",
     "drawing/x-dwf(old)","dwf",
     "image/bmp","bmp",

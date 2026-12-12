@@ -11,6 +11,9 @@ ADD_SUBDIRECTORY(osgdb_mesh)
 ADD_SUBDIRECTORY(osgdb_terrain)
 ADD_SUBDIRECTORY(osgdb_tms)
 
+# OGC web services (WMS / WMTS / OGC API), builds on top of osgdb_tms and TileCallback
+ADD_SUBDIRECTORY(osgdb_ogc)
+
 # BIM (IFC / NWC / NWD / NWF / RVT / DWG / DXF / DGN / SVF / CAD / Tekla / Archicad);
 # needs helpers/bim_reader submodule,
 # skipped automatically with a notice when the submodule was not cloned
