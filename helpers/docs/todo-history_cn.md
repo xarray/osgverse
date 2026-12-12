@@ -8,6 +8,11 @@
 
 ## 更新说明
 
+#### 更新说明（2026-12-12，mbtiles 行序回归修复）
+- **问题**：`939538e8` 让 mbtiles 默认把路径里的行号当作 XYZ、翻转成 TMS 再查库（`TileRowOrder` 默认翻转），但 osgVerse 瓦片金字塔在 `OriginBottomLeft=1` 时的 `{y}` 本身就是自下而上，和 MBTiles 存储一致，于是被多翻了一次。`osgVerse_Test_Earth --sky --ocean` 的影像/高程/海洋掩膜因此整幅上下镜像。放大因素：`TileCallback::updateLayerData()` 读图层用的是全局 `TileManager::getTileLoadingOptions()`（此前一直是 NULL），TMS 的选项根本传不到 mbtiles 插件，用户无法用 `-O` 自救。
+- **修复**：`ReaderWriterMBTiles` 把 `TileRowOrder` 改成描述“路径里的行号顺序”，默认按原值取行（`pathRowIsXyz()` 只在值为 `XYZ` 时翻转），写回与 `PrintTileList` 同步；`ReaderWriterTMS::readNode` 按 `OriginBottomLeft` 把 `TileRowOrder=TMS|XYZ` 写进全局 tile loading options，图层读取端因此总能拿到正确约定（`OriginBottomLeft=0` 的普通 `--ortho` 场景读标准 MBTiles 也顺带修好了）。
+- **验证**：数据级比对 `assets/models/Earth/DOM_lv4.mbtiles`：默认读 `2-2-0.jpg` 得到存储第 0 行（与数据库逐像素一致），加 `TileRowOrder=XYZ` 才得到第 3 行；探针程序检查 TMS 读入后全局选项分别为 `TMS`/`XYZ`（`OriginBottomLeft=1/0`）；`ctest -L smoke` 13/13 通过。文档同步 `AGENTS.md` 与两个插件 CMakeLists 的用法注释。
+
 #### 更新说明（2026-12-12，KTX2 BasisU 前置校验与回归测试）
 - **问题**：issue `ICVZGJ` 指出 `LoadTextureKTX.cpp` 未检查 KTX2 超级压缩/格式前提。当前确认仍存在：`saveImageToKtx()` 只判断 `useBASISU && !compressed`，没有校验 `supercompressionScheme`、`isCompressed`、component 大小和 `vkFormat` 白名单；压缩失败只打印通用日志，之后仍继续写出未压缩 KTX2。
 - **修复**：新增 `validateKtx2BasisEncoding()`，要求 `KTX_SS_NONE`、非块压缩、8-bit component、合法 component 数且 `vkFormat` 为 `R8/RG8/RGB8/RGBA8` 的 UNORM/SRGB；压缩前失败返回 `NULL`，压缩失败也销毁并返回失败，不再静默写未压缩文件。1D 纹理按 KTX 编码器惯例提升为 2D。读取端 `ktxTexture2_TranscodeBasis` 失败时打印 `ktxErrorString`、supercompression scheme 和 VkFormat，并返回 `NULL`。

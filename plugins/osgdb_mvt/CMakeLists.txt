@@ -1,6 +1,6 @@
 # Test data (MVT tiles come from the MBTiles/PMTiles Shortbread archives):
 #   https://download.bbbike.org/osm/bbbike/Beijing/
-#   osgviewer mbtiles:///path/Beijing.mbtiles/14-13506-6191.mvt
+#   osgviewer -O "TileRowOrder=XYZ" mbtiles:///path/Beijing.mbtiles/14-13506-6191.mvt
 #   osgviewer pmtiles:///path/Beijing.pmtiles/14-13506-6191.mvt
 
 SET(LIB_NAME osgdb_verse_mvt)

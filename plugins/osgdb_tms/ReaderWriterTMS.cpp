@@ -186,6 +186,22 @@ public:
             bool flatten = (useEarth == "false" || atoi(useEarth.c_str()) <= 0);
             if (polar != 0) flatten = false;  // polar-stereographic tiles only make sense on a 3D globe
 
+            // Layer images are loaded later by TileCallback with the global tile-loading options,
+            // which carry no knowledge of this pyramid. Tell the readers (e.g. mbtiles) which row
+            // order the {y} wildcard uses: bottom-up when OriginBottomLeft is set, top-down (XYZ)
+            // otherwise. Without this the row would be looked up in the wrong order and the layers
+            // (orthophoto / elevation / ocean mask) would come out vertically mirrored.
+            std::string botLeftStr = options->getPluginStringData("OriginBottomLeft");
+            bool bottomLeft = (atoi(botLeftStr.c_str()) > 0);
+            osgVerse::TileManager* tileMgr = osgVerse::TileManager::instance();
+            osg::ref_ptr<osgDB::Options> tileOpt = tileMgr->getTileLoadingOptions();
+            if (!tileOpt)
+            {
+                tileOpt = new osgDB::Options;
+                tileMgr->setTileLoadingOptions(tileOpt.get());
+            }
+            tileOpt->setPluginStringData("TileRowOrder", bottomLeft ? "TMS" : "XYZ");
+
             osg::ref_ptr<osg::Group> group = new osg::Group;
             group->setName("TMSGroup:" + fileName);
             for (int yy = 0; yy < countY; ++yy)

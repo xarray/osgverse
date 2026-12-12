@@ -444,11 +444,13 @@ plugin first (`osgviewer Beijing.osm.gz.verse_osm`,
 `osgviewer Beijing.osm.geojson.xz.verse_geojson`). `osgVerse::decompressData()`
 in `readerwriter/Utilities.h` handles gzip and xz transparently.
 
-Tile access uses a `z-x-y` suffix with XYZ (slippy-map) row numbers, e.g.
+Tile access uses a `z-x-y` suffix, e.g.
 `mbtiles:///data/Beijing.mbtiles/14-13506-6191.mvt` or
-`pmtiles:///data/Beijing.pmtiles/14-13506-6191.mvt`. MBTiles stores the row as
-TMS internally; the plugin converts it automatically (`TileRowOrder=XYZ` reads
-files written by old osgVerse versions).
+`pmtiles:///data/Beijing.pmtiles/14-13506-6191.mvt`. The row number is the one the
+osgVerse tile pyramid uses (bottom-up, the same order MBTiles stores internally), so
+tiles produced by `verse_tms`/`TileCallback` need no conversion; a path copied from a
+slippy-map/web source is top-down and needs `-O "TileRowOrder=XYZ"` on MBTiles
+(`plugins/osgdb_mbtiles`).
 
 **Hidden pitfall:** OSG picks a plugin from the file extension (`.pbf` maps to
 `osgdb_pbf`, not to this repo's `osgdb_verse_osm`). Before calling
