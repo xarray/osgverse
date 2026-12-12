@@ -370,6 +370,24 @@ ctest -C Release                  :: everything registered
 degrades to `NOT_AVAILABLE` and `-L` matches nothing. When adding a case, only register programs
 that return 0 on success and never open a GL context; GPU/visual examples stay manual.
 
+#### Test conventions (`smoke` / `io` / `net`)
+
+- Labels: `smoke` = fast CPU-only self test, always run; `io` = serialization/format round trip,
+  CPU only, reads managed fixtures from `tests/data`; `net` = needs internet, run explicitly with
+  `-L net`; `gpu` is reserved for the offscreen screenshot cases (not registered yet).
+- `ADD_VERSE_TEST(<name> <target> <labels> [args...])` also sets `SKIP_RETURN_CODE 77`,
+  `VERSE_TEST_DATA_DIR=<source>/tests/data` and
+  `VERSE_TEST_OUT_DIR=<build>/Testing/artifacts/<name>`, so a case never writes into its own
+  `bin/` directory and never depends on a developer's `work/` folder.
+- A case uses `verse_test::Context` (`tests/verse_test_utils.h`): `fixture("vector/x.geojson")`
+  to resolve a managed fixture, `output("file.osgb")` for artifacts, `check(ok, what)` for
+  assertions, and returns `finish()`, which prints `RESULT <name> PASS|FAIL <n>`. Return
+  `skip("reason")` (77) when an optional fixture or plugin is missing, so CTest shows "Skipped".
+- Fixture rules live in `tests/data/README.md`: committed, synthetic/free, small, and each one
+  used by a registered case. Big or non-redistributable samples are passed by environment
+  variable instead (e.g. `VERSE_GPKG_TEST_FILE`).
+- CTest only sees the exit code: never turn a real failure into a warning plus `return 0`.
+
 ### Running Tests
 Tests are built when `VERSE_BUILD_EXAMPLES=ON` (default). In each mode's
 build tree (e.g. `build/verse_def`), binaries land in `bin/` and are also

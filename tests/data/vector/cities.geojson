@@ -1,0 +1,32 @@
+{
+  "type": "FeatureCollection",
+  "name": "cities",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": { "name": "Alpha", "rank": 1 },
+      "geometry": { "type": "Point", "coordinates": [116.391, 39.907] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Bravo", "rank": 2 },
+      "geometry": { "type": "Point", "coordinates": [121.473, 31.230] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Route", "rank": 3 },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [[116.391, 39.907], [118.0, 36.0], [121.473, 31.230]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Area", "rank": 4 },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[[116.0, 39.5], [116.8, 39.5], [116.8, 40.2], [116.0, 40.2], [116.0, 39.5]]]
+      }
+    }
+  ]
+}

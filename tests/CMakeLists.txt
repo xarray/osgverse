@@ -68,7 +68,15 @@ MACRO(ADD_VERSE_TEST TEST_NAME TEST_TARGET TEST_LABELS)
         SET_TESTS_PROPERTIES(${TEST_NAME} PROPERTIES
             LABELS "${TEST_LABELS}"
             TIMEOUT 300
+            SKIP_RETURN_CODE 77
             WORKING_DIRECTORY "$<TARGET_FILE_DIR:${TEST_TARGET}>")
+        # Shared test conventions (see tests/verse_test_utils.h): fixtures come from tests/data,
+        # artifacts go to a per-test folder inside the build tree, so a case never writes into
+        # its own bin folder nor depends on a developer's work/ directory
+        SET_PROPERTY(TEST ${TEST_NAME} APPEND PROPERTY ENVIRONMENT_MODIFICATION
+            "VERSE_TEST_DATA_DIR=set:${CMAKE_SOURCE_DIR}/tests/data")
+        SET_PROPERTY(TEST ${TEST_NAME} APPEND PROPERTY ENVIRONMENT_MODIFICATION
+            "VERSE_TEST_OUT_DIR=set:${CMAKE_BINARY_DIR}/Testing/artifacts/${TEST_NAME}")
         IF(VERSE_OSG_BIN_DIR)
             # path_list_prepend keeps the platform separator right (Windows ';' vs ':' elsewhere);
             # OSG_LIBRARY_PATH is what makes the stock osgPlugins-* folder searchable
@@ -122,6 +130,8 @@ ENDIF(VERSE_WITH_VKSPLAT)
 NEW_EXAMPLE(osgVerse_Test_Earth earth_test.cpp)  # Lightweight earth, atmosphere and ocean creation example
 NEW_EXAMPLE(osgVerse_Test_OGC ogc_service_test.cpp)  # OGC web services (WMS / WMTS / OGC API) smoke test example
 NEW_TEST(osgVerse_Test_Node_Selector node_selector_test.cpp)  # NodeSelector overlay state and selection bookkeeping
+NEW_TEST(osgVerse_Test_IO_roundtrip io_roundtrip_test.cpp)  # osgb/osgt/osg scene round trip (label: io)
+NEW_TEST(osgVerse_Test_Agent_Utilities agent_utilities_test.cpp)  # AgentUtilities option/state/report checks
 NEW_TEST(osgVerse_Test_GPKG gpkg_test.cpp)  # GeoPackage reader smoke check (needs VERSE_GPKG_TEST_FILE)
 NEW_TEST(osgVerse_Test_PBR_Layout pbr_layout_test.cpp)  # pbrlayout pseudo-loader ORM packing check
 NEW_TEST(osgVerse_Test_Modeling_Helpers modeling_helpers_test.cpp)  # MathExpression / PointCloudQuery checks
@@ -233,6 +243,8 @@ ADD_VERSE_TEST(osgVerse_Test_Compressing osgVerse_Test_Compressing smoke --advis
 ADD_VERSE_TEST(osgVerse_Test_Node_Selector osgVerse_Test_Node_Selector smoke)
 ADD_VERSE_TEST(osgVerse_Test_PBR_Layout osgVerse_Test_PBR_Layout smoke)
 ADD_VERSE_TEST(osgVerse_Test_Modeling_Helpers osgVerse_Test_Modeling_Helpers smoke)
+ADD_VERSE_TEST(osgVerse_Test_IO_roundtrip osgVerse_Test_IO_roundtrip "smoke;io")
+ADD_VERSE_TEST(osgVerse_Test_Agent_Utilities osgVerse_Test_Agent_Utilities smoke)
 ADD_VERSE_TEST(osgVerse_Test_OGC osgVerse_Test_OGC net --service wms --dump-only)
 
 # Plugin loading: proves that the built plugin set is found and instantiated without a GL context
