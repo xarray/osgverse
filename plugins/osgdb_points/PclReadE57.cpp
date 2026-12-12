@@ -115,7 +115,12 @@ XmlNode* child(XmlNode* parent, const char* name)
 std::string childText(XmlNode* parent, const char* name)
 {
     XmlNode* node = child(parent, name);
-    return node ? std::string(node->value(), node->value_size()) : std::string();
+    if (!node) return std::string();
+    if (node->value_size()) return std::string(node->value(), node->value_size());
+    for (XmlNode* text = node->first_node(); text; text = text->next_sibling())
+        if (text->type() == rapidxml::node_data || text->type() == rapidxml::node_cdata)
+            return std::string(text->value(), text->value_size());
+    return std::string();
 }
 
 const char* attribute(XmlNode* node, const char* name)
@@ -271,40 +276,60 @@ private:
 struct E57Layout
 {
     int streamCount;
-    int coordinate[3], coordinateSize[3];
+    int coordinate[3], coordinateSize[3], coordinateBits[3];
+    long long coordinateMinimum[3];
     bool coordinateScaled[3], coordinateUnsigned[3];
     double coordinateScale[3], coordinateOffset[3];
     bool useSpherical;
-    int spherical[3], sphericalSize[3];
+    int spherical[3], sphericalSize[3], sphericalBits[3];
+    long long sphericalMinimum[3];
     bool sphericalScaled[3], sphericalUnsigned[3];
     double sphericalScale[3], sphericalOffset[3];
-    int color[3], colorSize[3];
+    int color[3], colorSize[3], colorBits[3];
+    long long colorMinimum[3];
     uint64_t colorMax[3];
-    int intensity, intensitySize;
+    int intensity, intensitySize, intensityBits;
+    long long intensityMinimum;
     bool intensityScaled, intensityUnsigned;
     double intensityScale, intensityOffset;
-    int invalid[4];
+    int invalid[4], invalidBits[4];
     std::string unsupportedReason;
 
     E57Layout() : streamCount(0), useSpherical(false), intensity(-1), intensitySize(1),
-                  intensityScaled(true), intensityUnsigned(true), intensityScale(1.0 / 255.0),
-                  intensityOffset(0.0)
+                  intensityBits(0), intensityMinimum(0), intensityScaled(true),
+                  intensityUnsigned(true), intensityScale(1.0 / 255.0), intensityOffset(0.0)
     {
         for (int i = 0; i < 3; ++i)
         {
             coordinate[i] = spherical[i] = color[i] = -1;
             coordinateSize[i] = sphericalSize[i] = colorSize[i] = 0;
+            coordinateBits[i] = sphericalBits[i] = colorBits[i] = 0;
+            coordinateMinimum[i] = sphericalMinimum[i] = colorMinimum[i] = 0;
             coordinateScaled[i] = sphericalScaled[i] = false;
             coordinateUnsigned[i] = sphericalUnsigned[i] = true;
             coordinateScale[i] = sphericalScale[i] = 1.0;
             coordinateOffset[i] = sphericalOffset[i] = 0.0;
             colorMax[i] = 255;
         }
-        for (int i = 0; i < 4; ++i) invalid[i] = -1;
+        for (int i = 0; i < 4; ++i) { invalid[i] = -1; invalidBits[i] = 0; }
     }
 
     bool hasColor() const { return color[0] >= 0; }
 };
+
+int integerBitWidth(long long minimum, long long maximum)
+{
+    if (maximum < minimum) return 0;
+    unsigned long long range = (unsigned long long)(maximum - minimum) + 1;
+    int bits = 0;
+    unsigned long long capacity = 1;
+    while (capacity < range && bits < 64)
+    {
+        capacity <<= 1;
+        ++bits;
+    }
+    return bits > 0 ? bits : 1;
+}
 
 int integerByteSize(long long minimum, long long maximum, bool& isUnsigned)
 {
@@ -344,12 +369,12 @@ int floatSize(XmlNode* field)
     return 0;
 }
 
-int scaledIntegerSize(XmlNode* field, double& scale, double& offset, bool& isUnsigned)
+int scaledIntegerSize(XmlNode* field, double& scale, double& offset, bool& isUnsigned,
+                      long long& minimum, long long& maximum)
 {
-    scale = 1.0; offset = 0.0; isUnsigned = true;
+    scale = 1.0; offset = 0.0; isUnsigned = true; minimum = 0; maximum = 0;
     const char* type = attribute(field, "type");
     if (!type || std::string(type) != "ScaledInteger") return 0;
-    long long minimum = 0, maximum = 0;
     const char* minText = attribute(field, "minimum");
     const char* maxText = attribute(field, "maximum");
     if (!parseInteger(minText ? minText : "", minimum) || !parseInteger(maxText ? maxText : "", maximum) ||
@@ -366,29 +391,37 @@ int scaledIntegerSize(XmlNode* field, double& scale, double& offset, bool& isUns
     return integerByteSize(minimum, maximum, isUnsigned);
 }
 
-bool tryColorField(XmlNode* field, int& size, uint64_t& maximum)
+bool tryColorField(XmlNode* field, int& size, int& bits, long long& minimum, uint64_t& maximum)
 {
-    long long minimum = 0, maxValue = 0; bool isUnsigned = true;
+    long long maxValue = 0; bool isUnsigned = true;
     if (integerSize(field, minimum, maxValue, isUnsigned) == 0 || minimum != 0 ||
         (maxValue != 0xff && maxValue != 0xffff && maxValue != 0xffffffffLL)) return false;
     size = integerByteSize(minimum, maxValue, isUnsigned);
+    bits = integerBitWidth(minimum, maxValue);
     maximum = (uint64_t)maxValue;
     return true;
 }
 
-bool tryIntensityField(XmlNode* field, int& size, bool& isFloat, bool& isUnsigned,
-                       double& scale, double& offset)
+bool tryIntensityField(XmlNode* field, int& size, int& bits, long long& minimum,
+                       bool& isFloat, bool& isUnsigned, double& scale, double& offset)
 {
-    size = 1; isFloat = false; isUnsigned = true;
+    size = 1; bits = 0; minimum = 0; isFloat = false; isUnsigned = true;
     scale = 1.0 / 255.0; offset = 0.0;
     int floatBytes = floatSize(field);
-    if (floatBytes) { size = floatBytes; isFloat = true; scale = 1.0; return true; }
-    int scaledBytes = scaledIntegerSize(field, scale, offset, isUnsigned);
-    if (scaledBytes) { size = scaledBytes; return true; }
-    long long minimum = 0, maxValue = 0;
+    if (floatBytes)
+    {
+        size = floatBytes; bits = floatBytes * 8; isFloat = true; scale = 1.0; return true;
+    }
+    long long maxValue = 0;
+    int scaledBytes = scaledIntegerSize(field, scale, offset, isUnsigned, minimum, maxValue);
+    if (scaledBytes)
+    {
+        size = scaledBytes; bits = integerBitWidth(minimum, maxValue); return true;
+    }
     if (integerSize(field, minimum, maxValue, isUnsigned) == 0 || minimum != 0 ||
         (maxValue != 0xff && maxValue != 0xffff && maxValue != 0xffffffffLL)) return false;
     size = integerByteSize(minimum, maxValue, isUnsigned);
+    bits = integerBitWidth(minimum, maxValue);
     scale = 1.0 / (double)maxValue;
     return true;
 }
@@ -437,11 +470,18 @@ E57Layout makeLayout(XmlNode* points)
         {
             if (layout.coordinate[axis] >= 0) { layout.unsupportedReason = "a cartesian field is duplicated"; return layout; }
             int size = floatSize(field);
-            if (size) { layout.coordinate[axis] = i; layout.coordinateSize[axis] = size; continue; }
+            if (size)
+            {
+                layout.coordinate[axis] = i; layout.coordinateSize[axis] = size;
+                layout.coordinateBits[axis] = size * 8; continue;
+            }
             double scale = 1.0, offset = 0.0; bool isUnsigned = true;
-            size = scaledIntegerSize(field, scale, offset, isUnsigned);
+            long long minimum = 0, maximum = 0;
+            size = scaledIntegerSize(field, scale, offset, isUnsigned, minimum, maximum);
             if (!size) { layout.unsupportedReason = "a cartesian field uses an unsupported encoding"; return layout; }
             layout.coordinate[axis] = i; layout.coordinateSize[axis] = size;
+            layout.coordinateBits[axis] = integerBitWidth(minimum, maximum);
+            layout.coordinateMinimum[axis] = minimum;
             layout.coordinateScaled[axis] = true; layout.coordinateUnsigned[axis] = isUnsigned;
             layout.coordinateScale[axis] = scale; layout.coordinateOffset[axis] = offset;
         }
@@ -449,11 +489,18 @@ E57Layout makeLayout(XmlNode* points)
         {
             if (layout.spherical[sphericalAxis] >= 0) { layout.unsupportedReason = "a spherical field is duplicated"; return layout; }
             int size = floatSize(field);
-            if (size) { layout.spherical[sphericalAxis] = i; layout.sphericalSize[sphericalAxis] = size; continue; }
+            if (size)
+            {
+                layout.spherical[sphericalAxis] = i; layout.sphericalSize[sphericalAxis] = size;
+                layout.sphericalBits[sphericalAxis] = size * 8; continue;
+            }
             double scale = 1.0, offset = 0.0; bool isUnsigned = true;
-            size = scaledIntegerSize(field, scale, offset, isUnsigned);
+            long long minimum = 0, maximum = 0;
+            size = scaledIntegerSize(field, scale, offset, isUnsigned, minimum, maximum);
             if (!size) { layout.unsupportedReason = "a spherical field uses an unsupported encoding"; return layout; }
             layout.spherical[sphericalAxis] = i; layout.sphericalSize[sphericalAxis] = size;
+            layout.sphericalBits[sphericalAxis] = integerBitWidth(minimum, maximum);
+            layout.sphericalMinimum[sphericalAxis] = minimum;
             layout.sphericalScaled[sphericalAxis] = true; layout.sphericalUnsigned[sphericalAxis] = isUnsigned;
             layout.sphericalScale[sphericalAxis] = scale; layout.sphericalOffset[sphericalAxis] = offset;
         }
@@ -461,24 +508,31 @@ E57Layout makeLayout(XmlNode* points)
         {
             long long minimum = 0, maximum = 0; bool isUnsigned = true;
             if (layout.invalid[invalidKind] < 0 && integerSize(field, minimum, maximum, isUnsigned) == 1)
+            {
                 layout.invalid[invalidKind] = i;
+                layout.invalidBits[invalidKind] = integerBitWidth(minimum, maximum);
+            }
         }
         else if (name == "colorRed" || name == "colorGreen" || name == "colorBlue")
         {
             int channel = (name == "colorRed") ? 0 : ((name == "colorGreen") ? 1 : 2);
-            int size = 0; uint64_t maximum = 0;
-            if (layout.color[channel] < 0 && tryColorField(field, size, maximum))
+            int size = 0, bits = 0; long long minimum = 0; uint64_t maximum = 0;
+            if (layout.color[channel] < 0 && tryColorField(field, size, bits, minimum, maximum))
             {
-                layout.color[channel] = i; layout.colorSize[channel] = size; layout.colorMax[channel] = maximum;
+                layout.color[channel] = i; layout.colorSize[channel] = size;
+                layout.colorBits[channel] = bits; layout.colorMinimum[channel] = minimum;
+                layout.colorMax[channel] = maximum;
             }
         }
         else if (name == "intensity" && layout.intensity < 0)
         {
-            int size = 0; bool isFloat = false, isUnsigned = true;
+            int size = 0, bits = 0; long long minimum = 0;
+            bool isFloat = false, isUnsigned = true;
             double scale = 1.0, offset = 0.0;
-            if (tryIntensityField(field, size, isFloat, isUnsigned, scale, offset))
+            if (tryIntensityField(field, size, bits, minimum, isFloat, isUnsigned, scale, offset))
             {
-                layout.intensity = i; layout.intensitySize = size;
+                layout.intensity = i; layout.intensitySize = size; layout.intensityBits = bits;
+                layout.intensityMinimum = minimum;
                 layout.intensityScaled = !isFloat; layout.intensityUnsigned = isUnsigned;
                 layout.intensityScale = scale; layout.intensityOffset = offset;
             }
@@ -501,6 +555,8 @@ E57Layout makeLayout(XmlNode* points)
     layout.useSpherical = hasSpherical;
     for (int i = 0; i < 3; ++i)
         if (layout.color[i] < 0 || layout.colorSize[i] != layout.colorSize[0] ||
+            layout.colorBits[i] != layout.colorBits[0] ||
+            layout.colorMinimum[i] != layout.colorMinimum[0] ||
             layout.colorMax[i] != layout.colorMax[0])
         {
             for (int k = 0; k < 3; ++k) layout.color[k] = -1;
@@ -509,25 +565,29 @@ E57Layout makeLayout(XmlNode* points)
     return layout;
 }
 
-double readRawNumber(const unsigned char* data, int start, int size, int index, bool isUnsigned)
+uint64_t readBitField(const unsigned char* data, size_t start, int index, int bits)
 {
-    const unsigned char* p = data + start + (size_t)index * (size_t)size;
-    switch (size)
+    if (bits <= 0) return 0;
+    uint64_t value = 0;
+    size_t bit = (size_t)index * (size_t)bits;
+    for (int k = 0; k < bits; ++k)
     {
-    case 1: return isUnsigned ? (double)p[0] : (double)(int8_t)p[0];
-    case 2: return isUnsigned ? (double)readU16(p) : (double)(int16_t)readU16(p);
-    case 4: return isUnsigned ? (double)readU32(p) : (double)readI32(p);
-    case 8: return isUnsigned ? (double)readU64(p) : (double)(int64_t)readU64(p);
-    default: return 0.0;
+        size_t p = bit + (size_t)k;
+        value |= (uint64_t)((data[start + p / 8] >> (p % 8)) & 1u) << k;
     }
+    return value;
 }
 
-double readFieldNumber(const unsigned char* data, int start, int size, int index,
-                       bool scaled, bool isUnsigned, double scale, double offset)
+double readFieldNumber(const unsigned char* data, int start, int bits, int index,
+                       bool scaled, long long minimum, double scale, double offset)
 {
-    if (!scaled) return (size == 4) ? (double)readF32(data + start + (size_t)index * 4) :
-                                      (double)readF64(data + start + (size_t)index * 8);
-    return readRawNumber(data, start, size, index, isUnsigned) * scale + offset;
+    if (!scaled)
+    {
+        if (bits == 32) return (double)readF32(data + start + (size_t)index * 4);
+        return (double)readF64(data + start + (size_t)index * 8);
+    }
+    uint64_t raw = readBitField(data, (size_t)start, index, bits);
+    return ((double)raw + (double)minimum) * scale + offset;
 }
 
 class E57PointScan : public Scan
@@ -569,8 +629,20 @@ public:
         {
             std::vector<unsigned char> head = reader.readLogical(position, 4);
             uint64_t packetLength = (uint64_t)readU16(&head[2]) + 1;
-            if (packetLength < 4) throw PclError(corrupt("E57 packet is shorter than its header."));
-            if (head[0] > 2) throw PclError(corrupt("E57 packet has an unknown type."));
+            if (packetLength < 4)
+            {
+                // The last packet may be followed by an image/blob section rather than
+                // another data packet; stop once at least one packet was consumed.
+                if (consumed > 0) break;
+                throw PclError(corrupt("E57 packet is shorter than its header."));
+            }
+            if (head[0] > 2 || (head[0] == 0 && consumed > 0))
+            {
+                // Some writers declare a few more points than their last packet carries;
+                // the next bytes are the XML/image section, not another data packet.
+                if (consumed > 0) break;
+                throw PclError(corrupt("E57 packet has an unknown type."));
+            }
             if (head[0] != 1)
             {
                 if (++idlePackets > E57_MAX_IDLE_PACKETS)
@@ -594,6 +666,36 @@ public:
                 if (offset > packetLength) throw PclError(corrupt("E57 data packet streams exceed the packet length."));
             }
 
+            std::vector<int> streamRecords((size_t)streamCount, -1);
+            if (_layout.useSpherical)
+            {
+                for (int c = 0; c < 3; ++c)
+                    streamRecords[(size_t)_layout.spherical[c]] = recordsForField(
+                        lengths[(size_t)_layout.spherical[c]], _layout.sphericalBits[c],
+                        _layout.sphericalScaled[c], "spherical");
+            }
+            else
+            {
+                for (int c = 0; c < 3; ++c)
+                    streamRecords[(size_t)_layout.coordinate[c]] = recordsForField(
+                        lengths[(size_t)_layout.coordinate[c]], _layout.coordinateBits[c],
+                        _layout.coordinateScaled[c], "coordinate");
+            }
+            if (_layout.hasColor())
+            {
+                for (int c = 0; c < 3; ++c)
+                    streamRecords[(size_t)_layout.color[c]] = recordsForField(
+                        lengths[(size_t)_layout.color[c]], _layout.colorBits[c], true, "colour");
+            }
+            if (_layout.intensity >= 0)
+                streamRecords[(size_t)_layout.intensity] = recordsForField(
+                    lengths[(size_t)_layout.intensity], _layout.intensityBits,
+                    _layout.intensityScaled, "intensity");
+            for (int k = 0; k < 4; ++k)
+                if (_layout.invalid[k] >= 0)
+                    streamRecords[(size_t)_layout.invalid[k]] = recordsForField(
+                        lengths[(size_t)_layout.invalid[k]], _layout.invalidBits[k], true, "validity");
+
             int records = recordsInPacket(lengths);
             long long take = std::min<long long>(records, pointCount - consumed);
             if (take == 0 && ++idlePackets > E57_MAX_IDLE_PACKETS)
@@ -603,22 +705,42 @@ public:
             for (long long i = 0; i < take && yielded < limit; ++i)
             {
                 if ((consumed + i) % step != 0) continue;
+
+                bool coordsAvailable = true;
+                if (_layout.useSpherical)
+                {
+                    for (int c = 0; c < 3; ++c)
+                        if ((int)i >= streamRecords[(size_t)_layout.spherical[c]])
+                            coordsAvailable = false;
+                }
+                else
+                {
+                    for (int c = 0; c < 3; ++c)
+                        if ((int)i >= streamRecords[(size_t)_layout.coordinate[c]])
+                            coordsAvailable = false;
+                }
+                if (!coordsAvailable) continue;
+
                 int pointInvalid = _layout.useSpherical ? _layout.invalid[1] : _layout.invalid[0];
-                if (honorsFlags(lengths, pointInvalid, records) &&
-                    packet[(size_t)starts[(size_t)pointInvalid] + (size_t)i] != 0) continue;
+                int pointInvalidBits = pointInvalid >= 0 ? _layout.invalidBits[pointInvalid] : 0;
+                bool pointFlagKnown = pointInvalid >= 0 &&
+                    (int)i < streamRecords[(size_t)pointInvalid];
+                if (pointFlagKnown && honorsFlags(lengths, pointInvalid, records, pointInvalidBits) &&
+                    readBitField(&packet[0], (size_t)starts[(size_t)pointInvalid], (int)i,
+                                 pointInvalidBits) != 0) continue;
 
                 Point point;
                 if (_layout.useSpherical)
                 {
                     double range = readFieldNumber(&packet[0], starts[(size_t)_layout.spherical[0]],
-                        _layout.sphericalSize[0], (int)i, _layout.sphericalScaled[0],
-                        _layout.sphericalUnsigned[0], _layout.sphericalScale[0], _layout.sphericalOffset[0]);
+                        _layout.sphericalBits[0], (int)i, _layout.sphericalScaled[0],
+                        _layout.sphericalMinimum[0], _layout.sphericalScale[0], _layout.sphericalOffset[0]);
                     double azimuth = readFieldNumber(&packet[0], starts[(size_t)_layout.spherical[1]],
-                        _layout.sphericalSize[1], (int)i, _layout.sphericalScaled[1],
-                        _layout.sphericalUnsigned[1], _layout.sphericalScale[1], _layout.sphericalOffset[1]);
+                        _layout.sphericalBits[1], (int)i, _layout.sphericalScaled[1],
+                        _layout.sphericalMinimum[1], _layout.sphericalScale[1], _layout.sphericalOffset[1]);
                     double elevation = readFieldNumber(&packet[0], starts[(size_t)_layout.spherical[2]],
-                        _layout.sphericalSize[2], (int)i, _layout.sphericalScaled[2],
-                        _layout.sphericalUnsigned[2], _layout.sphericalScale[2], _layout.sphericalOffset[2]);
+                        _layout.sphericalBits[2], (int)i, _layout.sphericalScaled[2],
+                        _layout.sphericalMinimum[2], _layout.sphericalScale[2], _layout.sphericalOffset[2]);
                     double cosElevation = std::cos(elevation);
                     point.position = Vec3(range * cosElevation * std::cos(azimuth),
                                           range * cosElevation * std::sin(azimuth),
@@ -627,42 +749,62 @@ public:
                 else
                 {
                     double x = readFieldNumber(&packet[0], starts[(size_t)_layout.coordinate[0]],
-                        _layout.coordinateSize[0], (int)i, _layout.coordinateScaled[0],
-                        _layout.coordinateUnsigned[0], _layout.coordinateScale[0], _layout.coordinateOffset[0]);
+                        _layout.coordinateBits[0], (int)i, _layout.coordinateScaled[0],
+                        _layout.coordinateMinimum[0], _layout.coordinateScale[0], _layout.coordinateOffset[0]);
                     double y = readFieldNumber(&packet[0], starts[(size_t)_layout.coordinate[1]],
-                        _layout.coordinateSize[1], (int)i, _layout.coordinateScaled[1],
-                        _layout.coordinateUnsigned[1], _layout.coordinateScale[1], _layout.coordinateOffset[1]);
+                        _layout.coordinateBits[1], (int)i, _layout.coordinateScaled[1],
+                        _layout.coordinateMinimum[1], _layout.coordinateScale[1], _layout.coordinateOffset[1]);
                     double z = readFieldNumber(&packet[0], starts[(size_t)_layout.coordinate[2]],
-                        _layout.coordinateSize[2], (int)i, _layout.coordinateScaled[2],
-                        _layout.coordinateUnsigned[2], _layout.coordinateScale[2], _layout.coordinateOffset[2]);
+                        _layout.coordinateBits[2], (int)i, _layout.coordinateScaled[2],
+                        _layout.coordinateMinimum[2], _layout.coordinateScale[2], _layout.coordinateOffset[2]);
                     point.position = Vec3(x, y, z);
                 }
                 if (!finite(point.position)) continue;
 
-                bool colorInvalid = honorsFlags(lengths, _layout.invalid[2], records) &&
-                    packet[(size_t)starts[(size_t)_layout.invalid[2]] + (size_t)i] != 0;
-                if (_layout.hasColor() && !colorInvalid)
+                int colorInvalidStream = _layout.invalid[2];
+                int colorInvalidBits = colorInvalidStream >= 0 ? _layout.invalidBits[colorInvalidStream] : 0;
+                bool colorFlagKnown = colorInvalidStream >= 0 &&
+                    (int)i < streamRecords[(size_t)colorInvalidStream];
+                bool colorInvalid = colorFlagKnown &&
+                    honorsFlags(lengths, colorInvalidStream, records, colorInvalidBits) &&
+                    readBitField(&packet[0], (size_t)starts[(size_t)colorInvalidStream], (int)i,
+                                 colorInvalidBits) != 0;
+                bool colorAvailable = _layout.hasColor();
+                for (int c = 0; c < 3 && colorAvailable; ++c)
+                    if ((int)i >= streamRecords[(size_t)_layout.color[c]]) colorAvailable = false;
+                if (colorAvailable && !colorInvalid)
                 {
                     unsigned char rgb[3];
                     for (int c = 0; c < 3; ++c)
                     {
-                        double raw = readRawNumber(&packet[0], starts[(size_t)_layout.color[c]],
-                                                   _layout.colorSize[c], (int)i, true);
+                        double raw = (double)readBitField(&packet[0], (size_t)starts[(size_t)_layout.color[c]],
+                                                          (int)i, _layout.colorBits[c]) +
+                                     (double)_layout.colorMinimum[c];
                         rgb[c] = (unsigned char)roundToEven(raw * 255.0 / (double)_layout.colorMax[c]);
                     }
                     point.hasColor = true;
                     point.color = Color(rgb[0], rgb[1], rgb[2]);
                 }
-                bool intensityInvalid = honorsFlags(lengths, _layout.invalid[3], records) &&
-                    packet[(size_t)starts[(size_t)_layout.invalid[3]] + (size_t)i] != 0;
-                if (_layout.intensity >= 0 && !intensityInvalid)
+                int intensityInvalidStream = _layout.invalid[3];
+                int intensityInvalidBits = intensityInvalidStream >= 0 ?
+                    _layout.invalidBits[intensityInvalidStream] : 0;
+                bool intensityFlagKnown = intensityInvalidStream >= 0 &&
+                    (int)i < streamRecords[(size_t)intensityInvalidStream];
+                bool intensityInvalid = intensityFlagKnown &&
+                    honorsFlags(lengths, intensityInvalidStream, records, intensityInvalidBits) &&
+                    readBitField(&packet[0], (size_t)starts[(size_t)intensityInvalidStream], (int)i,
+                                 intensityInvalidBits) != 0;
+                bool intensityAvailable = _layout.intensity >= 0 &&
+                    (int)i < streamRecords[(size_t)_layout.intensity];
+                if (intensityAvailable && !intensityInvalid)
                 {
                     double value = _layout.intensityScaled ?
-                        readRawNumber(&packet[0], starts[(size_t)_layout.intensity], _layout.intensitySize,
-                                      (int)i, _layout.intensityUnsigned) * _layout.intensityScale +
+                        ((double)readBitField(&packet[0], (size_t)starts[(size_t)_layout.intensity],
+                                              (int)i, _layout.intensityBits) +
+                         (double)_layout.intensityMinimum) * _layout.intensityScale +
                             _layout.intensityOffset :
                         readFieldNumber(&packet[0], starts[(size_t)_layout.intensity],
-                                        _layout.intensitySize, (int)i, false, true, 1.0, 0.0);
+                                        _layout.intensityBits, (int)i, false, 0, 1.0, 0.0);
                     point.hasIntensity = true;
                     point.intensity = (float)value;
                 }
@@ -681,63 +823,46 @@ private:
     E57Layout _layout;
     std::string _unsupportedReason;
 
-    bool honorsFlags(const std::vector<int>& lengths, int stream, int records) const
+    bool honorsFlags(const std::vector<int>& lengths, int stream, int records, int bits) const
     {
-        return stream >= 0 && lengths[(size_t)stream] == records;
+        return stream >= 0 && bits > 0 &&
+               (uint64_t)lengths[(size_t)stream] * 8 >= (uint64_t)records * (uint64_t)bits;
     }
 
-    void agree(int& records, int count) const
+    int recordsForField(int length, int bits, bool packed, const char* what) const
     {
-        if (records >= 0 && records != count)
-            throw PclError(unsupported("E57 packets whose streams hold different record counts."));
-        records = count;
+        if (bits <= 0)
+            throw PclError(unsupported(std::string("E57 ") + what + " field has no valid bit width."));
+        if (!packed)
+        {
+            int bytes = bits / 8;
+            if (bytes <= 0 || length % bytes != 0)
+                throw PclError(corrupt(std::string("E57 ") + what + " stream holds a partial record."));
+            return length / bytes;
+        }
+        // Packet streams are byte-aligned, so a bit-packed field may end with padding bits.
+        uint64_t totalBits = (uint64_t)length * 8;
+        return (int)(totalBits / (uint64_t)bits);
     }
 
     int recordsInPacket(const std::vector<int>& lengths) const
     {
-        int records = -1;
+        int records = 0;
         if (_layout.useSpherical)
         {
             for (int c = 0; c < 3; ++c)
-            {
-                int length = lengths[(size_t)_layout.spherical[c]];
-                int size = _layout.sphericalSize[c];
-                if (size <= 0 || length % size != 0)
-                    throw PclError(corrupt("E57 spherical stream holds a partial record."));
-                agree(records, length / size);
-            }
+                records = std::max(records, recordsForField(lengths[(size_t)_layout.spherical[c]],
+                                                            _layout.sphericalBits[c],
+                                                            _layout.sphericalScaled[c], "spherical"));
         }
         else
         {
             for (int c = 0; c < 3; ++c)
-            {
-                int length = lengths[(size_t)_layout.coordinate[c]];
-                int size = _layout.coordinateSize[c];
-                if (size <= 0 || length % size != 0)
-                    throw PclError(corrupt("E57 coordinate stream holds a partial record."));
-                agree(records, length / size);
-            }
+                records = std::max(records, recordsForField(lengths[(size_t)_layout.coordinate[c]],
+                                                            _layout.coordinateBits[c],
+                                                            _layout.coordinateScaled[c], "coordinate"));
         }
-        if (_layout.hasColor())
-        {
-            for (int c = 0; c < 3; ++c)
-            {
-                int length = lengths[(size_t)_layout.color[c]];
-                int size = _layout.colorSize[c];
-                if (size <= 0 || length % size != 0)
-                    throw PclError(corrupt("E57 colour stream holds a partial record."));
-                agree(records, length / size);
-            }
-        }
-        if (_layout.intensity >= 0)
-        {
-            int length = lengths[(size_t)_layout.intensity];
-            int size = _layout.intensitySize;
-            if (size <= 0 || length % size != 0)
-                throw PclError(corrupt("E57 intensity stream holds a partial record."));
-            agree(records, length / size);
-        }
-        return records < 0 ? 0 : records;
+        return records;
     }
 };
 

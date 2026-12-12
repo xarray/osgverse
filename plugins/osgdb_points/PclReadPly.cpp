@@ -111,7 +111,7 @@ Document openPly(const std::string& path, const ReadOptions& options)
     uint64_t fileSize = fileLength(path);
 
     std::string line;
-    if (!readAsciiLine(in, line) || line != "ply")
+    if (!readAsciiLine(in, line) || trim(line) != "ply")
         throw PclError("Malformed point cloud file: PLY signature");
     PlyFormat format = PlyAscii;
     bool hasFormat = false;
