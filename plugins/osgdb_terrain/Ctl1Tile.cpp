@@ -1751,13 +1751,17 @@ namespace osgVerseCtl1
     static void furnPrototype(int kind, unsigned char p0, unsigned char p1, unsigned char p2,
                               std::vector<FurnVertex>& p)
     {
-        const osg::Vec4 bark = srgbToLinear(osg::Vec4(0.34f, 0.28f, 0.20f, 1.0f));
-        const osg::Vec4 leaf = srgbToLinear(osg::Vec4(0.24f + (p0 % 5) * 0.015f,
-                                                     0.35f + (p0 % 3) * 0.015f, 0.16f, 1.0f));
-        const osg::Vec4 metal = srgbToLinear(osg::Vec4(0.45f, 0.47f, 0.48f, 1.0f));
-        const osg::Vec4 dark = srgbToLinear(osg::Vec4(0.16f, 0.17f, 0.17f, 1.0f));
-        const osg::Vec4 red = srgbToLinear(osg::Vec4(0.62f, 0.13f, 0.10f, 1.0f));
-        const osg::Vec4 yellow = srgbToLinear(osg::Vec4(0.78f, 0.63f, 0.16f, 1.0f));
+        // These are display-referred (sRGB) references, not linear values: the
+        // deferred G-Buffer gamma-decodes vertex colours in the lighting pass
+        // (albedo = pow(diffuse, 2.2)), so converting them to linear here as
+        // well squared the curve and turned every tree crown and lamp post black.
+        const osg::Vec4 bark = osg::Vec4(0.34f, 0.28f, 0.20f, 1.0f);
+        const osg::Vec4 leaf = osg::Vec4(0.24f + (p0 % 5) * 0.015f,
+                                         0.35f + (p0 % 3) * 0.015f, 0.16f, 1.0f);
+        const osg::Vec4 metal = osg::Vec4(0.45f, 0.47f, 0.48f, 1.0f);
+        const osg::Vec4 dark = osg::Vec4(0.16f, 0.17f, 0.17f, 1.0f);
+        const osg::Vec4 red = osg::Vec4(0.62f, 0.13f, 0.10f, 1.0f);
+        const osg::Vec4 yellow = osg::Vec4(0.78f, 0.63f, 0.16f, 1.0f);
         switch (kind)
         {
         case 1: // TREE: trunk + two tapered crown tiers; species/flags set height
