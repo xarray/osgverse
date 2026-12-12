@@ -32,6 +32,9 @@
 #include "valdrada_elevated.h"
 #include "valdrada_landmarks.h"
 #include "valdrada_park.h"
+#include "valdrada_cppark.h"
+#include "valdrada_traffic.h"
+#include "valdrada_sky.h"
 #include "valdrada_data.h"
 #include <wrappers/Export.h>
 #include <iostream>
@@ -173,6 +176,71 @@ private:
     bool _useMask;
 };
 
+// Keeps the analytic sky dome centred on the eye: an infinite sky has no
+// parallax, so only the dome's translation changes as the camera moves.
+class SkyFollowHandler : public osgGA::GUIEventHandler
+{
+public:
+    SkyFollowHandler(ValdradaSky sky, osg::Camera* cam) : _sky(sky), _camera(cam) {}
+    virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
+    {
+        if (ea.getEventType() != osgGA::GUIEventAdapter::FRAME) return false;
+        if (!_camera.valid()) return false;
+        osg::Vec3d eye, center, up;
+        _camera->getViewMatrixAsLookAt(eye, center, up);
+        updateValdradaSky(_sky, eye);
+        return false;
+    }
+private:
+    ValdradaSky _sky;
+    osg::observer_ptr<osg::Camera> _camera;
+};
+
+// Static traffic is built from the global road graph, which only fills up as
+// the DatabasePager streams the first tiles in. Waiting a few frames (rather
+// than parsing the tiles a second time) keeps the car layer free of duplicate
+// CTL1 decoding, and the vehicles stay ordinary transforms that a later
+// animation pass can drive.
+class ParkedCarsHandler : public osgGA::GUIEventHandler
+{
+public:
+    ParkedCarsHandler(osg::Group* root, const std::string& tilesDir, const std::string& modelsDir,
+                      double cx, double cy, int maxCars)
+        : _root(root), _tilesDir(tilesDir), _modelsDir(modelsDir),
+          _cx(cx), _cy(cy), _maxCars(maxCars) {}
+
+    virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
+    {
+        if (ea.getEventType() != osgGA::GUIEventAdapter::FRAME || _done) return false;
+        if (++_frames < 20) return false;
+        // Wait until enough of the graph lies around the camera: the pager
+        // streams tiles in over the first seconds, and the first few edges may
+        // belong to a tile far away from the requested view.
+        size_t nearEdges = 0;
+        const std::vector<osgVerse::Ctl1RoadEdge>& roadEdges =
+            osgVerse::Ctl1RoadGraphManager::instance()->getEdges();
+        for (size_t i = 0; i < roadEdges.size(); ++i)
+        {
+            if (roadEdges[i].pts.empty()) continue;
+            const osg::Vec3& p = roadEdges[i].pts[0];
+            if (fabs(p.x() - _cx) < 700.0 && fabs(p.y() - _cy) < 700.0) ++nearEdges;
+        }
+        if (nearEdges < 12) { if (_frames > 400) _done = true; return false; }
+        _done = true;
+        osg::ref_ptr<osg::Group> cars = createValdradaParkedTraffic(
+            _tilesDir, _modelsDir, _cx, _cy, _maxCars, 700.0);
+        if (cars.valid() && _root.valid()) _root->addChild(cars.get());
+        return false;
+    }
+
+private:
+    osg::observer_ptr<osg::Group> _root;
+    std::string _tilesDir, _modelsDir;
+    double _cx, _cy;
+    int _maxCars, _frames = 0;
+    bool _done = false;
+};
+
 // Per-frame water uniforms (scene update callbacks are bypassed by the
 // standard pipeline, so use a FRAME event handler like TileRangeHandler).
 class WaterTimeHandler : public osgGA::GUIEventHandler
@@ -195,6 +263,42 @@ public:
 private:
     osg::observer_ptr<osg::Uniform> _time, _eye;
     osg::observer_ptr<osg::Camera> _camera;
+};
+
+// Shadow budget follows the eye altitude. A fixed range that gives crisp street
+// shadows (a few hundred metres) leaves an aerial view with no shadows at all,
+// because everything visible is farther than the range; a range that covers the
+// aerial view blurs the street. Quantised steps keep the cascade texel size
+// stable while the camera moves (the shadow module snaps its radius to powers
+// of two, so a continuously varying range would shimmer).
+class ShadowRangeHandler : public osgGA::GUIEventHandler
+{
+public:
+    ShadowRangeHandler(osgVerse::LightModule* light, osg::Camera* cam, double base)
+        : _light(light), _camera(cam), _range(base) {}
+
+    virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
+    {
+        if (ea.getEventType() != osgGA::GUIEventAdapter::FRAME) return false;
+        if (!_light || !_camera.valid()) return false;
+        osg::Vec3d eye, center, up;
+        _camera->getViewMatrixAsLookAt(eye, center, up);
+        // Reach through the eye to the ground and a little past it
+        double want = osg::clampBetween(fabs(eye.z()) * 2.2 + 350.0, 500.0, 7000.0);
+        if (want > _range * 1.35 || want < _range / 1.35)
+        {
+            // One 1.5x step at a time, so the texel size only changes octaves
+            while (want > _range * 1.35) _range *= 1.5;
+            while (want < _range / 1.35) _range /= 1.5;
+            _light->setShadowMaxDistance(_range);
+        }
+        return false;
+    }
+
+private:
+    osgVerse::LightModule* _light;
+    osg::observer_ptr<osg::Camera> _camera;
+    double _range;
 };
 
 // Pager expiry is the only reliable signal that a tile is really gone. The
@@ -403,6 +507,25 @@ int main(int argc, char** argv)
     arguments.read("--home-distance", homeDistance);
     bool oldHome = arguments.read("--old-home");
     bool noFarMask = arguments.read("--no-far-mask");
+    // Sun and shadow budget. The client's measured day preset puts the sun at
+    // azimuth 128 deg / elevation 42 deg (client/src/world/sky.js), which rakes
+    // across the Manhattan grid instead of shining down the avenues.
+    double sunAzimuth = 128.0, sunElevation = 42.0;
+    arguments.read("--sun-azimuth", sunAzimuth); arguments.read("--sun-elevation", sunElevation);
+    // A whole-city scene bounds 60+ km; leaving the cascades to the scene bounds
+    // gives 4..16 m shadow texels, i.e. no visible shadow at all. Cap the range
+    // in front of the eye instead (--shadow-distance 0 restores the old behaviour).
+    double shadowDistance = 800.0;
+    arguments.read("--shadow-distance", shadowDistance);
+    bool noAtmosphereSky = arguments.read("--no-atmosphere-sky");
+    bool noSky = arguments.read("--no-sky");
+    // Static traffic (the fleet24 meshes along the road graph): the animation
+    // side is not wired yet, these are standing vehicles.
+    int parkedCars = 420;
+    arguments.read("--parked-cars", parkedCars);
+    if (arguments.read("--no-parked-cars")) parkedCars = 0;
+    float skyGain = 0.55f;
+    arguments.read("--sky-gain", skyGain);
     unsigned int pagerMaxLod = 600;
     arguments.read("--pager-max-lod", pagerMaxLod);
     // A/B: keep stale road-graph segments after pager expiry (old behaviour).
@@ -608,9 +731,44 @@ int main(int argc, char** argv)
         if (park) root->addChild(park);
     }
 
+    // Central Park's own scenery (lakes, canopy, outcrops, park drives). The
+    // tiles only carry the park as one flat lawn: the client bakes these into
+    // client/src/city/cp*.js, next to the tile directory in a source checkout.
+    if (!arguments.read("--no-cp-park"))
+    {
+        std::string parkSrc; arguments.read("--park-src", parkSrc);
+        if (parkSrc.empty())
+        {
+            std::string baseDir = dataDir;
+            while (!baseDir.empty() &&
+                   (baseDir[baseDir.size() - 1] == '/' || baseDir[baseDir.size() - 1] == '\\'))
+                baseDir.erase(baseDir.size() - 1);
+            size_t slash = baseDir.find_last_of("/\\");
+            if (slash != std::string::npos) baseDir = baseDir.substr(0, slash);
+            slash = baseDir.find_last_of("/\\");
+            if (slash != std::string::npos) baseDir = baseDir.substr(0, slash);
+            parkSrc = baseDir + "/src/city";
+        }
+        osg::Group* cp = createValdradaCentralPark(parkSrc, !arguments.read("--no-park-water"),
+                                                   !arguments.read("--no-park-flora"),
+                                                   !arguments.read("--no-park-rocks"),
+                                                   !arguments.read("--no-park-drives"));
+        if (cp) root->addChild(cp);
+    }
+
+    // The car meshes are read once at startup (GLB loading is not safe from a
+    // frame handler); the layer itself is placed when the road graph is ready.
+    if (parkedCars > 0)
+        preloadValdradaCarPrototypes(dataDir + "/../../public/models");
+
     osg::ref_ptr<osgVerse::LightDrawable> light0 = new osgVerse::LightDrawable;
-    light0->setColor(osg::Vec3(1.5f, 1.5f, 1.2f));
-    light0->setDirection(osg::Vec3(0.35f, 0.35f, -1.0f));  // an oblique city sun
+    // Unit vector towards the sun in the Z-up world (+X east, +Y north).
+    double sunAz = osg::DegreesToRadians(sunAzimuth), sunEl = osg::DegreesToRadians(sunElevation);
+    osg::Vec3 sunDirToSun((float)(sin(sunAz) * cos(sunEl)), (float)(cos(sunAz) * cos(sunEl)),
+                          (float)sin(sunEl));
+    sunDirToSun.normalize();
+    light0->setColor(osg::Vec3(3.1f, 2.95f, 2.65f));  // a warm unobstructed day key
+    light0->setDirection(-sunDirToSun);               // direction the light travels
     light0->setDirectional(true);
     osg::ref_ptr<osg::Geode> lightGeode = new osg::Geode;
     lightGeode->addDrawable(light0.get());
@@ -621,21 +779,55 @@ int main(int argc, char** argv)
     // cubemaps posx.<ext> ... and would silently leave the sky black here)
     osgVerse::StandardPipelineParameters params(SHADER_DIR, SKYBOX_DIR + "barcelona.hdr");
     params.enableInstancing = furnInstancing;
+    // Cascades fitted to this distance keep street-scale shadow texels; see the
+    // --shadow-distance note above. 0 keeps the old scene-bound behaviour.
+    params.shadowMaxDistance = shadowDistance;
+    // A little world-space PCF radius: hard 0.06 m texel edges read as stair-stepped
+    // shadow boundaries on roofs and streets.
+    params.shadowFilterSize = 0.35f;
+    // IBL matching the visible atmosphere. The stock HDR is a street panorama
+    // with a strong blue sky, which turned every shaded facade and the park
+    // canopy blue; baking the same Preetham sky keeps ambient and key in the
+    // same colour world (the prefiltering stages then run from this image).
+    if (!noAtmosphereSky)
+    {
+        osg::Texture2D* env = createValdradaSkyEnvironment(sunDirToSun, skyGain);
+        if (env) { params.skyboxMap = env; params.skyboxIBL = NULL; }
+    }
 
     osg::ref_ptr<osgVerse::Pipeline> pipeline = new osgVerse::Pipeline;
     osg::ref_ptr<osg::Camera> postCamera = osgVerse::SkyBox::createSkyCamera();
     osgVerse::Pipeline::setPipelineMask(*postCamera, FORWARD_SCENE_MASK);
     root->addChild(postCamera.get());
 
-    osg::ref_ptr<osgVerse::SkyBox> skybox = new osgVerse::SkyBox(pipeline.get());
+    // Visible sky. The client uses the analytic Preetham dome for the day
+    // preset (three.js Sky), while the stock barcelona.hdr is a street-level
+    // panorama whose own buildings fill the horizon band. The atmosphere dome
+    // is therefore the default; the HDR stays loaded for IBL ambient light.
+    ValdradaSky skyDome;
     {
-        skybox->setSkyShaders(osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "skybox.vert.glsl"),
-                              osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "skybox.frag.glsl"));
-        if (params.skyboxMap.valid())
-            skybox->setEnvironmentMap(params.skyboxMap.get(), false);
-        else
-            skybox->setSkyColor(osg::Vec4ub(135, 180, 220, 255));  // fallback clear sky
-        postCamera->addChild(skybox.get());
+        if (!noAtmosphereSky && !noSky)
+        {
+            skyDome = createValdradaSky(pipeline.get(), SHADER_DIR, sunDirToSun, skyGain);
+            if (skyDome.node.valid())
+            {
+                root->addChild(skyDome.node);
+                OSG_NOTICE << "[Valdrada] atmosphere sky: azim = " << sunAzimuth
+                           << " deg, elev = " << sunElevation << " deg, gain = " << skyGain
+                           << std::endl;
+            }
+        }
+        if (!skyDome.node.valid() && !noSky)
+        {
+            osg::ref_ptr<osgVerse::SkyBox> skybox = new osgVerse::SkyBox(pipeline.get());
+            skybox->setSkyShaders(osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "skybox.vert.glsl"),
+                                  osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "skybox.frag.glsl"));
+            if (params.skyboxMap.valid())
+                skybox->setEnvironmentMap(params.skyboxMap.get(), false);
+            else
+                skybox->setSkyColor(osg::Vec4ub(135, 180, 220, 255));  // fallback clear sky
+            postCamera->addChild(skybox.get());
+        }
     }
 
     // Programmatic water surface (WS36 gradient-noise ripples + analytic sky
@@ -644,7 +836,7 @@ int main(int argc, char** argv)
     osg::Uniform* wt = NULL; osg::Uniform* we = NULL;
     if (!arguments.read("--no-water"))
     {
-        osg::Group* water = createValdradaWater(pipeline.get(), SHADER_DIR, wt, we);
+        osg::Group* water = createValdradaWater(pipeline.get(), SHADER_DIR, sunDirToSun, wt, we);
         if (water) { root->addChild(water); waterTime = wt; waterEye = we; }
     }
 
@@ -655,6 +847,11 @@ int main(int argc, char** argv)
         viewer.addEventHandler(new TileRangeHandler(viewer.getCamera(), rangeStubs, useFarMask));
     if (waterTime.valid())
         viewer.addEventHandler(new WaterTimeHandler(waterTime.get(), waterEye.get(), viewer.getCamera()));
+    if (skyDome.node.valid())
+        viewer.addEventHandler(new SkyFollowHandler(skyDome, viewer.getCamera()));
+    if (parkedCars > 0)
+        viewer.addEventHandler(new ParkedCarsHandler(root.get(), dataDir,
+            dataDir + "/../../public/models", cx, cy, parkedCars));
     viewer.addEventHandler(new osgViewer::StatsHandler);
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getOrCreateStateSet()));
@@ -731,7 +928,7 @@ int main(int argc, char** argv)
     if (arguments.read("--bloom")) params.enableBloom = true;
     if (arguments.read("--no-bloom")) params.enableBloom = false;
     if (arguments.read("--no-exposure")) params.enableExposure = false;
-    if (arguments.read("--no-sky")) { params.useDeferredSky = false; postCamera->removeChild(skybox.get()); }
+    if (noSky) params.useDeferredSky = false;
 
     // Match the three.js FOV and give the initial projection a sane near/far.
     // OSG's per-frame near/far calculation stays in charge: an application clamp
@@ -775,11 +972,13 @@ int main(int argc, char** argv)
             if (osg::Uniform* u = finalStage->getUniform("ColorBalanceMode")) u->set(1);
             if (osg::Uniform* u = finalStage->getUniform("VignetteRadius")) u->set(1.2f);
             if (osg::Uniform* u = finalStage->getUniform("VignetteDarkness")) u->set(0.06f);
-            // B: aerial perspective — 2km clear, 12km full haze, warm-grey sky tint.
+            // B: aerial perspective — clear to 2.5km, pale blue haze beyond, so
+            // distant boroughs and the sky's horizon meet instead of the old
+            // warm grey wash that also greyed out the analytic sky dome.
             if (osg::Uniform* u = finalStage->getUniform("FogDistance"))
-                u->set(osg::Vec2(2000.0f, 12000.0f));
+                u->set(osg::Vec2(2500.0f, 45000.0f));
             if (osg::Uniform* u = finalStage->getUniform("FogColor"))
-                u->set(osg::Vec3(0.72f, 0.70f, 0.66f));
+                u->set(osg::Vec3(0.60f, 0.70f, 0.84f));
         }
         // C: bloom + exposure — slightly higher threshold so only real lights
         // glow, stronger bloom, and a mild EV lift.
@@ -829,7 +1028,9 @@ int main(int argc, char** argv)
         root->addChild(shadow->getFrustumGeode());
     }
     osgVerse::LightModule* light = static_cast<osgVerse::LightModule*>(pipeline->getModule("Light"));
-    if (light) light->setMainLight(light0.get(), "Shadow");
+    if (light) { light->setMainLight(light0.get(), "Shadow"); light->setShadowMaxDistance(shadowDistance); }
+    if (light && shadowDistance > 0.0)
+        viewer.addEventHandler(new ShadowRangeHandler(light, viewer.getCamera(), shadowDistance));
 
     // Agent-mode automation: --agent (or --ai) --agent-frames N --agent-output PREFIX --agent-eye/center ...
     bool dumpRoadGraph = arguments.read("--dump-roadgraph");

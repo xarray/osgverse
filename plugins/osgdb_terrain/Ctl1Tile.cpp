@@ -2030,6 +2030,27 @@ namespace osgVerseCtl1
             (*ca)[i] = osg::Vec4(srgbToLinear(c[0] / 255.0f), srgbToLinear(c[1] / 255.0f),
                                  srgbToLinear(c[2] / 255.0f), c[3] / 255.0f);
         }
+        // Triangles sitting at sea level are the coarse skyline drawn over the
+        // harbour; the water plane hides their base, so they would float on the
+        // horizon as detached slabs. Drop them (the far carpet cull above uses
+        // the same threshold).
+        size_t kept = 0;
+        for (size_t i = 0; i + 2 < n; i += 3)
+        {
+            if ((*va)[i].z() < 1.2f && (*va)[i + 1].z() < 1.2f && (*va)[i + 2].z() < 1.2f) continue;
+            if (kept != i)
+            {
+                (*va)[kept] = (*va)[i]; (*va)[kept + 1] = (*va)[i + 1]; (*va)[kept + 2] = (*va)[i + 2];
+                (*ca)[kept] = (*ca)[i]; (*ca)[kept + 1] = (*ca)[i + 1]; (*ca)[kept + 2] = (*ca)[i + 2];
+            }
+            kept += 3;
+        }
+        if (kept < n)
+        {
+            OSG_INFO << "[Ctl1] far_city: dropped " << (n - kept) / 3 << " water-level triangles" << std::endl;
+            va->resize(kept); ca->resize(kept); n = kept;
+            if (n < 3) return NULL;
+        }
         osg::ref_ptr<osg::Vec3Array> na = new osg::Vec3Array(n);
         // flat per-face normals from the winding; same dangling-vertex guard as above
         for (size_t i = 0; i + 2 < n; i += 3)
@@ -2064,14 +2085,25 @@ namespace osgVerseCtl1
             for (int i = 0; i < n; ++i)
                 (*va)[j * n + i] = osg::Vec3((float)(ox + i * cell), (float)(-(oz + j * cell)),
                                              (float)(grid[j * n + i] - 0.5));
+        // The far ground covers the whole 2048m macro extent, including the
+        // rivers and the bay. Without this cull its carpet lies 3.5m ABOVE the
+        // sea plane, so every far tile paints grey concrete over the water out
+        // to the horizon. Open-water cells (all four corners at sea level) are
+        // dropped here and the water plane shows through instead.
         osg::ref_ptr<osg::DrawElementsUInt> de = new osg::DrawElementsUInt(GL_TRIANGLES);
+        unsigned int seaCells = 0;
         for (int j = 0; j < res; ++j)
             for (int i = 0; i < res; ++i)
             {
                 unsigned int vi = i + j * n;
+                float h = osg::maximum(osg::maximum(grid[vi], grid[vi + n]),
+                                       osg::maximum(grid[vi + 1], grid[vi + n + 1]));
+                if (h < 1.0f) { ++seaCells; continue; }
                 de->push_back(vi); de->push_back(vi + n); de->push_back(vi + 1);
                 de->push_back(vi + n); de->push_back(vi + n + 1); de->push_back(vi + 1);
             }
+        if (seaCells > 0)
+            OSG_INFO << "[Ctl1] far_ground: skipped " << seaCells << " open-water cells" << std::endl;
         osg::ref_ptr<osg::Geometry> geom = newGeometry();
         geom->setVertexArray(va.get()); geom->addPrimitiveSet(de.get());
         osg::Vec4 base = srgbToLinear(osg::Vec4(0.451f, 0.459f, 0.416f, 1.0f));  // #73756A far carpet

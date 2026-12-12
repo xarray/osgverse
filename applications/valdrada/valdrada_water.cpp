@@ -9,7 +9,7 @@
 #include <osgDB/ReadFile>
 
 osg::Group* createValdradaWater(osgVerse::Pipeline* pipeline,
-                                const std::string& shaderDir,
+                                const std::string& shaderDir, const osg::Vec3& sunDirToSun,
                                 osg::Uniform*& timeUniform, osg::Uniform*& eyeUniform)
 {
     osg::Shader* vs = osgDB::readShaderFile(osg::Shader::VERTEX, shaderDir + "water.vert.glsl");
@@ -47,7 +47,7 @@ osg::Group* createValdradaWater(osgVerse::Pipeline* pipeline,
     ss->addUniform(new osg::Uniform("fogDensity", 0.00011f));
     ss->addUniform(new osg::Uniform("rv35", 1.0f));
     ss->addUniform(new osg::Uniform("fogColor", osg::Vec3(0.72f, 0.70f, 0.66f)));
-    ss->addUniform(new osg::Uniform("sunDir", osg::Vec3(-0.5f, -0.3f, 0.7f)));
+    ss->addUniform(new osg::Uniform("sunDir", sunDirToSun));
     ss->addUniform(new osg::Uniform("sunColor", osg::Vec3(1.0f, 0.95f, 0.85f)));
     ss->addUniform(new osg::Uniform("skyAmbient", osg::Vec3(0.20f, 0.30f, 0.38f)));
     eyeUniform = new osg::Uniform("eyeWorld", osg::Vec3(0.0f, 0.0f, 0.0f));

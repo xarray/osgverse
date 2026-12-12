@@ -641,15 +641,21 @@ namespace osgVerse
 
         double shadowDistance = zf - zn;
         if (shadowDistance <= 0.01) return;  // state not prepared? we have to quit then
-        if (_dirtyReference && !_retainLightPos)
+        if (!_retainLightPos)
         {
-            // Recalculate light-space matrix
+            // Recalculate light-space matrix. It is centred on the CAMERA, not on
+            // the scene bounds: a city scene reaches 100 km across (the sea plane
+            // plus the tile stubs), so a light camera placed relative to that
+            // centre sits kilometres away from the region the cascades actually
+            // cover and clips every caster out of the shadow map. Following the
+            // eye keeps the light rig around what is being shadowed.
             osg::Vec3d eye, center, up, dir; osg::BoundingSphered bs;
             _lightInputMatrix.getLookAt(eye, center, up, shadowDistance);
             dir = center - eye; dir.normalize();
-
-            for (size_t i = 0; i < _referencePoints.size(); ++i) bs.expandBy(_referencePoints[i]);
-            center = bs.center(); eye = center - dir * shadowDistance;
+            if (dir.length2() < 0.25)
+                dir = _lightDirectionWorld * -1.0;  // degenerate input: fall back to the sun
+            center = viewInv.getTrans();
+            eye = center - dir * (shadowDistance + 1000.0);
             _lightMatrix = osg::Matrix::lookAt(eye, center, up); _dirtyReference = false;
         }
 
@@ -665,10 +671,14 @@ namespace osgVerse
         // instead of at the light position (0.0). Shadow maps are stored in half-float
         // textures, so a tighter depth range directly means better depth precision and less
         // shadow acne. Reference points bound the whole scene, so no caster gets clipped here
+        // A directional light rig is pulled back behind the eye (see above), so
+        // the near plane can sit at the light itself; a retained/point light rig
+        // still fits it to the reference bounds.
         double zNearTotal = 0.0; osg::BoundingBoxd refBB;
         for (size_t i = 0; i < _referencePoints.size(); ++i)
             refBB.expandBy(_referencePoints[i] * _lightMatrix);
-        if (!_referencePoints.empty()) zNearTotal = osg::maximum(0.0, -refBB.zMax());
+        if (_retainLightPos && !_referencePoints.empty())
+            zNearTotal = osg::maximum(0.0, -refBB.zMax());
 
         // CSM split: practical split scheme, mixing logarithmic and uniform partitioning:
         // a pure logarithmic split gives too little resolution to distant cascades
