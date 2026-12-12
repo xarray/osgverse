@@ -11,7 +11,7 @@
 #### 更新说明（2026-12-12，KTX2 BasisU 前置校验与回归测试）
 - **问题**：issue `ICVZGJ` 指出 `LoadTextureKTX.cpp` 未检查 KTX2 超级压缩/格式前提。当前确认仍存在：`saveImageToKtx()` 只判断 `useBASISU && !compressed`，没有校验 `supercompressionScheme`、`isCompressed`、component 大小和 `vkFormat` 白名单；压缩失败只打印通用日志，之后仍继续写出未压缩 KTX2。
 - **修复**：新增 `validateKtx2BasisEncoding()`，要求 `KTX_SS_NONE`、非块压缩、8-bit component、合法 component 数且 `vkFormat` 为 `R8/RG8/RGB8/RGBA8` 的 UNORM/SRGB；压缩前失败返回 `NULL`，压缩失败也销毁并返回失败，不再静默写未压缩文件。1D 纹理按 KTX 编码器惯例提升为 2D。读取端 `ktxTexture2_TranscodeBasis` 失败时打印 `ktxErrorString`、supercompression scheme 和 VkFormat，并返回 `NULL`。
-- **测试**：新增 `tests/ktx_test.cpp` 与 `osgVerse_Test_KTX`（ctest smoke;io）：RGBA8 + BasisU 保存/转码往返、RGBA16 + BasisU 明确拒绝、RGBA8_SNORM 拒绝、RGBA16 关闭 BasisU 仍可写未压缩 KTX2。`ctest -C RelWithDebInfo -R osgVerse_Test_KTX` 通过。
+- **测试**：新增 `tests/misc/ktx_test.cpp` 与 `osgVerse_Test_KTX`（ctest smoke;io）：RGBA8 + BasisU 保存/转码往返、RGBA16 + BasisU 明确拒绝、RGBA8_SNORM 拒绝、RGBA16 关闭 BasisU 仍可写未压缩 KTX2。`ctest -C RelWithDebInfo -R osgVerse_Test_KTX` 通过。
 
 #### 更新说明（2026-12-12，Valdrada 地标高保真 LOD 与量化 GLB）
 - **量化 GLB**：`LoaderGLTF` 补齐 `KHR_mesh_quantization`，POSITION/NORMAL/TANGENT/TEXCOORD 支持 normalized int8/uint8/int16/uint16（以及 float），并与 `EXT_meshopt_compression` 解码 buffer 配合。`liberty_statue_l3.glb` 的转换结果从 636B 空壳变为 199KB 完整场景，不再出现 unsupported attribute 警告。
@@ -23,7 +23,7 @@
 #### 更新说明（2026-12-12，AgentUtilities 补强与测试基线第一期）
 - **评估结论**：原 `pipeline/UtilitiesAgent.cpp` 只能"跑 N 帧、截图、退出"，对 AI/CI 是黑盒——`flush()` 不回报成功与否、宿主进程没有结果/退出码、无法区分"超时"与"截图失败"、一次进程只能截一张图（跨进程 A/B 会被缓存/窗口状态干扰）。
 - **AgentUtilities 补强**（`pipeline/Utilities.h`、`UtilitiesAgent.cpp`）：①`AgentOptions` + `parseAgentOptions()`/`applyAgentOptions()` 拆分解析与接管 viewer，`configureViewerForAgent()` 保持原语义作为组合入口；②`AgentRunState`/`getAgentRunState()`/`getAgentExitCode()`（0 正常、1 截图失败、2 超时）；③`writeAgentReport()` 输出 JSON（exitReason/framesRendered/failedSnapshots/seconds/snapshots）；④`--agent-shots "60:c;120:e"` 单进程多截图 A/B；⑤`--agent-timeout SEC`；⑥`--agent-report FILE`；⑦`flush()` 记录写入文件与失败数（`getWrittenFiles()`/`getFailedCount()`）。viewer/valdrada/Game_Tetris3D/sdl_es_viewer/cloud_rendering_test 改为 `return getAgentExitCode()`。
-- **测试基线（第一期）**：新增 `tests/verse_test_utils.h`（`--out`/`--data`/`check()`/`RESULT` 行/skip=77）；`ADD_VERSE_TEST` 增加 `SKIP_RETURN_CODE 77` 与 `VERSE_TEST_DATA_DIR=<source>/tests/data`、`VERSE_TEST_OUT_DIR=<build>/Testing/artifacts/<name>`；`tests/data/` 首次入库（README 规则表 + `vector/cities.geojson`）；新增 `osgVerse_Test_IO_roundtrip`（osgb/osgt/osg 往返 78 断言 + geojson 夹具走通 reader 管线，标签 `smoke;io`）与 `osgVerse_Test_Agent_Utilities`（选项解析/接管/退出码映射/JSON 报告，42 断言，标签 `smoke`）。
+- **测试基线（第一期）**：新增 `readerwriter/Utilities.h`（`--out`/`--data`/`check()`/`RESULT` 行/skip=77）；`ADD_VERSE_TEST` 增加 `SKIP_RETURN_CODE 77` 与 `VERSE_TEST_DATA_DIR=<source>/assets`、`VERSE_TEST_OUT_DIR=<build>/Testing/artifacts/<name>`；`assets/tests/` 首次入库（README 规则表）与首个夹具 `WorldCities.geojson`（现位于 `assets/models/VectorData/`）；新增 `osgVerse_Test_IO_roundtrip`（osgb/osgt/osg 往返 78 断言 + geojson 夹具走通 reader 管线，标签 `smoke;io`）与 `osgVerse_Test_Agent_Utilities`（选项解析/接管/退出码映射/JSON 报告，42 断言，标签 `smoke`）。
 - **格式差异（用例中已注明）**：`.osg` 经典 ASCII 不保存 user value，且纹理只写 `file <name>`、不内嵌图像，因此该格式只比较场景图本身；`.osgb`/`.osgt` 断言全部保留。
 - **顺手修掉的两个实际缺陷**（跑真实 agent 流程时暴露）：①`--agent-size` 原来在 realize() 前设置 viewport，被流水线各 stage 相机覆盖，截图仍是桌面分辨率（2560x1600）而画面缩在角落——现改为首帧真正 resize 窗口（自动找主相机或最后一个带窗口的 slave），实测得到 320x240；②`ScreenSnapshotCallback` 改为按相机 viewport 回读（原来按窗口 traits），截图尺寸与实际渲染区域一致。
 - **验证**：compat_x64 构建 `osgVersePipeline`、`osgVerse_Viewer`、`osgVerse_Test_Cloud_Rendering` 与两个新用例；`ctest -C Release -L smoke` 12/12 通过、`-L io` 1/1 通过；真实 agent 运行（cloud_rendering_test）验证单张、`--agent-shots "10:c;25"` 双 shot（4 张图）、`--agent-timeout 2`（exit=2 + JSON timedOut）与 `--agent-report`。
@@ -31,7 +31,7 @@
 
 #### 更新说明（2026-12-12，OGC 网络服务插件）
 - 新增 `plugins/osgdb_ogc`（目标 `osgdb_verse_ogc`，伪扩展名 `verse_ogc`）：先解析服务元数据再逐瓦片生成请求，覆盖 WMS 1.1.1/1.3.0、WMTS 1.0.0（KVP + RESTful 模板）、OGC API Tiles/Maps/Features。金字塔按服务声明的 TileMatrix 驱动（GIBS `EPSG4326` 那种 2x1/3x2/5x3 的非 2^z 网格也能对齐），几何仍由 `TileCallback` 生成，未引入新第三方库（rapidxml + picojson + libhv）。
-- 新增 `tests/ogc_service_test.cpp`（`osgVerse_Test_OGC`）：能力文档 → 建瓦片 → 统计带纹理的 drawable，支持 `--dump-only / --view / --snapshot / --caps（离线容量文档）/ --options`。实测通过：demo.mapserver.org（WMS 1.1.1/1.3.0）、gibs.earthdata.nasa.gov（WMTS 3857 与 4326）、demo.pygeoapi.io（OGC API Tiles→MVT 栅格化、Features→GeoJSON）。
+- 新增 `tests/ogc_service_example.cpp`（`osgVerse_Test_OGC`）：能力文档 → 建瓦片 → 统计带纹理的 drawable，支持 `--dump-only / --view / --snapshot / --caps（离线容量文档）/ --options`。实测通过：demo.mapserver.org（WMS 1.1.1/1.3.0）、gibs.earthdata.nasa.gov（WMTS 3857 与 4326）、demo.pygeoapi.io（OGC API Tiles→MVT 栅格化、Features→GeoJSON）。
 - `readerwriter/MimeTypes.cpp` 增加 `application/vnd.mapbox-vector-tile → mvt` 映射：web 插件之前按 Content-Type 找不到矢量瓦片插件（pmtiles 的 MVT 路径也受此影响）。
 - 未实现部分（WFS/GML、WCS/GeoTIFF、自有瓦片对象、服务端、OGC API 其余部分）已按优先级拆到 `TODO_cn.md` 待办表的新增行；WFS/WCS 目前由测试程序明确提示"计划中"，不会伪装成功。
 - 排障要点见 AGENTS.md "OGC 网络地图服务（osgdb_ogc）" 一节（OSG_NOTICE 必须 `std::endl`、rapidxml 用破坏性解析、WMS 1.3.0 BBOX 轴序、GIBS 粗层矩阵外溢等）。
@@ -46,7 +46,7 @@
   --dump-only`（net）。用法 `ctest -C Release -L smoke`；VS 多配置生成器不带 `-C` 时用例退化为
   NOT_AVAILABLE 且 `-L` 匹配不到（踩过一次）。CI 矩阵（编译器×平台）仍未接。
 - **P1.0 NodeSelector 遮挡**：辅助根补 `Depth(ALWAYS, writeMask=false)` + 晚 render bin，见该行备注；
-  新增 `tests/node_selector_test.cpp` 锁定状态，`osgVerse_Viewer`/`osgVerse_SceneEditor` 已重新链接
+  新增 `tests/misc/node_selector_test.cpp` 锁定状态，`osgVerse_Viewer`/`osgVerse_SceneEditor` 已重新链接
   （`osgVersePipeline` 是静态库，改它必须重链所有引用它的可执行程序）。
 - **TODO 复核**：三条已完成的条目从待办表移入「历史完成项」——MicroStation DGN（2026-12-03 已接通，
   `supportsExtension("dgn")` + `acceptsExtension` 分派 + `dgn → verse_bim` 别名）、EVSM/PCSS（PCSS 的
@@ -69,9 +69,9 @@
 #### 更新说明（2026-12-12，PBR 贴图顺序与点云查询修复）
 - **P2.0 osgdb_pbrlayout**：`applyToImageORM()` 用 GL_RGB32F 分配却按字节写入、且源/目标 stride 混用，
   ORM 贴图实际是垃圾数据；改为 8 位 RGB 目标 + 按各自 stride 拷贝全部 `range[1]` 个分量，未提供源的
-  通道置 1.0。`parse()` 对奇数长度参数串加了边界判断。新增 `tests/pbr_layout_test.cpp`（写入→按布局
+  通道置 1.0。`parse()` 对奇数长度参数串加了边界判断。新增 `tests/misc/pbr_layout_test.cpp`（写入→按布局
   伪扩展名读回→断言 R/G/B 通道与全像素一致），覆盖"打包源 O1R1M1"与"分离源 O1,R1,M1"两种布局。
-- **P3.1 modeling**：新增 `tests/modeling_helpers_test.cpp`，覆盖 MathExpression 与 PointCloudQuery。
+- **P3.1 modeling**：新增 `tests/misc/modeling_helpers_test.cpp`，覆盖 MathExpression 与 PointCloudQuery。
   顺带修了 PointCloudQuery 三个真实缺陷：KdTree `findNearest` 忽略 `knnSearch()` 返回值（按 maxResults
   遍历未初始化索引，越界）且返回平方距离；RTree `findNearest` 返回分支矩形平方距离、`NNSearch` 不剪枝
   使 maxDistance 失效、结果未排序；KdTree `radiusSearch` 未把半径平方化。两模式现已统一为"真实距离、
@@ -174,9 +174,9 @@
 
 | 模块 | 所属库 | 类型 | 完成情况 | 优先级 | 具体内容描述 | 备注 |
 |---|---|---|---|---|---|---|
-| 插件 | osgdb_pbrlayout | 除虫 | 100% | - | 伪插件自动替换 PBR 贴图顺序 | 已完成（2026-12-12）：① `applyToImageORM()` 原来把 GL_RGB32F 图像当字节数组写，且源/目标步长混用（源 RGBA 4 分量、目标 RGB），实际产出垃圾；现改为 8 位 RGB8 目标、按各自 stride 拷贝 `range[1]` 个分量（不再只取 1 个），未提供源的通道留 1.0（glTF 缺省值），非 8 位源跳过并告警；② `parse()` 循环条件改 `j + 1 < p.length()`，奇数长度参数串不再读终止符。新增 `tests/pbr_layout_test.cpp`：写入带纹理的场景 → 经 `xxx.osgb.O1R1M1.pbrlayout` / `O1,R1,M1` 读回，断言 unit-3 ORM 为 8 位 RGB 且 R/G/B = O/R/M，两种布局（打包源与分离源）与全像素一致性均通过 |
-| 例程 | modeling | 新增 | 100% | - | MathExpression 数学表达式解析求值测试 | 已完成（2026-12-12）：`tests/modeling_helpers_test.cpp` 覆盖运算优先级、变量代入（按引用绑定的变量改值后生效）、sqrt/sin/cos、非法表达式返回 ok=false |
-| 例程 | modeling | 新增 | 100% | - | PointCloudQuery 点云查询测试 | 已完成（2026-12-12）：`tests/modeling_helpers_test.cpp` 覆盖 RTree / KdTree 两模式的 findNearest（排序、maxDistance、maxResults）、findInRadius、findInPolytope。修了两处真 bug：① KdTree 的 findNearest 忽略 `knnSearch()` 返回值、按 maxResults 遍历未初始化索引（越界读），且返回的是平方距离；② RTree 的 findNearest 返回分支矩形间的平方距离、NNSearch 不剪枝导致 maxDistance 形同虚设、结果未排序——现两模式统一返回真实距离、按距离排序并遵守 maxResults；③ KdTree 的 radiusSearch 改传 radius²（nanoflann 用平方距离） |
+| 插件 | osgdb_pbrlayout | 除虫 | 100% | - | 伪插件自动替换 PBR 贴图顺序 | 已完成（2026-12-12）：① `applyToImageORM()` 原来把 GL_RGB32F 图像当字节数组写，且源/目标步长混用（源 RGBA 4 分量、目标 RGB），实际产出垃圾；现改为 8 位 RGB8 目标、按各自 stride 拷贝 `range[1]` 个分量（不再只取 1 个），未提供源的通道留 1.0（glTF 缺省值），非 8 位源跳过并告警；② `parse()` 循环条件改 `j + 1 < p.length()`，奇数长度参数串不再读终止符。新增 `tests/misc/pbr_layout_test.cpp`：写入带纹理的场景 → 经 `xxx.osgb.O1R1M1.pbrlayout` / `O1,R1,M1` 读回，断言 unit-3 ORM 为 8 位 RGB 且 R/G/B = O/R/M，两种布局（打包源与分离源）与全像素一致性均通过 |
+| 例程 | modeling | 新增 | 100% | - | MathExpression 数学表达式解析求值测试 | 已完成（2026-12-12）：`tests/misc/modeling_helpers_test.cpp` 覆盖运算优先级、变量代入（按引用绑定的变量改值后生效）、sqrt/sin/cos、非法表达式返回 ok=false |
+| 例程 | modeling | 新增 | 100% | - | PointCloudQuery 点云查询测试 | 已完成（2026-12-12）：`tests/misc/modeling_helpers_test.cpp` 覆盖 RTree / KdTree 两模式的 findNearest（排序、maxDistance、maxResults）、findInRadius、findInPolytope。修了两处真 bug：① KdTree 的 findNearest 忽略 `knnSearch()` 返回值、按 maxResults 遍历未初始化索引（越界读），且返回的是平方距离；② RTree 的 findNearest 返回分支矩形间的平方距离、NNSearch 不剪枝导致 maxDistance 形同虚设、结果未排序——现两模式统一返回真实距离、按距离排序并遵守 maxResults；③ KdTree 的 radiusSearch 改传 radius²（nanoflann 用平方距离） |
 | 插件 | osgdb_bim | 除虫 | 100% | - | 打通 MicroStation DGN 读取 | 2026-12-12 复核：`ReaderWriterBIM` 已 `supportsExtension("dgn")` 并在 `acceptsExtension` 中分派（V8 复合文件 / 旧 V7 ISFF），`pipeline/Utilities.cpp` 也注册了 `dgn → verse_bim` 别名，原 TODO 描述的缺口不存在 |
 | 渲染 | pipeline | 优化 | 100% | - | ShadowModule 支持 EVSM/PCSS 软阴影 | EVSM 与 blur 链早已实现；PCSS 已完成（2026-11-24）：`shadowing.module.glsl` 的 `ShadowPoissonRadius` 分支做 blocker search（8 tap + IGN 旋转）并按 blocker-接收者距离张开采样盘，`--shadow-blur W` 即光源世界尺寸，级联光空间深度为 NDC[-1,1]，距离换算用 |ndc差|*range/2 |
 | 渲染 | pipeline | 新增 | 100% | - | Forward 输出接入后处理链（色调映射/曝光） | 已完成（2026-11-24）：`Pipeline.cpp:1290-1292` 给 forward StateSet 绑定 `ExposureBuffer` 并置 `ForwardExposureEnabled=1`，`assets/shaders/forward/std_forward_render.frag.glsl:190-198` 按 log2 曝光 + ACES 输出，与 deferred 亮度可比；`ExposureController::setForwardExposureEnabled` 提供运行时开关 |

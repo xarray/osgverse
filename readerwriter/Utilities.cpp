@@ -1313,3 +1313,119 @@ bool MultiModelClient::notifyShmServer(const std::string& shm_name, bool bidirec
         { OSG_NOTICE << "[MultiModelClient] " << resp->body << std::endl; }
     return true;
 }
+
+namespace osgVerse
+{
+    namespace Test
+    {
+        std::string envString(const char* name)
+        {
+            const char* value = std::getenv(name);
+            return value ? std::string(value) : std::string();
+        }
+
+        bool makeDirectories(const std::string& path)
+        {
+            if (path.empty() || osgDB::fileExists(path)) return true;
+            std::string current;
+            for (size_t i = 0; i < path.size(); ++i)
+            {
+                char c = path[i];
+                bool separator = (c == '/' || c == '\\');
+                if (separator && !current.empty() && current[current.size() - 1] != ':')
+                {
+                    if (!osgDB::fileExists(current)) osgDB::makeDirectory(current);
+                }
+                current += c;
+            }
+            if (!osgDB::fileExists(current)) osgDB::makeDirectory(current);
+            return osgDB::fileExists(path);
+        }
+
+        bool readFile(const std::string& file, std::string& content)
+        {
+            std::ifstream in(file.c_str(), std::ios::in | std::ios::binary);
+            if (!in.is_open()) return false;
+            std::ostringstream buffer; buffer << in.rdbuf();
+            content = buffer.str();
+            return true;
+        }
+
+        Context::Context(const std::string& testName)
+        :   _name(testName), _checks(0), _failures(0), _verbose(false), _finished(false)
+        {
+            _outDir = envString("VERSE_TEST_OUT_DIR");
+            if (_outDir.empty()) _outDir = "verse_test_out/" + _name;
+            _dataDir = envString("VERSE_TEST_DATA_DIR");
+        }
+
+        void Context::parse(osg::ArgumentParser& arguments)
+        {
+            std::string value;
+            if (arguments.read("--out", value)) _outDir = value;
+            if (arguments.read("--data", value)) _dataDir = value;
+            _verbose = arguments.read("--verbose") || arguments.read("-v");
+            makeDirectories(_outDir);
+        }
+
+        std::string Context::fixture(const std::string& relative, bool required)
+        {
+            if (!_dataDir.empty())
+            {
+                std::string file = _dataDir + "/" + relative;
+                if (osgDB::fileExists(file)) return file;
+            }
+            if (required)
+            {
+                check(false, "fixture exists: " + relative + " (data dir: '" +
+                             (_dataDir.empty() ? std::string("<unset>") : _dataDir) +
+                             "', run via ctest or pass --data)");
+            }
+            return std::string();
+        }
+
+        std::string Context::output(const std::string& file)
+        {
+            makeDirectories(_outDir);
+            return _outDir + "/" + file;
+        }
+
+        void Context::check(bool ok, const std::string& what)
+        {
+            ++_checks;
+            if (!ok) ++_failures;
+            std::cout << (ok ? "[ OK ] " : "[FAIL] ") << what << std::endl;
+        }
+
+        void Context::checkEqual(int actual, int expected, const std::string& what)
+        {
+            std::ostringstream oss;
+            oss << what << " (expected " << expected << ", got " << actual << ")";
+            check(actual == expected, oss.str());
+        }
+
+        void Context::note(const std::string& text)
+        {
+            std::cout << "[INFO] " << text << std::endl;
+        }
+
+        int Context::finish()
+        {
+            if (_finished) return _failures > 0 ? 1 : 0;
+            _finished = true;
+            if (_failures > 0)
+                std::cout << "RESULT " << _name << " FAIL " << _checks << " " << _failures
+                          << std::endl;
+            else
+                std::cout << "RESULT " << _name << " PASS " << _checks << std::endl;
+            return _failures > 0 ? 1 : 0;
+        }
+
+        int Context::skip(const std::string& reason)
+        {
+            std::cout << "SKIP " << _name << ": " << reason << std::endl;
+            _finished = true;
+            return kSkipReturnCode;
+        }
+    }
+}

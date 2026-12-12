@@ -1,6 +1,6 @@
 # PagedLOD 切块工具（paging_lod_test）使用说明
 
-`osgVerse_Test_Paging_Lod`（源码 `tests/paging_lod_test.cpp`）把切块、LOD 生成、
+`osgVerse_Test_Paging_Lod`（源码 `tests/paging_lod_example.cpp`）把切块、LOD 生成、
 校验、数据库导入和查看合并到一个可执行文件里。本文按“日常用法 → 数据库 →
 MongoDB 插件实现细节 → 排错”的顺序说明。
 

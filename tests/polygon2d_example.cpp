@@ -46,7 +46,7 @@ int main(int argc, char** argv)
     polygonClip.push_back(osgVerse::PointType2D(osg::Vec2d(77, 8), 2));
     polygonClip.push_back(osgVerse::PointType2D(osg::Vec2d(52, 100), 3));
     polygonClip.push_back(osgVerse::PointType2D(osg::Vec2d(19, 12), 4));
-    
+
     std::vector<osgVerse::PointList2D> offsetResults =
         osgVerse::GeometryAlgorithm::expandPolygon2D(polygon0, -7.0);
     std::vector<osgVerse::PointList2D> clippedResults =

@@ -15,19 +15,18 @@
 
 #include <readerwriter/Utilities.h>
 #include <pipeline/Utilities.h>
-#include "verse_test_utils.h"
 
 static std::string readText(const std::string& file)
 {
     std::string text;
-    verse_test::readFile(file, text);
+    osgVerse::Test::readFile(file, text);
     return text;
 }
 
 static bool contains(const std::string& text, const std::string& what)
 { return text.find(what) != std::string::npos; }
 
-static void testMultiShotParsing(verse_test::Context& ctx)
+static void testMultiShotParsing(osgVerse::Test::Context& ctx)
 {
     const char* rawArgs[] = { "agent_test", "--agent", "--agent-frames", "5", "--agent-output",
         "out/shot", "--agent-keys", "c,99", "--agent-size", "320", "240", "--agent-eye", "1", "2",
@@ -63,7 +62,7 @@ static void testMultiShotParsing(verse_test::Context& ctx)
     ctx.check(arguments.argc() == 1, "multi-shot: every agent option is consumed");
 }
 
-static void testClassicParsing(verse_test::Context& ctx)
+static void testClassicParsing(osgVerse::Test::Context& ctx)
 {
     const char* rawArgs[] = { "agent_test", "--ai", "--agent-frames", "5",
                               "--agent-keys", "c,s" };
@@ -83,7 +82,7 @@ static void testClassicParsing(verse_test::Context& ctx)
     ctx.check(arguments.argc() == 1, "classic: every agent option is consumed");
 }
 
-static void testDisabledParsing(verse_test::Context& ctx)
+static void testDisabledParsing(osgVerse::Test::Context& ctx)
 {
     const char* rawArgs[] = { "agent_test", "--agent-eye", "1", "1", "1" };
     int count = (int)(sizeof(rawArgs) / sizeof(rawArgs[0]));
@@ -97,7 +96,7 @@ static void testDisabledParsing(verse_test::Context& ctx)
     ctx.check(osgVerse::getAgentExitCode() == 0, "disabled: exit code stays 0");
 }
 
-static void testApplyOptions(verse_test::Context& ctx)
+static void testApplyOptions(osgVerse::Test::Context& ctx)
 {
     osg::ref_ptr<osgViewer::View> view = new osgViewer::View;
 
@@ -132,7 +131,7 @@ static void testApplyOptions(verse_test::Context& ctx)
               "apply: disabled options are ignored");
 }
 
-static void testExitCodeMapping(verse_test::Context& ctx)
+static void testExitCodeMapping(osgVerse::Test::Context& ctx)
 {
     osgVerse::AgentRunState& state = osgVerse::getAgentRunState();
     state = osgVerse::AgentRunState();
@@ -154,7 +153,7 @@ static void testExitCodeMapping(verse_test::Context& ctx)
     ctx.check(osgVerse::getAgentExitCode() == 0, "exit: disabled run maps to 0");
 }
 
-static void testReport(verse_test::Context& ctx)
+static void testReport(osgVerse::Test::Context& ctx)
 {
     osgVerse::AgentRunState state;
     state.enabled = true; state.captureRequested = true; state.captureDone = true;
@@ -182,7 +181,7 @@ static void testReport(verse_test::Context& ctx)
 int main(int argc, char** argv)
 {
     osg::ArgumentParser arguments = osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
-    verse_test::Context ctx("agent_utilities");
+    osgVerse::Test::Context ctx("agent_utilities");
     ctx.parse(arguments);
 
     ctx.note("artifacts: " + ctx.outputDir());

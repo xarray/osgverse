@@ -4,6 +4,7 @@
 #include <osg/Transform>
 #include <osg/Geometry>
 #include <osg/Camera>
+#include <osg/ArgumentParser>
 #include <osgDB/ReaderWriter>
 #ifdef __EMSCRIPTEN__
 #   include <emscripten/fetch.h>
@@ -17,6 +18,9 @@ extern void emscripten_advance();
 #include <queue>
 #include <set>
 #include <mutex>
+#include <sstream>
+#include <string>
+#include <vector>
 
 #ifndef GL_ARB_texture_rg
 #define GL_RG                             0x8227
@@ -542,6 +546,56 @@ namespace osgVerse
 
     /** Setup KTX trancoding flags */
     OSGVERSE_RW_EXPORT void setReadingKtxFlag(ReadingKtxFlag flag, int value);
+
+    /** Small helpers shared by the headless CTest programs. They are kept in the
+        readerwriter library so test sources do not need a private test-header. */
+    namespace Test
+    {
+        static const int kSkipReturnCode = 77;
+
+        OSGVERSE_RW_EXPORT std::string envString(const char* name);
+        OSGVERSE_RW_EXPORT bool makeDirectories(const std::string& path);
+        OSGVERSE_RW_EXPORT bool readFile(const std::string& file, std::string& content);
+
+        /** Per-test context: fixture/output paths, assertions and the RESULT line. */
+        class OSGVERSE_RW_EXPORT Context
+        {
+        public:
+            explicit Context(const std::string& testName);
+
+            /** Consume --out/--data/--verbose after globalInitialize(). */
+            void parse(osg::ArgumentParser& arguments);
+            const std::string& name() const { return _name; }
+            const std::string& outputDir() const { return _outDir; }
+            const std::string& dataDir() const { return _dataDir; }
+
+            std::string fixture(const std::string& relative, bool required = true);
+            std::string output(const std::string& file);
+
+            void check(bool ok, const std::string& what);
+            void checkEqual(int actual, int expected, const std::string& what);
+
+            template<typename T>
+            void checkEqual(const T& actual, const T& expected, const std::string& what)
+            {
+                bool ok = (actual == expected);
+                if (!_verbose && ok) { check(true, what); return; }
+                std::ostringstream oss;
+                oss << what << " (expected '" << expected << "', got '" << actual << "')";
+                check(ok, oss.str());
+            }
+
+            void note(const std::string& text);
+            int failures() const { return _failures; }
+            int finish();
+            int skip(const std::string& reason);
+
+        protected:
+            std::string _name, _outDir, _dataDir;
+            int _checks, _failures;
+            bool _verbose, _finished;
+        };
+    }
 }
 
 #endif

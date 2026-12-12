@@ -538,6 +538,12 @@ IF(OSG_BUILD_INCLUDE_DIR)
     ADD_DEFINITIONS(-DOSGPLUGIN_PREFIX="${INSTALL_PLUGINDIR}")
 ENDIF(OSG_BUILD_INCLUDE_DIR)
 
+# Plugins are also staged into the build tree in install layout (see NEW_PLUGIN), so headless
+# tests and examples run from the build tree find them without an install step
+IF(INSTALL_PLUGINDIR)
+    SET(VERSE_PLUGIN_STAGE_DIR "${PROJECT_BINARY_DIR}/bin")
+ENDIF()
+
 ######################################### Optional Dependencies
 MESSAGE(STATUS "[osgVerse] Automatically Search for Dependencies in ${THIRDPARTY_ROOT}...")
 FIND_PACKAGE(Python3 COMPONENTS Development)

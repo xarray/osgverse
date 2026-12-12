@@ -374,7 +374,7 @@ build_bim_leaf_lod(tile, ratio=0.5):
   - 可选导出期简化：`maxTrianglesPerContent` + `simplifyContentRatio`（默认关闭）
 - 读取端属性回填：`readerwriter/Utilities.cpp`
   - 每个 tile 一份共享 `BatchTable`，构件只存 `BatchId`，按需物化到 UserData
-- 常用命令（`tests/paging_lod_test.cpp`）：
+- 常用命令（`tests/paging_lod_example.cpp`）：
 
 ```bash
 # 读取 BIM（保留属性）→ 切块 → 直接导出 3D Tiles（batch table 一起写出）

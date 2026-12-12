@@ -9,7 +9,6 @@
 #include <iostream>
 #include <sstream>
 #include <vector>
-#include "verse_test_utils.h"
 
 static osg::ref_ptr<osg::Image> makeImage(int width, int height, GLint internalFormat,
                                           GLenum pixelFormat, GLenum dataType)
@@ -48,7 +47,7 @@ int main(int argc, char** argv)
 {
     osg::ArgumentParser arguments =
         osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
-    verse_test::Context ctx("ktx");
+    osgVerse::Test::Context ctx("ktx");
     ctx.parse(arguments);
 
     // RGBA8 is a valid BasisU input; save/transcode must round-trip without GL.

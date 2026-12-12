@@ -139,10 +139,12 @@ osgVerse/
 │   ├── osgdb_ffmpeg/          # Video support
 │   └── ...
 │
-├── tests/                      # Test applications
-│   ├── pipeline_test.cpp      # Pipeline testing
-│   ├── shadow_test.cpp        # Shadow testing
-│   ├── physics_basic_test.cpp # Physics testing
+├── tests/                      # Test applications and examples
+│   ├── pipeline_example.cpp      # Pipeline testing (NEW_EXAMPLE, *_example.cpp)
+│   ├── shadow_example.cpp        # Shadow testing
+│   ├── physics_basic_example.cpp # Physics testing
+│   ├── misc/                     # NEW_TEST programs (*_test.cpp) and unregistered leftovers
+│   ├── deprecated/               # Legacy tests behind VERSE_BUILD_DEPRECATED_TESTS
 │   └── ...
 │
 ├── applications/               # Main applications
@@ -330,14 +332,14 @@ private:
 ### Test Organization
 Tests are in `tests/` directory and categorized as:
 
-**Regular Tests (NEW_TEST):**
+**Regular Tests (NEW_TEST, `tests/misc/*_test.cpp`):**
 - `osgVerse_Test_Compressing` - KTX/Draco compression
 - `osgVerse_Test_Thread` - Marl task scheduler
 - `osgVerse_Test_Volume_Rendering` - Volume rendering methods
 - `osgVerse_Test_Auto_LOD` - Geometry merging/optimization
 - `osgVerse_Test_Sky_Box` - Skybox and atmosphere
 
-**Examples (NEW_EXAMPLE):**
+**Examples (NEW_EXAMPLE, `tests/*_example.cpp`):**
 - `osgVerse_Test_Pipeline` - Basic pipeline usage
 - `osgVerse_Test_Shadow` - Shadow algorithms
 - `osgVerse_Test_Forward_Pbr` - Forward PBR rendering
@@ -373,19 +375,23 @@ that return 0 on success and never open a GL context; GPU/visual examples stay m
 #### Test conventions (`smoke` / `io` / `net`)
 
 - Labels: `smoke` = fast CPU-only self test, always run; `io` = serialization/format round trip,
-  CPU only, reads managed fixtures from `tests/data`; `net` = needs internet, run explicitly with
+  CPU only, reads sample data from `assets`; `net` = needs internet, run explicitly with
   `-L net`; `gpu` is reserved for the offscreen screenshot cases (not registered yet).
 - `ADD_VERSE_TEST(<name> <target> <labels> [args...])` also sets `SKIP_RETURN_CODE 77`,
-  `VERSE_TEST_DATA_DIR=<source>/tests/data` and
+  `VERSE_TEST_DATA_DIR=<source>/assets` and
   `VERSE_TEST_OUT_DIR=<build>/Testing/artifacts/<name>`, so a case never writes into its own
-  `bin/` directory and never depends on a developer's `work/` folder.
-- A case uses `verse_test::Context` (`tests/verse_test_utils.h`): `fixture("vector/x.geojson")`
-  to resolve a managed fixture, `output("file.osgb")` for artifacts, `check(ok, what)` for
-  assertions, and returns `finish()`, which prints `RESULT <name> PASS|FAIL <n>`. Return
-  `skip("reason")` (77) when an optional fixture or plugin is missing, so CTest shows "Skipped".
-- Fixture rules live in `tests/data/README.md`: committed, synthetic/free, small, and each one
-  used by a registered case. Big or non-redistributable samples are passed by environment
-  variable instead (e.g. `VERSE_GPKG_TEST_FILE`).
+  `bin/` directory and never depends on a developer's `work/` folder. It also prepends
+  `<build>/bin` to `OSG_LIBRARY_PATH`, which is where `NEW_PLUGIN` stages plugins in install
+  layout, so plugin-loading cases work without an install step.
+- A case uses `osgVerse::Test::Context` (`readerwriter/Utilities.h`):
+  `fixture("models/VectorData/WorldCities.geojson")` to resolve a fixture relative to `assets`,
+  `output("file.osgb")` for artifacts, `check(ok, what)` for assertions, and returns `finish()`,
+  which prints `RESULT <name> PASS|FAIL <n>`. Return `skip("reason")` (77) when an optional
+  fixture or plugin is missing, so CTest shows "Skipped".
+- Fixture rules live in `assets/tests/README.md`: committed, synthetic/free, small, and each one
+  used by a registered case. Sample data lives under the regular asset folders
+  (`assets/models/...`) so examples can reuse it; big or non-redistributable samples are passed
+  by environment variable instead (e.g. `VERSE_GPKG_TEST_FILE`).
 - CTest only sees the exit code: never turn a real failure into a warning plus `return 0`.
 
 ### Running Tests
@@ -586,9 +592,9 @@ last slave with a graphics context, or to the specific stage camera
 
 ### Adding a New Test
 
-1. Add `.cpp` file to `tests/`
-2. Add `NEW_TEST(exe_name source.cpp)` to `tests/CMakeLists.txt`
-3. Or use `NEW_EXAMPLE()` for example applications
+1. Add the `.cpp` file to `tests/misc/` (unit/regression test) or `tests/` (example program)
+2. Add `NEW_TEST(exe_name misc/source.cpp)` to `tests/CMakeLists.txt`
+3. Or use `NEW_EXAMPLE(exe_name source.cpp)` for example applications
 
 ### Export Macros
 
@@ -675,7 +681,7 @@ stage's outputs are the RTT textures of that runner. Work stages are plain
 override `createRenderer(camera)` and return `pipeline->createRenderer(camera)`.
 Or use `osgVerse::StandardPipelineViewer` (defined in `pipeline/Pipeline.h`,
 implemented in `pipeline/PipelineStandard.cpp`) for a ready-made viewer. See
-`tests/pipeline_test.cpp` and `tests/shadow_test.cpp`. A `Global.h`
+`tests/pipeline_example.cpp` and `tests/shadow_example.cpp`. A `Global.h`
 `osgVerse::globalInitialize(argc, argv)` call must run before creating the viewer.
 
 **Shader compatibility layer:** shaders must NOT use raw GLSL keywords. Write them
@@ -688,7 +694,7 @@ GLES and WebGL. Without these macros shaders will fail on ES/WASM.
 **Static build plugin registration:** with `VERSE_STATIC_BUILD`/`OSG_LIBRARY_STATIC`,
 each test/plugin must call `USE_OSG_PLUGINS()`, `USE_VERSE_PLUGINS()`, and
 `USE_GRAPICSWINDOW_IMPLEMENTATION(SDL/GLFW)` at the top of `main()` or plugins
-won't load. See `tests/pipeline_test.cpp` for the exact `#ifdef` block.
+won't load. See `tests/pipeline_example.cpp` for the exact `#ifdef` block.
 
 ### Light & Shadow Systems
 
@@ -831,7 +837,7 @@ plan item can be validated against the same view with one keypress:
 - Dataset IO: `plugins/osgdb_colmap` registers the `colmap` protocol/extension and returns a `TrainerInput`; use `osgDB::readObjectFile("colmap://path")` or `"path.colmap"`. `globalInitialize()` preloads the plugin so the protocol is registered before reading.
 - Shaders: `assets/shaders/3dgs_trainer/` (`slang/` sources, `generated/` and `radix_sort/` SPIR-V). They are stored explicitly and loaded from disk at runtime; `compile_shaders.py` in the same folder regenerates the SPIR-V (requires `slangc`/`glslc`).
 - The trainer owns its own `VkDevice` and compute queue and never touches the GL context during training. `createGeometry()` performs a one-time readback and builds a `GaussianGeometry` (INSTANCING) for the existing `GaussianGeometry`/`GaussianSorter` path; there is no per-step GL readback and no GL-Vulkan interop.
-- Test: `osgVerse_Test_Gaussian_Training` (`tests/gaussian_training_test.cpp`) is built only under the same `VERSE_WITH_VKSPLAT` condition, e.g. `--dataset colmap:///data/garden --steps 200 --no-render`, or with `--agent ...` to capture a rendered image.
+- Test: `osgVerse_Test_Gaussian_Training` (`tests/gaussian_training_example.cpp`) is built only under the same `VERSE_WITH_VKSPLAT` condition, e.g. `--dataset colmap:///data/garden --steps 200 --no-render`, or with `--agent ...` to capture a rendered image.
 
 ### GL Core Profile & Fixed-Function State
 
@@ -894,8 +900,8 @@ Rules of thumb:
   "undefined variable" first.
 - **After moving/renaming shader files**, three things must be updated together: the C++
   load paths (`PipelineStandard.cpp` ctor `READ_SHADER`s, `ShadowModule.cpp`, plus direct
-  loads in `tests/pipeline_test.cpp`, `tests/shadow_test.cpp`,
-  `tests/forward_pbr_test.cpp`, `wasm/pbr_demo/wasm_viewer.cpp`), the *runtime* shader
+  loads in `tests/pipeline_example.cpp`, `tests/shadow_example.cpp`,
+  `tests/forward_pbr_example.cpp`, `wasm/pbr_demo/wasm_viewer.cpp`), the *runtime* shader
   tree (`verse-build/<mode>/sdk/shaders` — mirror it with
   `robocopy assets/shaders <runtime>/shaders /MIR` so stale flat copies are deleted, plain
   copy leaves both old and new files), and the include paths above.
@@ -1251,7 +1257,7 @@ Automatic SIMD detection and compilation:
 ## Tiling（OsgbTileCreator / VectorTileCreator / SaveScene3dtiles）调试经验
 
 Tiling 工具链（`readerwriter/OsgbTileCreator.cpp`、`readerwriter/VectorTileCreator.cpp`、
-`readerwriter/SaveScene3dtiles.cpp`，测试入口 `tests/paging_lod_test.cpp`）的实战经验：
+`readerwriter/SaveScene3dtiles.cpp`，测试入口 `tests/paging_lod_example.cpp`）的实战经验：
 
 ### 插件 / DLL 加载失败排查法
 
@@ -1480,7 +1486,7 @@ osgviewer 0-0-0.verse_ogc -O "URL=https://demo.pygeoapi.io/master Service=OGCAPI
 
 ### 测试与坑（2026-12-12 实测）
 
-`tests/ogc_service_test.cpp`（`osgVerse_Test_OGC`）：`--service wms|wmts|wmts-4326|ogcapi|
+`tests/ogc_service_example.cpp`（`osgVerse_Test_OGC`）：`--service wms|wmts|wmts-4326|ogcapi|
 ogcapi-items|wfs|wcs`，可加 `--dump-only`、`--view`、`--snapshot <png>`、`--options "k=v"`、
 `--caps <本地capabilities>`。已通过：demo.mapserver.org（WMS 1.1.1/1.3.0）、
 gibs.earthdata.nasa.gov（WMTS 3857 + 4326 非 2^z）、demo.pygeoapi.io（OGC API Tiles→MVT 栅格化、

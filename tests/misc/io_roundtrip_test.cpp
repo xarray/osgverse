@@ -22,7 +22,6 @@
 
 #include <readerwriter/Utilities.h>
 #include <pipeline/Utilities.h>
-#include "verse_test_utils.h"
 
 static osg::ref_ptr<osg::Node> createTestScene()
 {
@@ -79,7 +78,7 @@ static osg::ref_ptr<osg::Node> createTestScene()
     return root.release();
 }
 
-static void verifyRoundTrip(verse_test::Context& ctx, const std::string& extension,
+static void verifyRoundTrip(osgVerse::Test::Context& ctx, const std::string& extension,
                             bool checkUserValues, bool checkTexture)
 {
     osg::ref_ptr<osg::Node> source = createTestScene();
@@ -171,11 +170,11 @@ namespace
 }
 
 /** Read a managed fixture through the real reader pipeline (extension alias -> plugin). This is
-    the end-to-end check that VERSE_TEST_DATA_DIR really points at tests/data and that the vector
-    plugins are usable from a headless case. */
-static void verifyVectorFixture(verse_test::Context& ctx)
+    the end-to-end check that VERSE_TEST_DATA_DIR really points at the assets folder and that the
+    vector plugins are usable from a headless case. */
+static void verifyVectorFixture(osgVerse::Test::Context& ctx)
 {
-    std::string file = ctx.fixture("vector/cities.geojson");
+    std::string file = ctx.fixture("models/VectorData/WorldCities.geojson");
     if (file.empty()) return;  // missing fixture is already recorded as a failure
 
     osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(file);
@@ -188,13 +187,13 @@ static void verifyVectorFixture(verse_test::Context& ctx)
     }
 
     DrawableCounter counter; node->accept(counter);
-    ctx.check(counter.count > 0, "fixture: cities.geojson produces drawables");
+    ctx.check(counter.count > 0, "fixture: WorldCities.geojson produces drawables");
 }
 
 int main(int argc, char** argv)
 {
     osg::ArgumentParser arguments = osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
-    verse_test::Context ctx("io_roundtrip");
+    osgVerse::Test::Context ctx("io_roundtrip");
     ctx.parse(arguments);
 
     ctx.note("artifacts: " + ctx.outputDir());
