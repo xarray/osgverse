@@ -148,6 +148,12 @@ MACRO(APPLY_BIM_READER_SETTINGS TARGET_NAME)
         FIND_PACKAGE(Threads REQUIRED)
         TARGET_LINK_LIBRARIES(${TARGET_NAME} Threads::Threads)
     ENDIF()
+    IF(APPLE)
+        # DWG/DGN/DXF code page conversion uses iconv. glibc provides it
+        # implicitly on Linux and win32_iconv.h covers MSVC; Apple SDKs only
+        # expose the symbols through libiconv, so link it explicitly.
+        TARGET_LINK_LIBRARIES(${TARGET_NAME} iconv)
+    ENDIF()
     IF(BIM_OCCT_LIBRARIES)
         TARGET_LINK_LIBRARIES(${TARGET_NAME} ${BIM_OCCT_LIBRARIES})
     ENDIF()
