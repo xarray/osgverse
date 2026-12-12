@@ -70,6 +70,8 @@ namespace osgVerse
         /** Facade detail geometry layer (cornice/sill/AC/fire escape). */
         void setBuildingDetail(bool on) { _buildingDetail = on; }
         bool isBuildingDetail() const { return _buildingDetail; }
+        /** Legacy approximate centre-line dashes. Baked road semantics are the
+            default; this layer is an explicit A/B opt-in. */
         void setRoadsEnabled(bool on) { _roadsEnabled = on; }
         bool isRoadsEnabled() const { return _roadsEnabled; }
         /** Tree pits baked into tile geometry. The dataset already contains zebra
@@ -124,7 +126,7 @@ namespace osgVerse
 
     protected:
         Ctl1ShaderManager() : _smokeTest(false), _pomScale(0.012f), _buildingDetail(true),
-                              _roadsEnabled(true), _groundPropsEnabled(true),
+                              _roadsEnabled(false), _groundPropsEnabled(true),
                               _syntheticCrosswalksEnabled(false), _groundAOEnabled(true),
                               _sidewalkDetail(true), _groundPatchesEnabled(true),
                               _groundReliefEnabled(true), _asphaltRecipeEnabled(true),

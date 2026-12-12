@@ -345,14 +345,9 @@ namespace osgVerse
         regObject->loadLibrary(regObject->createLibraryNameForExtension("colmap"));
 #endif
         regObject->addFileExtensionAlias("ept", "verse_ept");
-        // Point clouds (osgdb_points). PLY/JSON stay with their existing plugins;
-        // use the verse_points pseudo extension for those two formats.
         regObject->addFileExtensionAlias("las", "verse_points");
         regObject->addFileExtensionAlias("laz", "verse_points");
         regObject->addFileExtensionAlias("xyz", "verse_points");
-        regObject->addFileExtensionAlias("asc", "verse_points");
-        regObject->addFileExtensionAlias("txt", "verse_points");
-        regObject->addFileExtensionAlias("csv", "verse_points");
         regObject->addFileExtensionAlias("pts", "verse_points");
         regObject->addFileExtensionAlias("pcd", "verse_points");
         regObject->addFileExtensionAlias("rcs", "verse_points");
@@ -363,8 +358,6 @@ namespace osgVerse
         regObject->addFileExtensionAlias("fls", "verse_points");
         regObject->addFileExtensionAlias("srf", "verse_points");
         regObject->addFileExtensionAlias("smf", "verse_points");
-        regObject->addFileExtensionAlias("c3db", "verse_points");
-        regObject->addFileExtensionAlias("c3ptx", "verse_points");
         regObject->addFileExtensionAlias("sbf", "verse_points");
         regObject->addFileExtensionAlias("e57", "verse_points");
         regObject->addFileExtensionAlias("fbx", "verse_fbx");

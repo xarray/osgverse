@@ -418,8 +418,16 @@ int main(int argc, char** argv)
     // Detail layer is read by the tile builder, so set it before any load.
     if (arguments.read("--no-building-detail"))
         osgVerse::Ctl1ShaderManager::instance()->setBuildingDetail(false);
+    // Baked ground soups already carry the compiler's road semantics. The old
+    // centre-line approximation ignores one-way/mouth/stop-bar rules and can
+    // paint yellow dashes through junctions, so it is now an A/B opt-in.
+    bool syntheticCentrelines = arguments.read("--synthetic-centrelines");
+    if (syntheticCentrelines)
+        osgVerse::Ctl1ShaderManager::instance()->setRoadsEnabled(true);
     if (arguments.read("--no-roads"))
         osgVerse::Ctl1ShaderManager::instance()->setRoadsEnabled(false);
+    OSG_NOTICE << "[Valdrada] synthetic centre-lines = "
+               << (osgVerse::Ctl1ShaderManager::instance()->isRoadsEnabled() ? "on" : "off") << std::endl;
     bool noBridges = arguments.read("--no-bridges");
     std::string onlyBridge; arguments.read("--only-bridge", onlyBridge);
     bool noElevated = arguments.read("--no-elevated");

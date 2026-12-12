@@ -2255,12 +2255,11 @@ namespace osgVerseCtl1
         return graph;
     }
 
-    // Roads/roadVerts (V5 tech-debt): roads are 24-byte polyline records that
-    // index into a f32x3 vertex pool. The client uses them for traffic/routing;
-    // visible asphalt is already baked in the ground soups. We turn the chains
-    // into continuous centre-line dashes (paintY for arterial classes <=2,
-    // paintW otherwise), which restores lane continuity across junctions and
-    // tile borders that the per-triangle paint soups cannot express.
+    // Legacy approximate centre-line dashes, enabled only by
+    // --synthetic-centrelines for A/B. The compiled ground soups already bake
+    // crosswalks, stop bars, arrows, parking/bike lanes and the correct
+    // one-way/two-way paint; this layer ignores those rules and can duplicate
+    // or cross them, so it is not part of the default scene.
     osg::Geometry* makeRoads(const Tile& tile)
     {
         size_t recBytes = 0, vertCount = 0;
