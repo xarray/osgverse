@@ -1,3 +1,56 @@
+// ---------------------------------------------------------------------------
+// Point-cloud sample data for manual testing
+//
+// Downloaded copies and per-file pass/fail results:
+//   work/point_files/manifest.json
+// Open a sample through the pseudo extension, for example:
+//   osgconv sample.e57.verse_points sample.osgt
+//
+// E57 (MIT):
+//   http://www.libe57.org/data.html
+//   https://github.com/openE57/test-dataset/releases/tag/1.0.0
+//   bunnyFloat.e57, bunnyInt19.e57, pumpACartesian.e57, pumpASpherical.e57,
+//   pumpARowColumnIndex*.e57, pumpAGroupByLine*.e57,
+//   pumpAVisualReferenceImage.e57, bunnyData.pts
+// PDAL test data (E57/LAS/LAZ/PLY/PTS):
+//   https://github.com/PDAL/PDAL/tree/master/test/data
+// libLAS test data (LAS/LAZ):
+//   https://github.com/libLAS/libLAS/tree/master/test/data
+// PCL test data (PCD/PLY):
+//   https://github.com/PointCloudLibrary/pcl/tree/master/test
+// deck.gl LAZ:
+//   https://raw.githubusercontent.com/visgl/deck.gl-data/master/examples/point-cloud-laz/indoor.0.1.laz
+// XYZ (unknown license, local testing only):
+//   https://imagetostl.com/assets/videogame-monster-xyz/_/original/0/videogame-monster
+// CloudCompare BIN V2 archive:
+//   https://www.cloudcompare.org/samples/CloudCompareGardenData.7z
+// ReCap RCS/RCP (Autodesk Exercise 1):
+//   https://autodesk-connected-learning.s3.us-east-2.amazonaws.com/Dataset+Managing+Point+Cloud+Data+in+Recap+-+Exercise+1.zip
+// FARO FLS (Autodesk Exercise 2):
+//   https://autodesk-connected-learning.s3.us-east-2.amazonaws.com/Dataset+Managing+Point+Cloud+Data+in+Recap+-+Exercise+2.zip
+// Leica LGSX samples:
+//   https://rcsdk.leica-geosystems.com/sample-data/latest
+//   https://downloads.hexagon.com/public/Leica/Sample%20Data/Iglesia%20San%20Sebastial%20de%20los%20Reyes%20BLK360%20G2.lgsx
+// Cyclone 3DR sample archive (contains CloneLGSx.lgsx and site.e57):
+//   https://cyclone3dr.blob.core.windows.net/download/Cyclone3DRSampleData/BasicTutorials.zip
+// EdgeWise C3DB/C3PTX (Moran ducting):
+//   https://www.dropbox.com/s/1n9zddg4jghegay/Moran_Ducting.zip?dl=1
+// EdgeWise FLS scans (large):
+//   https://www.dropbox.com/s/qwet0ixzevxkba1/IndustrialPlant_Scans.zip?dl=1
+//   https://www.dropbox.com/s/muijhgr7y09tdou/SteelStructure_Scans.zip?dl=1
+//
+// Verified E57 coverage:
+// - bunnyFloat/bunnyInt19, pumpACartesian, pumpASpherical, RowColumnIndex,
+//   3ReturnIndex, GroupByLine and Extensions samples all read;
+// - pumpAVisualReferenceImage produces points plus one JPEG panorama.
+// Known sample limitations:
+// - Pipe_004.fls uses the newer FARO .hls layout without Params;
+// - CloneLGSx.lgsx uses a newer LGSX point-block layout;
+// - CloudCompareGarden BIN uses BIN dataVersion 22 (reader expects >= 34).
+// No public PTG/SBF/SRF/SMF sample was found; synthetic fixtures are in
+// work/verify_points_batch2.py.
+// ---------------------------------------------------------------------------
+
 #include <osg/Geode>
 #include <osg/Geometry>
 #include <osg/Group>

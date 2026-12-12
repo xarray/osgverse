@@ -1,12 +1,23 @@
 # BIM reader/writer plugin based on the bim_reader sources
 # (IFC / NWC / NWD / NWF / RVT / RFA / DWG / DXF / DGN / SVF / CAD /
-#  Tekla / Archicad).
+#  Tekla / Archicad / SolidWorks / CATIA / STEP / IGES).
 # The sources live in the git submodule helpers/bim_reader. They are compiled
 # directly into the plugin DLLs; no separate core library is created.
 # If the submodule was not cloned, the plugins are skipped with a notice.
 
 SET(BIM_READER_DIR "${CMAKE_SOURCE_DIR}/helpers/bim_reader")
 SET(VERSE_WITH_BIM_READER ON)
+# Optional OpenCASCADE backend (STEP/IGES exact B-rep). The default remains
+# dependency-free and compiles the stub implementations.
+OPTION(BIM_WITH_OCCT "Build the optional OpenCASCADE STEP/IGES backend" OFF)
+# Optional external cadmpeg CLI (CATPart/SLDPRT -> STEP -> OCCT). Requires OCCT
+# because the converted STEP file is tessellated by the OCCT reader.
+OPTION(BIM_WITH_CATMPEG "Enable the optional external cadmpeg converter" OFF)
+SET(BIM_CATMPEG_EXECUTABLE "" CACHE FILEPATH
+    "Path to the cadmpeg CLI executable (required when BIM_WITH_CATMPEG=ON)")
+SET(BIM_CATMPEG_CACHE_DIR "" CACHE PATH
+    "Directory for cached cadmpeg conversions (empty = <system temp>/bim_reader_cadmpeg)")
+
 
 IF(NOT EXISTS "${BIM_READER_DIR}/include/bim/BimReader.h")
     MESSAGE(STATUS
@@ -33,6 +44,37 @@ IF(NOT VERSE_WITH_BIM_READER)
     RETURN()
 ENDIF()
 
+IF(BIM_WITH_CATMPEG AND NOT BIM_WITH_OCCT)
+    MESSAGE(FATAL_ERROR
+        "BIM_WITH_CATMPEG=ON requires BIM_WITH_OCCT=ON (converted STEP is read by the OCCT backend).")
+ENDIF()
+IF(BIM_WITH_CATMPEG AND NOT BIM_CATMPEG_EXECUTABLE)
+    MESSAGE(FATAL_ERROR
+        "BIM_WITH_CATMPEG=ON requires -DBIM_CATMPEG_EXECUTABLE=<path to cadmpeg CLI>.")
+ENDIF()
+IF(BIM_WITH_CATMPEG AND NOT EXISTS "${BIM_CATMPEG_EXECUTABLE}")
+    MESSAGE(FATAL_ERROR "cadmpeg executable not found: ${BIM_CATMPEG_EXECUTABLE}")
+ENDIF()
+
+SET(BIM_OCCT_INCLUDE_DIRS "")
+SET(BIM_OCCT_LIBRARIES "")
+IF(BIM_WITH_OCCT)
+    FIND_PACKAGE(OpenCASCADE REQUIRED)
+    LIST(APPEND BIM_OCCT_INCLUDE_DIRS ${OpenCASCADE_INCLUDE_DIR} ${OpenCASCADE_INCLUDE_DIRS})
+    IF(TARGET TKDESTEP)
+        SET(BIM_OCCT_LIBRARIES TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo
+            TKTopAlgo TKPrim TKShHealing TKBO TKBool TKMesh TKCDF TKLCAF TKCAF TKVCAF
+            TKXCAF TKXSBase TKDE TKDESTEP TKDEIGES)
+    ELSEIF(TARGET TKSTEP)
+        SET(BIM_OCCT_LIBRARIES TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo
+            TKTopAlgo TKPrim TKShHealing TKBO TKBool TKMesh TKCDF TKLCAF TKCAF TKVCAF
+            TKXCAF TKXSBase TKSTEP TKSTEPBase TKSTEPAttr TKSTEP209 TKIGES)
+    ELSE()
+        MESSAGE(FATAL_ERROR
+            "OpenCASCADE found but neither TKDESTEP nor TKSTEP target is available.")
+    ENDIF()
+ENDIF()
+
 FILE(GLOB_RECURSE BIM_READER_SOURCES CONFIGURE_DEPENDS
     "${BIM_READER_DIR}/src/core/*.cpp"
     "${BIM_READER_DIR}/src/ifc/*.cpp"
@@ -46,13 +88,20 @@ FILE(GLOB_RECURSE BIM_READER_SOURCES CONFIGURE_DEPENDS
     "${BIM_READER_DIR}/src/tdb/*.cpp"
     "${BIM_READER_DIR}/src/pla/*.cpp"
     "${BIM_READER_DIR}/src/svf/*.cpp"
-    "${BIM_READER_DIR}/src/write/*.cpp"
-    # Optional OpenCASCADE backend (STEP / IGES / booleans). We build the
-    # zero-dependency stubs (mirroring bim_reader's default BIM_WITH_OCCT=OFF);
-    # never GLOB the whole src/occt folder as it holds both real and stub
-    # implementations of the same symbols.
-    "${BIM_READER_DIR}/src/occt/OcctStub.cpp"
-    "${BIM_READER_DIR}/src/occt/OcctGeometryStub.cpp")
+    "${BIM_READER_DIR}/src/write/*.cpp")
+
+# Optional OpenCASCADE backend (STEP / IGES / booleans). Never GLOB the whole
+# src/occt folder: it holds both real and stub implementations of the same
+# symbols. In the default configuration only the stubs are compiled.
+IF(BIM_WITH_OCCT)
+    LIST(APPEND BIM_READER_SOURCES
+        "${BIM_READER_DIR}/src/occt/OcctReader.cpp"
+        "${BIM_READER_DIR}/src/occt/OcctGeometry.cpp")
+ELSE()
+    LIST(APPEND BIM_READER_SOURCES
+        "${BIM_READER_DIR}/src/occt/OcctStub.cpp"
+        "${BIM_READER_DIR}/src/occt/OcctGeometryStub.cpp")
+ENDIF()
 
 # Applied to each plugin that compiles the bim_reader sources directly.
 # Keep the plain (non-keyword) TARGET_LINK_LIBRARIES signature because
@@ -60,8 +109,20 @@ FILE(GLOB_RECURSE BIM_READER_SOURCES CONFIGURE_DEPENDS
 MACRO(APPLY_BIM_READER_SETTINGS TARGET_NAME)
     TARGET_INCLUDE_DIRECTORIES(${TARGET_NAME}
         PUBLIC "${BIM_READER_DIR}/include" "${CMAKE_SOURCE_DIR}/3rdparty"
-        PRIVATE "${BIM_READER_DIR}/src")
+        PRIVATE "${BIM_READER_DIR}/src" ${BIM_OCCT_INCLUDE_DIRS})
     TARGET_COMPILE_DEFINITIONS(${TARGET_NAME} PRIVATE BIM_DATA_DIR="${BIM_READER_DIR}/data")
+    IF(BIM_WITH_OCCT)
+        TARGET_COMPILE_DEFINITIONS(${TARGET_NAME} PRIVATE BIM_HAS_OCCT=1)
+    ENDIF()
+    IF(BIM_WITH_CATMPEG)
+        TARGET_COMPILE_DEFINITIONS(${TARGET_NAME} PRIVATE
+            BIM_HAS_CATMPEG=1
+            BIM_CATMPEG_PATH="${BIM_CATMPEG_EXECUTABLE}")
+        IF(BIM_CATMPEG_CACHE_DIR)
+            TARGET_COMPILE_DEFINITIONS(${TARGET_NAME} PRIVATE
+                BIM_CATMPEG_CACHE_DIR="${BIM_CATMPEG_CACHE_DIR}")
+        ENDIF()
+    ENDIF()
     IF(MSVC)
         # bim_reader sources are UTF-8 (no BOM); MSVC would otherwise decode them
         # with the system ANSI codepage and break CJK string literals.
@@ -86,6 +147,9 @@ MACRO(APPLY_BIM_READER_SETTINGS TARGET_NAME)
     IF(NOT WIN32)
         FIND_PACKAGE(Threads REQUIRED)
         TARGET_LINK_LIBRARIES(${TARGET_NAME} Threads::Threads)
+    ENDIF()
+    IF(BIM_OCCT_LIBRARIES)
+        TARGET_LINK_LIBRARIES(${TARGET_NAME} ${BIM_OCCT_LIBRARIES})
     ENDIF()
     LINK_OSG_LIBRARY(${TARGET_NAME} OpenThreads osg osgDB osgUtil)
 ENDMACRO(APPLY_BIM_READER_SETTINGS)

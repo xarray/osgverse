@@ -138,7 +138,7 @@ bool isPlyHeader(const std::vector<unsigned char>& data)
     std::string text((const char*)&data[0], data.size());
     std::istringstream in(text);
     std::string line;
-    if (!readAsciiLine(in, line) || line != "ply") return false;
+    if (!readAsciiLine(in, line) || trim(line) != "ply") return false;
     bool hasFormat = false;
     int lineNumber = 0;
     while (readAsciiLine(in, line))
