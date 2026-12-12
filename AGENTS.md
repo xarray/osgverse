@@ -1365,6 +1365,35 @@ Features→GeoJSON）。WFS/WCS 仅打印“计划中”提示（见 TODO_cn.md�
   且未指定 `Service` 时按原样请求并用内容自动识别（JSON → OGC API，XML 根元素 → WMS/WMTS，
   `ExceptionReport` → 直接报服务器异常文本）。
 
+## GeoPackage（osgdb_gpkg）
+
+`plugins/osgdb_gpkg/ReaderWriterGPKG.cpp`（目标 `osgdb_verse_gpkg`，扩展名 `gpkg` + 伪扩展名
+`verse_gpkg`，`globalInitialize()` 里注册 `gpkg → verse_gpkg` 别名）。**不重复写绘制代码**：把选中的
+要素表转成内存里的 GeoJSON FeatureCollection，交给 `verse_geojson` 建几何（属性列变成 properties）。
+
+```
+osgviewer D:/data/sample.gpkg
+osgviewer D:/data/sample.gpkg.verse_gpkg -O "Layer=cities Limit=2000 Debug=1"
+# 导出中间 GeoJSON 排查（Layer/Limit 之外的所有选项都可这样传）
+osgviewer D:/data/sample.gpkg.verse_gpkg -O "Layer=cities DumpJson=D:/tmp/out.json"
+```
+
+- 依赖：sqlite3.c 已在 `osgVerseDependency` 里编译，插件只加 `INCLUDE_DIRECTORIES(../../3rdparty)`
+  与 `<sqlite3.h>`，**不要**再引入 SQLite amalgamation。
+- 表/几何列发现：`gpkg_contents`（`data_type='features'`）→ `gpkg_geometry_columns`；缺失时用
+  `PRAGMA table_info` 退化为"第一个 BLOB 列"。`sqlite3_column_type()` 在首次 `step()` 之前恒为 NULL，
+  所以不能用它探测列类型。
+- 几何 BLOB：`"GP"` + version + flags（bit0 字节序、bit1-3 包络类型、bit4 空几何）+ srs_id +
+  可选包络（4/6/6/8 个 double）+ WKB；WKB 类型高位的 Z/M/EWKB-SRID 标志要用 `& 0x0FFFFFFF` 剥掉，
+  坐标按需丢弃 Z/M。EPSG:3857 用 `2*atan(exp(y/R)) - pi/2` 转回纬度。
+- **坑**：拼 GeoJSON 时几何字符串必须从空串开始（我曾初始化成 `"null"` 再 append，得到
+  `"geometry":null{...}`，`verse_geojson` 直接忽略整个集合，表现为"features 解码成功但场景为空"）。
+- `verse_geojson` 会把整层要素合并成**一个** geometry：要素数体现在顶点数上；点图层的包围盒只反映
+  一个原型顶点（位置放在顶点属性里），所以断言点坐标要看 `DumpJson` 的 JSON，不要看 bound。
+- 验证：`python work/verify_gpkg.py`（生成 `work/test_gpkg.gpkg`：points/lines/polygons/3857 四表，
+  跑 7 个用例）；`osgVerse_Test_GPKG --file <gpkg> [--layer/--limit/--expect-vertices/--expect-bounds]`；
+  设置 `VERSE_GPKG_TEST_FILE` 后再 configure，会把该用例以 `gpkg` 标签注册进 ctest。
+
 ## Contributing
 
 When contributing:

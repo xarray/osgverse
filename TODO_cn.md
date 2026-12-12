@@ -31,6 +31,18 @@
   `ExposureBuffer` + `ForwardExposureEnabled`，shader 侧 ACES）。前两条与代码不符的原因是 TODO 未跟进。
 - 上游 `git fetch` 无新提交（本地领先 origin/master 1 个提交），无需 merge。
 
+#### 更新说明（2026-12-12，GeoPackage 插件）
+- 新增 `plugins/osgdb_gpkg`（`osgdb_verse_gpkg`）：sqlite3 只读打开 → `gpkg_contents` /
+  `gpkg_geometry_columns` 定位要素表与几何列 → 解析 "GP" 头 + WKB（含 Z/M、EWKB SRID、包络）→
+  拼 GeoJSON → 交给 `verse_geojson` 出图；EPSG:4326/CRS84 直通，EPSG:3857 转经纬度。
+  `pipeline/Utilities.cpp` 注册 `gpkg → verse_gpkg` 别名，等宽于 shp/geojson 等矢量格式。
+- 验证：`work/verify_gpkg.py` 用 Python stdlib 造夹具（cities/roads/areas/mercator_points 四表）
+  并跑 7 个用例，全部通过；`osgVerse_Test_GPKG` 提供 `--expect-vertices/--expect-geodes/
+  --expect-bounds` 断言，设置 `VERSE_GPKG_TEST_FILE` 后自动进 ctest（gpkg 标签）。
+- 修过的真 bug：GeoJSON 的 geometry 字符串被初始化成 `"null"` 后又 append WKB 结果，生成
+  `"geometry":null{...}` 的非法 JSON —— `verse_geojson` 静默丢弃整个集合，现象是"要素解码成功但
+  场景为空"。顺带加了 `DumpJson=` 选项用于此类排障。
+
 #### 本次审视说明（2026-11-17）
 - 范围：原 93 条 TODO、当前工作区与最近提交、关键源码与测试目录、README/AGENTS/HELP 文档；以代码证据为主，未做全平台运行时回归。
 - 排序：有缺漏/未修复条目按优先级 P0→P3 排列；复核后未见明显问题的历史完成项统一放到表格末尾。P0=阻断构建或主流程，P1=核心功能/稳定性缺失，P2=重要完善，P3=覆盖度与体验，"-"=保留项。
@@ -122,14 +134,14 @@
 
 | 模块 | 所属库 | 类型 | 完成情况 | 优先级 | 具体内容描述 | 备注 |
 |---|---|---|---|---|---|---|
-| 系统 |  | 新增 | 40% | P0.2 | 自动化回归测试与持续集成 | ctest 骨架已就绪（2026-12-12）：顶层 `ENABLE_TESTING()` + `tests/CMakeLists.txt` 的 `ADD_VERSE_TEST(target label [args])` 注册，自动带 `LABELS`（smoke/net）、`TIMEOUT`、`WORKING_DIRECTORY=<bin>` 与 `ENVIRONMENT_MODIFICATION` 注入 OSG/三方 DLL 的 PATH（Windows 下不用它就必须在 start_compat 终端里跑）。已注册 8 例并实测通过（7 smoke + 1 net）：`osgVerse_Test_OSM_Parser`(smoke)、`osgVerse_Test_Compressing --advisor`(smoke)、`osgVerse_Test_OGC --service wms --dump-only`(net)，以及 `osgVerse_Test_Plugins --ext verse_ogc|verse_tms|verse_geojson|verse_pmtiles`(smoke，验证插件集被找到并实例化)；用法 `ctest -C Release -L smoke`（VS 多配置生成器必须带 `-C`，否则用例退化为 NOT_AVAILABLE）。剩余：GitHub Actions/Gitee Go 的编译器×平台矩阵（MSVC 2015/2017/最新、MinGW、GCC/Clang、WASM、Android），以及把分页/渲染类用例接成 gpu 标签 + 离屏截图回归 |
+| 系统 |  | 新增 | 40% | P0.2 | 自动化回归测试与持续集成 | ctest 骨架已就绪（2026-12-12）：顶层 `ENABLE_TESTING()` + `tests/CMakeLists.txt` 的 `ADD_VERSE_TEST(target label [args])` 注册，自动带 `LABELS`（smoke/net）、`TIMEOUT`、`WORKING_DIRECTORY=<bin>` 与 `ENVIRONMENT_MODIFICATION` 注入 OSG/三方 DLL 的 PATH（Windows 下不用它就必须在 start_compat 终端里跑）。已注册 9 例（8 smoke + 1 net）并实测通过，另有一例按 `VERSE_GPKG_TEST_FILE` 条件注册（gpkg 标签）：`osgVerse_Test_OSM_Parser`(smoke)、`osgVerse_Test_Compressing --advisor`(smoke)、`osgVerse_Test_OGC --service wms --dump-only`(net)，以及 `osgVerse_Test_Plugins --ext verse_ogc|verse_tms|verse_geojson|verse_pmtiles|verse_gpkg`(smoke，验证插件集被找到并实例化)、`osgVerse_Test_Node_Selector`(smoke)；用法 `ctest -C Release -L smoke`（VS 多配置生成器必须带 `-C`，否则用例退化为 NOT_AVAILABLE）。剩余：GitHub Actions/Gitee Go 的编译器×平台矩阵（MSVC 2015/2017/最新、MinGW、GCC/Clang、WASM、Android），以及把分页/渲染类用例接成 gpu 标签 + 离屏截图回归 |
 | 渲染 | pipeline | 除虫 | 80% | P1.0 | NodeSelector 会被物体遮挡 | 已完成（2026-12-12）：根因是 `NodeSelector.cpp` 构造函数里 `osg::Depth(osg::Depth::ALWAYS)` 被注释掉，且辅助根没有独立 render bin——包围盒既会被深度剔除，又可能被后处理全屏 pass 覆盖。现给 `_auxiliaryRoot` 统一加 `Depth(ALWAYS, 0.0, 1.0, false)`（恒过深度测试且不写深度，避免污染后续 pass）与 `setRenderBinDetails(100000, "RenderBin")`，与 `tests/perf_profile_test.cpp:543-546` 手工做法一致（该处注释即写明原因）。新增 `tests/node_selector_test.cpp` 做状态回归（ctest smoke，15 项断言：Depth 函数/写掩码/渲染 bin/HUD 不受影响/选中-取消选中簿记）。剩余：在 scene_editor 与 viewer inspector 里人工目检穿墙显示（本机无自动化手段驱动选择操作） |
 | 数据读写 | readerwriter | 优化 | 80% | P1.0 | 倾斜摄影场景常驻预算与 LOD 调参（降低 --pager-max-lod、--lod-scale、--no-shadows） | 已提供（2026-12-07）viewer `--photogrammetry` 预设：8 读取线程、共享纹理、lod-scale 2.5、关闭阴影；pager-max-lod 仍按机器内存用 --pager-max-lod 调整，未纳入预设。 |
 | 系统 |  | 新增 |  | P1.1 | 编译器与平台矩阵自动构建 | 近期连续修 VS2015/VS2017/Windows lottie/MLT 问题，说明矩阵缺少 CI 闸门；至少覆盖 MSVC 2015/2017/最新版、MinGW、GCC/Clang、WASM、Android |
 | 数据读写 | readerwriter | 新增 | 70% | P1.1 | 分页读取分阶段计时（--paging-stats：排队/下载/反序列化/纹理解码/合并） | 已实现（2026-12-07）：`--paging-stats` / `PagingStats=1` / `VERSE_PAGING_STATS=1` 让 MongoDB 插件输出每个文件的 download/decode 耗时；排队与合并耗时仍需扩展 osgVerse::DatabasePager。 |
 | 渲染 | pipeline | 除虫 |  | P1.2 | Viewer 的 DrawThreadPerContext / ThreadPerCamera 多线程绘制 | 实际未支持，`viewer_composite/viewer_main.cpp:204`、`viewer_main.cpp:280`、`pipeline_test.cpp:331` 均强制 SingleThreaded，原因是共享阴影/RTT 纹理未同步 |
 | 渲染 | pipeline | 除虫 | 65% | P1.2 | SkyBox 大坐标显示/裁切与 tex2d 接缝 | 原 100% 降级；eye 平移+far 缩放与 CLAMP_TO_EDGE 已有，但 equirect 采样 atan 跳变仍可能出缝，未见边界混合；`COMPLEX_SKYBOX` 未定义 |
-| 插件 | osgdb_gpkg | 新增 |  | P1.2 | GeoPackage 要素读取 | 复用内置 sqlite3，解析 `gpkg_contents`/`geometry_columns` 与 GPKG geometry BLOB（WKB），先支持 EPSG:4326/3857；无新依赖，测试数据 `Beijing.osm.geopackage.zip` |
+| 插件 | osgdb_gpkg | 新增 | 90% | P1.2 | GeoPackage 要素读取 | 已完成（2026-12-12）：`plugins/osgdb_gpkg`（目标 `osgdb_verse_gpkg`，扩展名 `gpkg` + 伪扩展名 `verse_gpkg`，`pipeline/Utilities.cpp` 注册 `gpkg → verse_gpkg` 别名）。用 `osgVerseDependency` 里已有的 sqlite3 只读打开，经 `gpkg_contents` 找要素表、`gpkg_geometry_columns`（缺失时退化为 PRAGMA 找第一个 BLOB 列）定位几何列；解析 "GP" 头（字节序/包络/空几何标志 + srs_id）后的 WKB（Point/LineString/Polygon/Multi*，兼容 Z/M 与 EWKB SRID 标志），EPSG:4326/CRS84 直通、EPSG:3857 转经纬度、其他 SRS 告警保留原值，再拼成 GeoJSON FeatureCollection 交给 `verse_geojson` 出图（属性列保留为 properties）。选项：`Layer=`（表名）、`Limit=`（默认 5000）、`Debug=1`、`DumpJson=<file>`（导出中间 GeoJSON，排障用）。验证：`work/verify_gpkg.py` 生成夹具并跑 7 个用例 （三类几何 4326、3857 重投影、Limit、错误表名），全部通过；新增 `osgVerse_Test_GPKG`（`--file/--layer/--limit/--expect-vertices/--expect-geodes/--expect-bounds/--options`），设置环境变量 `VERSE_GPKG_TEST_FILE` 后自动注册为 ctest 的 gpkg 标签用例。剩余：GeometryCollection 与曲线类型、属性表（data_type=attributes）、大表流式分页、4326/3857 以外 SRS（需投影库）、GPKG 样式表 |
 | 渲染 | pipeline | 优化 | 70% | P1.2 | 实验启用 SharedStateManager 共享 GPU 纹理，抑制显存膨胀 | 已实现（2026-12-07）：viewer `--shared-textures` 启用 SharedStateManager 并关闭 pager 的 unrefImageDataAfterApply（否则 apply 后 Texture2D::_image 置空，无法比较）；场景图验证两个共享瓦片 80 张纹理 share 后 79 张为同一指针，模拟 apply 清空 image 后仅剩 1 张可共享。待真实窗口的显存/帧率验证。 |
 | 渲染 | pipeline | 除虫 | 85% | P1.3 | 多 Slave（Across Screen）与 CompositeViewer 支持 | 原两行 75% 已合并；`applyStagesToView(View*)` 和 `applications/viewer_composite` 已可用，resize 处理 slave 投影偏移；遗留 `Pipeline.cpp:1146` FIXME：前向天空盒/前向场景被禁用；TAA 场景也需移除天空盒 |
 | 渲染 | pipeline | 优化 | 90% | P1.3 | 后处理抗锯齿 FXAA/TAA | 原 50% 已过时；TAA 已实现抖动投影、历史缓冲、重投影、邻域 clamp、camera-cut 重置与低性能回退 FXAA；无速度缓冲，运动物体拖影；与天空盒同时启用有限制 |

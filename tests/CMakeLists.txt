@@ -119,6 +119,7 @@ ENDIF(VERSE_WITH_VKSPLAT)
 NEW_EXAMPLE(osgVerse_Test_Earth earth_test.cpp)  # Lightweight earth, atmosphere and ocean creation example
 NEW_EXAMPLE(osgVerse_Test_OGC ogc_service_test.cpp)  # OGC web services (WMS / WMTS / OGC API) smoke test example
 NEW_TEST(osgVerse_Test_Node_Selector node_selector_test.cpp)  # NodeSelector overlay state and selection bookkeeping
+NEW_TEST(osgVerse_Test_GPKG gpkg_test.cpp)  # GeoPackage reader smoke check (needs VERSE_GPKG_TEST_FILE)
 NEW_EXAMPLE(osgVerse_Test_Cloud_Rendering cloud_rendering_test.cpp)  # Volumetric cloud rendering example
 NEW_EXAMPLE(osgVerse_Test_Forward_Pbr forward_pbr_test.cpp)  # Forward PBR rendering pass example
 NEW_EXAMPLE(osgVerse_Test_PathTrace pathtrace_test.cpp)  # Progressive GPU path tracing pipeline example
@@ -232,3 +233,10 @@ ADD_VERSE_TEST(osgVerse_Test_Plugins_OGC osgVerse_Test_Plugins smoke --ext verse
 ADD_VERSE_TEST(osgVerse_Test_Plugins_TMS osgVerse_Test_Plugins smoke --ext verse_tms)
 ADD_VERSE_TEST(osgVerse_Test_Plugins_GeoJson osgVerse_Test_Plugins smoke --ext verse_geojson)
 ADD_VERSE_TEST(osgVerse_Test_Plugins_PmTiles osgVerse_Test_Plugins smoke --ext verse_pmtiles)
+ADD_VERSE_TEST(osgVerse_Test_Plugins_GPKG osgVerse_Test_Plugins smoke --ext verse_gpkg)
+
+# The GeoPackage case needs a fixture (work/verify_gpkg.py generates it), so it is registered
+# only when the environment variable points at one; see AGENTS.md "CTest"
+IF(EXISTS "$ENV{VERSE_GPKG_TEST_FILE}")
+    ADD_VERSE_TEST(osgVerse_Test_GPKG osgVerse_Test_GPKG gpkg --file "$ENV{VERSE_GPKG_TEST_FILE}")
+ENDIF()

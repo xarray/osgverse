@@ -385,6 +385,7 @@ namespace osgVerse
         regObject->addFileExtensionAlias("pbf", "verse_mvt");
         regObject->addFileExtensionAlias("pmtiles", "verse_pmtiles");
         regObject->addFileExtensionAlias("shp", "verse_shp");
+        regObject->addFileExtensionAlias("gpkg", "verse_gpkg");
         regObject->addFileExtensionAlias("geojson", "verse_geojson");
         regObject->addFileExtensionAlias("fgb", "verse_geojson");
         regObject->addFileExtensionAlias("kml", "verse_kml");
