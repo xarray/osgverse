@@ -516,20 +516,6 @@ Machine readable results (what CI and agents should use instead of grepping stdo
   and `parseAgentOptions()` + `applyAgentOptions()` split parsing from viewer wiring when a
   program needs to inspect or override the options first.
 
-Machine readable results (what CI and agents should use instead of grepping stdout):
-
-- `--agent-shots "60:c;120:e"` captures after frame 60 with `c` pressed and after frame 120 with
-  `e` pressed, writing `PREFIX_shot1_<idx>.png` and `PREFIX_shot2_<idx>.png`. Both images come
-  from **one process**, so an A/B difference can only come from the toggled feature.
-- `--agent-timeout SEC` ends a stuck run (exit code 2) instead of blocking CI forever.
-- `--agent-report FILE` writes the run state as JSON: `exitReason`, `framesRendered`,
-  `failedSnapshots`, `seconds` and the list of written `snapshots`.
-- Programs return `getAgentExitCode()` instead of `0` (`viewer`, `valdrada`, `Game_Tetris3D`,
-  `sdl_es_viewer`, `cloud_rendering_test` already do): 0 = ok or agent mode off, 1 = capture
-  failed/nothing captured, 2 = timeout. `getAgentRunState()` exposes the same state in-process,
-  and `parseAgentOptions()` + `applyAgentOptions()` split parsing from viewer wiring when a
-  program needs to inspect or override the options first.
-
 For a plain `timeout N ./osgVerse_Viewer` run (no `--agent`), the window is still created on
 the machine's display; redirect the log to a file and inspect it as below.
 
