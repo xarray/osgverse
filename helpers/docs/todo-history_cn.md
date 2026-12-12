@@ -8,6 +8,11 @@
 
 ## 更新说明
 
+#### 更新说明（2026-12-12，KTX2 BasisU 前置校验与回归测试）
+- **问题**：issue `ICVZGJ` 指出 `LoadTextureKTX.cpp` 未检查 KTX2 超级压缩/格式前提。当前确认仍存在：`saveImageToKtx()` 只判断 `useBASISU && !compressed`，没有校验 `supercompressionScheme`、`isCompressed`、component 大小和 `vkFormat` 白名单；压缩失败只打印通用日志，之后仍继续写出未压缩 KTX2。
+- **修复**：新增 `validateKtx2BasisEncoding()`，要求 `KTX_SS_NONE`、非块压缩、8-bit component、合法 component 数且 `vkFormat` 为 `R8/RG8/RGB8/RGBA8` 的 UNORM/SRGB；压缩前失败返回 `NULL`，压缩失败也销毁并返回失败，不再静默写未压缩文件。1D 纹理按 KTX 编码器惯例提升为 2D。读取端 `ktxTexture2_TranscodeBasis` 失败时打印 `ktxErrorString`、supercompression scheme 和 VkFormat，并返回 `NULL`。
+- **测试**：新增 `tests/ktx_test.cpp` 与 `osgVerse_Test_KTX`（ctest smoke;io）：RGBA8 + BasisU 保存/转码往返、RGBA16 + BasisU 明确拒绝、RGBA8_SNORM 拒绝、RGBA16 关闭 BasisU 仍可写未压缩 KTX2。`ctest -C RelWithDebInfo -R osgVerse_Test_KTX` 通过。
+
 #### 更新说明（2026-12-12，Valdrada 地标高保真 LOD 与量化 GLB）
 - **量化 GLB**：`LoaderGLTF` 补齐 `KHR_mesh_quantization`，POSITION/NORMAL/TANGENT/TEXCOORD 支持 normalized int8/uint8/int16/uint16（以及 float），并与 `EXT_meshopt_compression` 解码 buffer 配合。`liberty_statue_l3.glb` 的转换结果从 636B 空壳变为 199KB 完整场景，不再出现 unsupported attribute 警告。
 - **自由女神像**：`valdrada_landmarks.cpp` 按 `0/650/2400/7000m` 建立四级 `osg::LOD`，保留程序化基座并把 GLB 雕像放到基座顶；缺失级别由邻近级别覆盖，GLB 全部缺失时回退程序化雕像。日志为 `liberty statue LOD: 4 levels` 与 `libertyLod=on`。

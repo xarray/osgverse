@@ -135,6 +135,7 @@ NEW_TEST(osgVerse_Test_Agent_Utilities agent_utilities_test.cpp)  # AgentUtiliti
 NEW_TEST(osgVerse_Test_GPKG gpkg_test.cpp)  # GeoPackage reader smoke check (needs VERSE_GPKG_TEST_FILE)
 NEW_TEST(osgVerse_Test_PBR_Layout pbr_layout_test.cpp)  # pbrlayout pseudo-loader ORM packing check
 NEW_TEST(osgVerse_Test_Modeling_Helpers modeling_helpers_test.cpp)  # MathExpression / PointCloudQuery checks
+NEW_TEST(osgVerse_Test_KTX ktx_test.cpp)  # KTX2 BasisU format preconditions and round trip
 NEW_EXAMPLE(osgVerse_Test_Cloud_Rendering cloud_rendering_test.cpp)  # Volumetric cloud rendering example
 NEW_EXAMPLE(osgVerse_Test_Forward_Pbr forward_pbr_test.cpp)  # Forward PBR rendering pass example
 NEW_EXAMPLE(osgVerse_Test_PathTrace pathtrace_test.cpp)  # Progressive GPU path tracing pipeline example
@@ -244,6 +245,7 @@ ADD_VERSE_TEST(osgVerse_Test_Node_Selector osgVerse_Test_Node_Selector smoke)
 ADD_VERSE_TEST(osgVerse_Test_PBR_Layout osgVerse_Test_PBR_Layout smoke)
 ADD_VERSE_TEST(osgVerse_Test_Modeling_Helpers osgVerse_Test_Modeling_Helpers smoke)
 ADD_VERSE_TEST(osgVerse_Test_IO_roundtrip osgVerse_Test_IO_roundtrip "smoke;io")
+ADD_VERSE_TEST(osgVerse_Test_KTX osgVerse_Test_KTX "smoke;io")
 ADD_VERSE_TEST(osgVerse_Test_Agent_Utilities osgVerse_Test_Agent_Utilities smoke)
 ADD_VERSE_TEST(osgVerse_Test_OGC osgVerse_Test_OGC net --service wms --dump-only)
 

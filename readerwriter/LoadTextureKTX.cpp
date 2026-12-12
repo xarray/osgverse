@@ -242,6 +242,70 @@ static bool isCompressedInternalFormat(GLint fmt)
     }
 }
 
+// KHR_texture_basisu / KTX2 encoders only accept these uncompressed 8-bit
+// formats. Packed, float, 16-bit and already-compressed inputs must be
+// rejected before CompressBasisEx(), otherwise the KTX library returns a
+// generic KTX_INVALID_OPERATION that does not explain which precondition
+// failed. See ktxTexture2_CompressBasisEx() in 3rdparty/ktx/basis_encode.cpp.
+static bool isKtx2BasisEncodableFormat(VkFormat format)
+{
+    switch (format)
+    {
+    case VK_FORMAT_R8_UNORM:
+    case VK_FORMAT_R8_SRGB:
+    case VK_FORMAT_R8G8_UNORM:
+    case VK_FORMAT_R8G8_SRGB:
+    case VK_FORMAT_R8G8B8_UNORM:
+    case VK_FORMAT_R8G8B8_SRGB:
+    case VK_FORMAT_R8G8B8A8_UNORM:
+    case VK_FORMAT_R8G8B8A8_SRGB:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool validateKtx2BasisEncoding(ktxTexture2* texture)
+{
+    if (texture == NULL) return false;
+    if (texture->supercompressionScheme != KTX_SS_NONE)
+    {
+        OSG_WARN << "[LoaderKTX] Cannot apply BasisU: texture already uses "
+                 << ktxSupercompressionSchemeString(texture->supercompressionScheme)
+                 << " supercompression" << std::endl;
+        return false;
+    }
+    if (texture->isCompressed)
+    {
+        OSG_WARN << "[LoaderKTX] Cannot apply BasisU to an already block-compressed texture"
+                 << std::endl;
+        return false;
+    }
+
+    ktx_uint32_t numComponents = 0, componentSize = 0;
+    ktxTexture2_GetComponentInfo(texture, &numComponents, &componentSize);
+    if (componentSize != 1)
+    {
+        OSG_WARN << "[LoaderKTX] Cannot apply BasisU: components are "
+                 << componentSize << " bytes, expected 8-bit components" << std::endl;
+        return false;
+    }
+    if (numComponents == 0 || numComponents > 4)
+    {
+        OSG_WARN << "[LoaderKTX] Cannot apply BasisU: unsupported component count "
+                 << numComponents << std::endl;
+        return false;
+    }
+    if (!isKtx2BasisEncodableFormat((VkFormat)texture->vkFormat))
+    {
+        OSG_WARN << "[LoaderKTX] Cannot apply BasisU to VkFormat 0x" << std::hex
+                 << texture->vkFormat << std::dec
+                 << "; expected R8/RG8/RGB8/RGBA8 UNORM or SRGB" << std::endl;
+        return false;
+    }
+    return true;
+}
+
 namespace osgVerse
 {
     static osg::ref_ptr<osg::Image> loadImageFromKtx(ktxTexture* texture, const osgDB::Options* opt,
@@ -291,7 +355,17 @@ namespace osgVerse
             }
 
             result = ktxTexture2_TranscodeBasis((ktxTexture2*)texture, fmt, 0);
-            transcoded = (result == KTX_SUCCESS);
+            if (result != KTX_SUCCESS)
+            {
+                ktxTexture2* tex2 = (ktxTexture2*)texture;
+                OSG_WARN << "[LoaderKTX] KTX2 transcode failed: "
+                         << ktxErrorString(result) << ", supercompression="
+                         << ktxSupercompressionSchemeString(tex2->supercompressionScheme)
+                         << ", VkFormat=0x" << std::hex << tex2->vkFormat << std::dec
+                         << std::endl;
+                return NULL;
+            }
+            transcoded = true;
         }
 
         // Compute mipmap level offsets and total size
@@ -452,7 +526,9 @@ namespace osgVerse
         createInfo.baseWidth = image0->s();
         createInfo.baseHeight = image0->t();
         createInfo.baseDepth = image0->r();
-        createInfo.numDimensions = (image0->r() > 1) ? 3 : ((image0->t() > 1) ? 2 : 1);
+        // KTX's encoder converts 1D textures to 2D; keep the same convention
+        // so a 1-pixel-high image can be encoded instead of failing later.
+        createInfo.numDimensions = (image0->r() > 1) ? 3 : 2;
         createInfo.numLevels = image0->isMipmap() ? numMipmaps0 : 1;
         createInfo.numLayers = asCubeMap ? 1 : images.size();
         createInfo.numFaces = asCubeMap ? images.size() : 1;
@@ -484,6 +560,15 @@ namespace osgVerse
         {
             OSG_WARN << "[LoaderKTX] Unable to create KTX for saving: "
                      << ktxErrorString(result) << std::endl; return NULL;
+        }
+
+        // Check the KTX2 encoder preconditions before touching the image data.
+        // An unsupported request must fail explicitly instead of silently
+        // writing an uncompressed KTX2 that the caller believes is BasisU.
+        if (useBASISU && !compressed &&
+            !validateKtx2BasisEncoding((ktxTexture2*)texture))
+        {
+            ktxTexture_Destroy(texture); return NULL;
         }
 
         for (size_t i = 0; i < images.size(); ++i)
@@ -538,6 +623,7 @@ namespace osgVerse
             {
                 OSG_WARN << "[LoaderKTX] Failed to compress ktxTexture2: "
                          << ktxErrorString(result) << std::endl;
+                ktxTexture_Destroy(texture); return NULL;
             }
         }
         return texture;
