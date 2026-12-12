@@ -3,11 +3,15 @@
 #include <osg/Array>
 #include <osg/Geode>
 #include <osg/Geometry>
+#include <osg/LOD>
+#include <osg/MatrixTransform>
 #include <osg/Notify>
 #include <osg/PrimitiveSet>
+#include <osgDB/ReadFile>
 #include <pipeline/Pipeline.h>
 #include <picojson.h>
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -209,8 +213,10 @@ namespace
         const int16_t* pos;
         const uint8_t* col;
         const uint32_t* idx;
+        size_t posCount, colCount, idxCount;
         float scale;
-        L6Cache() : pos(NULL), col(NULL), idx(NULL), scale(0.125f) {}
+        L6Cache() : pos(NULL), col(NULL), idx(NULL), posCount(0), colCount(0),
+                    idxCount(0), scale(0.125f) {}
 
         bool section(const picojson::value& header, const char* name,
                      size_t base, size_t total, const char** ptr, size_t& count)
@@ -248,44 +254,56 @@ namespace
             size_t base = 8 + headerLen + ((4 - ((8 + headerLen) % 4)) % 4);
             const char* p = NULL; size_t n = 0;
             if (!section(header, "pos", base, size, &p, n)) return false;
-            pos = reinterpret_cast<const int16_t*>(p);
+            pos = reinterpret_cast<const int16_t*>(p); posCount = n;
             if (!section(header, "col", base, size, &p, n)) return false;
-            col = reinterpret_cast<const uint8_t*>(p);
+            col = reinterpret_cast<const uint8_t*>(p); colCount = n;
             if (!section(header, "idx", base, size, &p, n)) return false;
-            idx = reinterpret_cast<const uint32_t*>(p);
-            return true;
+            idx = reinterpret_cast<const uint32_t*>(p); idxCount = n;
+            return posCount >= 3 && colCount >= 4 && idxCount > 0;
         }
     };
 
     static void buildFromL6(Batch& batch, const std::vector<Record>& records,
-                            const L6Cache& cache)
+                            const L6Cache& cache, bool skipStatue)
     {
+        int skippedTriangles = 0;
         for (size_t k = 0; k < records.size(); ++k)
         {
             const Record& r = records[k];
-            // Bridges are already built by valdrada_bridges.cpp; everything else
-            // (including the liberty module's GLB silhouette) is ours to draw.
-            if (r.ni < 3 || r.kind == "bridge") continue;
-            for (int t = r.i0; t + 2 < r.i0 + r.ni; t += 3)
+            // Bridges are already built by valdrada_bridges.cpp; the liberty GLB
+            // replaces the L6 silhouette when the four-level model is available.
+            if (r.ni < 3 || r.kind == "bridge" ||
+                (skipStatue && r.key == "statueOfLiberty")) continue;
+            if (r.i0 < 0) continue;
+            const size_t i0 = (size_t)r.i0;
+            const size_t iEnd = std::min(i0 + (size_t)r.ni, cache.idxCount);
+            for (size_t t = i0; t + 2 < iEnd; t += 3)
             {
                 osg::Vec3 tri[3];
                 osg::Vec4 colr;
+                bool valid = true;
                 for (int w = 0; w < 3; ++w)
                 {
                     uint32_t vi = cache.idx[t + w];
+                    if ((size_t)vi >= cache.posCount / 3 || (size_t)vi * 4 + 3 >= cache.colCount)
+                    { valid = false; break; }
                     float x = (float)(cache.pos[vi * 3] * cache.scale);
                     float y = (float)(cache.pos[vi * 3 + 1] * cache.scale);
                     float z = (float)(cache.pos[vi * 3 + 2] * cache.scale);
                     tri[w] = toOsg(x, y, z);
                     if (w == 0)
-                        colr = osg::Vec4(cache.col[vi * 4] / 255.0f, cache.col[vi * 4 + 1] / 255.0f,
-                                         cache.col[vi * 4 + 2] / 255.0f, 1.0f);
+                        colr = osg::Vec4(srgbChannel(cache.col[vi * 4] / 255.0f),
+                                         srgbChannel(cache.col[vi * 4 + 1] / 255.0f),
+                                         srgbChannel(cache.col[vi * 4 + 2] / 255.0f), 1.0f);
                 }
-                batch.face(tri[0] + osg::Vec3((float)r.cx, (float)(-r.cz), (float)r.originY),
-                           tri[1] + osg::Vec3((float)r.cx, (float)(-r.cz), (float)r.originY),
-                           tri[2] + osg::Vec3((float)r.cx, (float)(-r.cz), (float)r.originY), colr);
+                if (!valid) { ++skippedTriangles; continue; }
+                const osg::Vec3 offset((float)r.cx, (float)(-r.cz), (float)r.originY);
+                batch.face(tri[0] + offset, tri[1] + offset, tri[2] + offset, colr);
             }
         }
+        if (skippedTriangles > 0)
+            OSG_WARN << "[Valdrada] L6 landmarks skipped " << skippedTriangles
+                     << " triangles with out-of-range indices" << std::endl;
     }
 
     static void addSetback(Batch& batch, float x, float y, float base, float h,
@@ -354,12 +372,18 @@ namespace
         (void)r;
     }
 
-    static void addStatue(Batch& batch, float x, float y, float base, float h)
+    static void addLibertyPedestal(Batch& batch, float x, float y, float base, float h)
     {
         float ped = h * 0.47f;
         batch.box(x, y, base, base + ped * 0.18f, 30.0f, 30.0f, C_STONE);
         batch.box(x, y, base + ped * 0.18f, base + ped * 0.78f, 22.0f, 22.0f, C_STONE);
         batch.box(x, y, base + ped * 0.78f, base + ped, 26.0f, 26.0f, C_LIMESTONE);
+    }
+
+    static void addStatue(Batch& batch, float x, float y, float base, float h)
+    {
+        float ped = h * 0.47f;
+        addLibertyPedestal(batch, x, y, base, h);
         batch.coneZ(x, y, base + ped, base + ped + h * 0.22f, 12.0f, 6.0f, C_COPPER, 16);
         batch.coneZ(x, y, base + ped + h * 0.22f, base + ped + h * 0.31f,
                     6.0f, 3.4f, C_COPPER, 12);
@@ -478,6 +502,59 @@ namespace
     }
 }
 
+    // Four-level Statue of Liberty scan, matching the client's LOD distances.
+    // The loader converts glTF Y-up to OSG Z-up; the source GLBs use
+    // KHR_mesh_quantization + EXT_meshopt_compression.
+    static osg::Node* loadStatueLod(const Record& r, const std::string& modelsDir)
+    {
+        static const char* files[] =
+        {
+            "liberty_statue_l0.glb", "liberty_statue_l1.glb",
+            "liberty_statue_l2.glb", "liberty_statue_l3.glb"
+        };
+        static const float distances[] = { 0.0f, 650.0f, 2400.0f, 7000.0f };
+        struct LoadedLevel { osg::ref_ptr<osg::Node> node; int level; };
+        std::vector<LoadedLevel> levels;
+        for (int i = 0; i < 4; ++i)
+        {
+            std::string file = modelsDir.empty() ? files[i] : modelsDir + "/" + files[i];
+            osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(file);
+            if (node.valid()) { LoadedLevel l; l.node = node; l.level = i; levels.push_back(l); }
+            else OSG_WARN << "[Valdrada] Liberty LOD missing: " << file << std::endl;
+        }
+        if (levels.empty()) return NULL;
+
+        osg::ref_ptr<osg::LOD> lod = new osg::LOD;
+        lod->setName("liberty:statue");
+        lod->setRangeMode(osg::LOD::DISTANCE_FROM_EYE_POINT);
+        lod->setCenterMode(osg::LOD::USER_DEFINED_CENTER);
+        lod->setCenter(osg::Vec3(0.0f, 0.0f, 0.0f));
+        lod->setRadius(60.0f);
+        for (size_t k = 0; k < levels.size(); ++k)
+        {
+            // If a level is missing, stretch the nearest loaded level to cover
+            // its range rather than leaving a hole in the statue.
+            float minDistance = k == 0 ? 0.0f : distances[levels[k].level];
+            float maxDistance = (k + 1 < levels.size()) ? distances[levels[k + 1].level] : FLT_MAX;
+            lod->addChild(levels[k].node.get());
+            lod->setRange((unsigned int)k, minDistance, maxDistance);
+        }
+
+        osg::MatrixTransform* root = new osg::MatrixTransform;
+        root->setName("valdrada_liberty_statue");
+        // The GLB contains the statue and flame, not Hunt's pedestal. Keep the
+        // procedural pedestal and seat the scan on its top.
+        root->setMatrix(osg::Matrix::translate(r.cx, -r.cz,
+                         r.originY + r.top * 0.47));
+        root->addChild(lod.get());
+        osgVerse::Pipeline::setPipelineMask(*root,
+            DEFERRED_SCENE_MASK | SHADOW_CASTER_MASK,
+            osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+        OSG_NOTICE << "[Valdrada] liberty statue LOD: " << levels.size()
+                   << " levels from " << modelsDir << std::endl;
+        return root;
+    }
+
 osg::Group* createValdradaLandmarks(const std::string& landmarksFile)
 {
     std::ifstream in(landmarksFile.c_str(), std::ios::in | std::ios::binary);
@@ -497,6 +574,17 @@ osg::Group* createValdradaLandmarks(const std::string& landmarksFile)
 
     std::vector<Record> records;
     parseRecords(root, records);
+    const Record* statueRecord = NULL;
+    for (size_t i = 0; i < records.size(); ++i)
+        if (records[i].key == "statueOfLiberty") { statueRecord = &records[i]; break; }
+
+    std::string dataDir = dirName(landmarksFile);
+    std::string modelsDir = dataDir.empty() ? std::string()
+                          : dirName(dataDir) + "/models/landmarks";
+    osg::ref_ptr<osg::Node> statue;
+    if (statueRecord) statue = loadStatueLod(*statueRecord, modelsDir);
+    const bool skipStatue = statue.valid();
+
     Batch batch;
     std::string source = "procedural builders";
     std::string l6name = text(root, "file");
@@ -508,36 +596,47 @@ osg::Group* createValdradaLandmarks(const std::string& landmarksFile)
         L6Cache cache;
         if (cache.load(l6file))
         {
-            buildFromL6(batch, records, cache);
+            buildFromL6(batch, records, cache, skipStatue);
             source = l6file;
         }
         else printValdradaDataHint(l6file);
     }
     else printValdradaDataHint(landmarksFile + " (no L6 'file' field)");
 
-    if (source == "procedural builders")
+    if (source == "procedural builders" || batch.indices->empty())
     {
+        if (source != "procedural builders")
+            source += " (empty, procedural fallback)";
         for (size_t i = 0; i < records.size(); ++i)
         {
             const Record& r = records[i];
-            if (r.kind == "bridge") continue;
+            if (r.kind == "bridge" || (skipStatue && r.key == "statueOfLiberty")) continue;
             buildProcedural(batch, r);
         }
     }
+    if (skipStatue && statueRecord)
+        addLibertyPedestal(batch, (float)statueRecord->cx,
+                           (float)(-statueRecord->cz), (float)statueRecord->originY,
+                           (float)statueRecord->top);
 
     osg::Geometry* geom = batch.finish();
-    if (!geom) return NULL;
-    osg::Geode* geode = new osg::Geode;
-    geode->setName("valdrada_landmarks");
-    geode->addDrawable(geom);
-    osgVerse::Pipeline::setPipelineMask(*geode,
-        DEFERRED_SCENE_MASK | SHADOW_CASTER_MASK,
-        osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
     osg::Group* group = new osg::Group;
     group->setName("valdrada_landmarks");
-    group->addChild(geode);
+    if (geom)
+    {
+        osg::Geode* geode = new osg::Geode;
+        geode->setName("valdrada_landmarks");
+        geode->addDrawable(geom);
+        osgVerse::Pipeline::setPipelineMask(*geode,
+            DEFERRED_SCENE_MASK | SHADOW_CASTER_MASK,
+            osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+        group->addChild(geode);
+    }
+    if (statue.valid()) group->addChild(statue.get());
+    if (group->getNumChildren() == 0) return NULL;
     OSG_NOTICE << "[Valdrada] landmarks built: " << records.size() << " records, source="
-               << source << ", triangles=" << geom->getPrimitiveSet(0)->getNumIndices() / 3
-               << std::endl;
+               << source << ", triangles="
+               << (geom ? geom->getPrimitiveSet(0)->getNumIndices() / 3 : 0)
+               << ", libertyLod=" << (statue.valid() ? "on" : "off") << std::endl;
     return group;
 }

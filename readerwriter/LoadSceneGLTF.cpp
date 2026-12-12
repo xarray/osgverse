@@ -33,6 +33,8 @@
 #include <osg/GLExtensions>
 #include <osg/RenderInfo>
 #include <regex>
+#include <limits>
+#include <algorithm>
 
 #include <picojson.h>
 #include <libhv/all/client/requests.h>
@@ -53,6 +55,7 @@ namespace osgVerse
         "KHR_draco_mesh_compression",
 #endif
         "EXT_meshopt_compression",
+        "KHR_mesh_quantization",
         "EXT_mesh_gpu_instancing",
         "EXT_texture_webp",
         "KHR_texture_basisu",
@@ -66,6 +69,97 @@ namespace osgVerse
     };
 
 static const std::vector<unsigned char> g_emptyMeshoptData;
+
+// KHR_mesh_quantization stores attributes as normalized signed/unsigned bytes or
+// shorts (and, for some exporters, integers). OSG can keep normalized integer
+// arrays, but the rest of the loader (bounds, skinning, Gaussian paths) assumes
+// float Vec3 arrays, so decode to float here. The signed minimum must clamp to
+// -1 just as the GL normalized conversion does.
+static float readGltfComponent(const unsigned char* p, int type, bool normalized)
+{
+    switch (type)
+    {
+    case TINYGLTF_COMPONENT_TYPE_BYTE:
+        {
+            int8_t v = 0; memcpy(&v, p, sizeof(v));
+            return normalized ? std::max((float)v / 127.0f, -1.0f) : (float)v;
+        }
+    case TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE:
+        {
+            uint8_t v = 0; memcpy(&v, p, sizeof(v));
+            return normalized ? (float)v / 255.0f : (float)v;
+        }
+    case TINYGLTF_COMPONENT_TYPE_SHORT:
+        {
+            int16_t v = 0; memcpy(&v, p, sizeof(v));
+            return normalized ? std::max((float)v / 32767.0f, -1.0f) : (float)v;
+        }
+    case TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT:
+        {
+            uint16_t v = 0; memcpy(&v, p, sizeof(v));
+            return normalized ? (float)v / 65535.0f : (float)v;
+        }
+    case TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT:
+        {
+            uint32_t v = 0; memcpy(&v, p, sizeof(v));
+            return normalized ? (float)((double)v / 4294967295.0) : (float)v;
+        }
+    case TINYGLTF_COMPONENT_TYPE_FLOAT:
+        {
+            float v = 0.0f; memcpy(&v, p, sizeof(v)); return v;
+        }
+    default:
+        return 0.0f;
+    }
+}
+
+static osg::Vec3Array* readGltfVec3Array(const unsigned char* data, size_t offset,
+                                         size_t stride, int count, int compSize,
+                                         int componentType, bool normalized)
+{
+    osg::Vec3Array* out = new osg::Vec3Array(count);
+    const size_t elementSize = (size_t)compSize * 3;
+    for (int i = 0; i < count; ++i)
+    {
+        const unsigned char* p = data + offset + (stride ? stride : elementSize) * (size_t)i;
+        (*out)[i].set(readGltfComponent(p, componentType, normalized),
+                      readGltfComponent(p + compSize, componentType, normalized),
+                      readGltfComponent(p + compSize * 2, componentType, normalized));
+    }
+    return out;
+}
+
+static osg::Vec2Array* readGltfVec2Array(const unsigned char* data, size_t offset,
+                                         size_t stride, int count, int compSize,
+                                         int componentType, bool normalized)
+{
+    osg::Vec2Array* out = new osg::Vec2Array(count);
+    const size_t elementSize = (size_t)compSize * 2;
+    for (int i = 0; i < count; ++i)
+    {
+        const unsigned char* p = data + offset + (stride ? stride : elementSize) * (size_t)i;
+        (*out)[i].set(readGltfComponent(p, componentType, normalized),
+                      readGltfComponent(p + compSize, componentType, normalized));
+    }
+    return out;
+}
+
+static osg::Vec4Array* readGltfVec4Array(const unsigned char* data, size_t offset,
+                                         size_t stride, int count, int compSize,
+                                         int componentType, bool normalized)
+{
+    osg::Vec4Array* out = new osg::Vec4Array(count);
+    const size_t elementSize = (size_t)compSize * 4;
+    for (int i = 0; i < count; ++i)
+    {
+        const unsigned char* p = data + offset + (stride ? stride : elementSize) * (size_t)i;
+        (*out)[i].set(readGltfComponent(p, componentType, normalized),
+                      readGltfComponent(p + compSize, componentType, normalized),
+                      readGltfComponent(p + compSize * 2, componentType, normalized),
+                      readGltfComponent(p + compSize * 3, componentType, normalized));
+    }
+    return out;
+}
 
 const std::vector<unsigned char>& LoaderGLTF::decodeMeshoptBufferView(int bufferViewID)
 {
@@ -1188,35 +1282,83 @@ namespace osgVerse
                 //std::cout << attrib->first << ": Size = " << size << ", Components = " << compNum
                 //          << ", ComponentBytes = " << compSize << std::endl;
 
-                if (attrib->first.compare("POSITION") == 0 && compSize == 4 && compNum == 3)
+                if (attrib->first.compare("POSITION") == 0 && compNum == 3)
                 {
-                    osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array(size);
-                    copyBufferData(&(*va)[0], &bufferData[offset], copySize, stride, size);
+                    osg::ref_ptr<osg::Vec3Array> va;
+                    if (attrAccessor.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT && compSize == 4)
+                    {
+                        va = new osg::Vec3Array(size);
+                        copyBufferData(&(*va)[0], &bufferData[offset], copySize, stride, size);
 #if OSG_VERSION_GREATER_THAN(3, 1, 8)
-                    va->setNormalize(attrAccessor.normalized);
+                        va->setNormalize(attrAccessor.normalized);
 #endif
-                    if (!gsData.enabled) geom->setVertexArray(va.get());
-                    else static_cast<GaussianGeometry*>(geom.get())->setPosition(va.get());
+                    }
+                    else if (compSize == 1 || compSize == 2)
+                    {
+                        // KHR_mesh_quantization (normalized byte/short positions)
+                        va = readGltfVec3Array(&bufferData[offset], 0, stride, size, compSize,
+                                               attrAccessor.componentType, attrAccessor.normalized);
+                    }
+                    else
+                        OSG_WARN << "[LoaderGLTF] Unsupported POSITION component size " << compSize << std::endl;
+
+                    if (va.valid())
+                    {
+                        if (!gsData.enabled) geom->setVertexArray(va.get());
+                        else static_cast<GaussianGeometry*>(geom.get())->setPosition(va.get());
+                    }
                 }
-                else if (attrib->first.compare("NORMAL") == 0 && compSize == 4 && compNum == 3)
+                else if (attrib->first.compare("NORMAL") == 0 && compNum == 3)
                 {
-                    osg::ref_ptr<osg::Vec3Array> na = new osg::Vec3Array(size);
-                    copyBufferData(&(*na)[0], &bufferData[offset], copySize, stride, size);
+                    osg::ref_ptr<osg::Vec3Array> na;
+                    if (attrAccessor.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT && compSize == 4)
+                    {
+                        na = new osg::Vec3Array(size);
+                        copyBufferData(&(*na)[0], &bufferData[offset], copySize, stride, size);
 #if OSG_VERSION_GREATER_THAN(3, 1, 8)
-                    na->setNormalize(attrAccessor.normalized);
+                        na->setNormalize(attrAccessor.normalized);
 #endif
-                    if (!gsData.enabled) geom->setNormalArray(na.get());
-                    geom->setNormalBinding(osg::Geometry::BIND_PER_VERTEX);
+                    }
+                    else if (compSize == 1 || compSize == 2)
+                    {
+                        // KHR_mesh_quantization (normalized byte/short normals)
+                        na = readGltfVec3Array(&bufferData[offset], 0, stride, size, compSize,
+                                               attrAccessor.componentType, attrAccessor.normalized);
+                    }
+                    else
+                        OSG_WARN << "[LoaderGLTF] Unsupported NORMAL component size " << compSize << std::endl;
+
+                    if (na.valid())
+                    {
+                        if (!gsData.enabled) geom->setNormalArray(na.get());
+                        geom->setNormalBinding(osg::Geometry::BIND_PER_VERTEX);
+                    }
                 }
-                else if (attrib->first.compare("TANGENT") == 0 && compSize == 4 && compNum == 4)
+                else if (attrib->first.compare("TANGENT") == 0 && compNum == 4)
                 {
-                    osg::ref_ptr<osg::Vec4Array> ta = new osg::Vec4Array(size);
-                    copyBufferData(&(*ta)[0], &bufferData[offset], copySize, stride, size);
+                    osg::ref_ptr<osg::Vec4Array> ta;
+                    if (attrAccessor.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT && compSize == 4)
+                    {
+                        ta = new osg::Vec4Array(size);
+                        copyBufferData(&(*ta)[0], &bufferData[offset], copySize, stride, size);
 #if OSG_VERSION_GREATER_THAN(3, 1, 8)
-                    ta->setNormalize(attrAccessor.normalized);
+                        ta->setNormalize(attrAccessor.normalized);
 #endif
-                    if (!gsData.enabled) geom->setVertexAttribArray(6, ta.get());
-                    geom->setVertexAttribBinding(6, osg::Geometry::BIND_PER_VERTEX);
+                    }
+                    else if (compSize == 1 || compSize == 2)
+                    {
+                        // KHR_mesh_quantization (normalized byte/short tangents)
+                        ta = readGltfVec4Array(&bufferData[offset], 0, stride, size, compSize,
+                                               attrAccessor.componentType, attrAccessor.normalized);
+                    }
+                    else
+                        OSG_WARN << "[LoaderGLTF] Unsupported TANGENT component size " << compSize << std::endl;
+
+                    if (ta.valid())
+                    {
+                        if (!gsData.enabled) geom->setVertexAttribArray(6, ta.get());
+                        geom->setVertexAttribBinding(6, osg::Geometry::BIND_PER_VERTEX);
+                    }
                 }
                 else if (attrib->first.find("COLOR") == 0 && compNum == 4)
                 {
@@ -1269,7 +1411,7 @@ namespace osgVerse
                         }
                     }
                 }
-                else if (attrib->first.find("TEXCOORD_") != std::string::npos && compSize == 4 && compNum == 2)
+                else if (attrib->first.find("TEXCOORD_") != std::string::npos && compNum == 2)
                 {
                     int texUnit = atoi(attrib->first.substr(9).c_str());
                     if (texUnit > 7)
@@ -1279,12 +1421,26 @@ namespace osgVerse
                     }
                     else
                     {
-                        osg::ref_ptr<osg::Vec2Array> ta = new osg::Vec2Array(size);
-                        copyBufferData(&(*ta)[0], &bufferData[offset], copySize, stride, size);
+                        osg::ref_ptr<osg::Vec2Array> ta;
+                        if (attrAccessor.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT && compSize == 4)
+                        {
+                            ta = new osg::Vec2Array(size);
+                            copyBufferData(&(*ta)[0], &bufferData[offset], copySize, stride, size);
 #if OSG_VERSION_GREATER_THAN(3, 1, 8)
-                        ta->setNormalize(attrAccessor.normalized);
+                            ta->setNormalize(attrAccessor.normalized);
 #endif
-                        if (!gsData.enabled) geom->setTexCoordArray(texUnit, ta.get());
+                        }
+                        else if (compSize == 1 || compSize == 2)
+                        {
+                            // KHR_mesh_quantization (normalized byte/short UVs)
+                            ta = readGltfVec2Array(&bufferData[offset], 0, stride, size, compSize,
+                                                   attrAccessor.componentType, attrAccessor.normalized);
+                        }
+                        else
+                            OSG_WARN << "[LoaderGLTF] Unsupported TEXCOORD component size "
+                                     << compSize << std::endl;
+
+                        if (ta.valid() && !gsData.enabled) geom->setTexCoordArray(texUnit, ta.get());
                     }
                 }
                 else if (attrib->first.find("JOINTS_") != std::string::npos && compNum == 4)

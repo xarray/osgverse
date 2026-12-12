@@ -8,6 +8,13 @@
 
 ## 更新说明
 
+#### 更新说明（2026-12-12，Valdrada 地标高保真 LOD 与量化 GLB）
+- **量化 GLB**：`LoaderGLTF` 补齐 `KHR_mesh_quantization`，POSITION/NORMAL/TANGENT/TEXCOORD 支持 normalized int8/uint8/int16/uint16（以及 float），并与 `EXT_meshopt_compression` 解码 buffer 配合。`liberty_statue_l3.glb` 的转换结果从 636B 空壳变为 199KB 完整场景，不再出现 unsupported attribute 警告。
+- **自由女神像**：`valdrada_landmarks.cpp` 按 `0/650/2400/7000m` 建立四级 `osg::LOD`，保留程序化基座并把 GLB 雕像放到基座顶；缺失级别由邻近级别覆盖，GLB 全部缺失时回退程序化雕像。日志为 `liberty statue LOD: 4 levels` 与 `libertyLod=on`。
+- **L6 健壮性**：`L6Cache` 记录 pos/col/idx 数量，`buildFromL6()` 校验负 `i0`、索引范围和越界三角形；顶点色由 sRGB 转为 linear；L6 为空或无有效几何时回退程序化体量。
+- **验证**：`osgVerseReaderWriter` 与 `osgVerse_Valdrada` 的 RelWithDebInfo 构建通过；`osgconv` 成功转换量化 GLB。`work/liberty_statue_view2_0000.png` 目检雕像直立、基座正常，`work/liberty_city_final_0000.png` 默认城市正常，运行日志 0 GL/VAO/shader 错误。`lod16/landmarks_l6.bin` 当前缺失，L6 边界保护尚未用真实数据回归。
+- **剩余**：桥梁截面精确 spec、其他地标的高保真 LOD，以及环境时钟/夜景/天气。
+
 #### 更新说明（2026-12-12，AgentUtilities 补强与测试基线第一期）
 - **评估结论**：原 `pipeline/UtilitiesAgent.cpp` 只能"跑 N 帧、截图、退出"，对 AI/CI 是黑盒——`flush()` 不回报成功与否、宿主进程没有结果/退出码、无法区分"超时"与"截图失败"、一次进程只能截一张图（跨进程 A/B 会被缓存/窗口状态干扰）。
 - **AgentUtilities 补强**（`pipeline/Utilities.h`、`UtilitiesAgent.cpp`）：①`AgentOptions` + `parseAgentOptions()`/`applyAgentOptions()` 拆分解析与接管 viewer，`configureViewerForAgent()` 保持原语义作为组合入口；②`AgentRunState`/`getAgentRunState()`/`getAgentExitCode()`（0 正常、1 截图失败、2 超时）；③`writeAgentReport()` 输出 JSON（exitReason/framesRendered/failedSnapshots/seconds/snapshots）；④`--agent-shots "60:c;120:e"` 单进程多截图 A/B；⑤`--agent-timeout SEC`；⑥`--agent-report FILE`；⑦`flush()` 记录写入文件与失败数（`getWrittenFiles()`/`getFailedCount()`）。viewer/valdrada/Game_Tetris3D/sdl_es_viewer/cloud_rendering_test 改为 `return getAgentExitCode()`。
