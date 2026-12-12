@@ -1054,8 +1054,18 @@ Automatic SIMD detection and compilation:
 - Use `Setup.sh <path_to_gles_libs>`
 
 **CUDA/Compiler incompatibility:**
-- Check CUDA version against compiler version compatibility
-- See CMakeLists.txt line ~353-396 for version checks
+- Version ranges live in `cmake/CudaVersionChecker.cmake`, and a configure-time `nvcc` smoke test
+  (`VERSE_CUDA_SMOKE_TEST`, on by default) disables CUDA with a warning when the pair cannot
+  compile even a trivial kernel. `-DVERSE_BUILD_WITH_CUDA=OFF` silences the search entirely.
+- Verified working pair on this machine: CUDA 13.5 (V13.5.79) + MSVC 19.52 (VS 18) on an
+  sm_89 GPU. CUDA 13.3 with the same MSVC crashed inside `cudafe++` (0xC0000005), which the
+  smoke test reports instead of leaving a broken target behind.
+- After updating CUDA the build can keep using the old toolkit, because `nvcc` is picked from
+  `CUDA_PATH` and cached in `CMakeCache.txt`. Reconfigure with
+  `-DCUDA_TOOLKIT_ROOT_DIR=<new toolkit>` (the smoke-test failure warning lists the other
+  installed toolkits), or clear the cache entries with `-U "CUDA*"`.
+- `VERSE_NVCC_FLAGS` is generated from `nvidia-smi --query-gpu=compute_cap`, so the cubin matches
+  the local GPU (`-gencode arch=compute_89,code=sm_89` here).
 
 **Static build issues:**
 - Enable `VERSE_USE_OSG_STATIC` to use static OSG

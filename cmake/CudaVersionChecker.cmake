@@ -91,12 +91,38 @@ IF(CUDA_FOUND)
                 IF(NOT _cuda_smoke_error)
                     STRING(SUBSTRING "${_cuda_smoke_log}" 0 600 _cuda_smoke_error)
                 ENDIF()
+
+                # The picked nvcc comes from CUDA_PATH or from the CMake cache, so a freshly
+                # installed toolkit stays invisible after an update. List the other toolkits
+                # installed next to it, which makes switching a single -D away.
+                GET_FILENAME_COMPONENT(_cuda_used_root "${CUDA_NVCC_EXECUTABLE}" DIRECTORY)
+                GET_FILENAME_COMPONENT(_cuda_used_root "${_cuda_used_root}" DIRECTORY)
+                GET_FILENAME_COMPONENT(_cuda_install_parent "${_cuda_used_root}" DIRECTORY)
+                SET(_cuda_alt_hint "")
+                IF(IS_DIRECTORY "${_cuda_install_parent}")
+                    FILE(GLOB _cuda_alt_nvcc "${_cuda_install_parent}/*/bin/nvcc.exe")
+                    FOREACH(_cuda_other IN LISTS _cuda_alt_nvcc)
+                        GET_FILENAME_COMPONENT(_cuda_other_root "${_cuda_other}" DIRECTORY)
+                        GET_FILENAME_COMPONENT(_cuda_other_root "${_cuda_other_root}" DIRECTORY)
+                        IF(NOT "${_cuda_other_root}" STREQUAL "${_cuda_used_root}")
+                            SET(_cuda_alt_hint
+                                "${_cuda_alt_hint}\n  -DCUDA_TOOLKIT_ROOT_DIR=\"${_cuda_other_root}\"")
+                        ENDIF()
+                    ENDFOREACH()
+                ENDIF()
+                IF(_cuda_alt_hint)
+                    SET(_cuda_alt_hint
+                        "\nOther CUDA toolkits are installed next to it; a newer one often supports"
+                        " a newer MSVC, so try the following before giving up:${_cuda_alt_hint}")
+                ENDIF()
+
                 MESSAGE(WARNING
                     "[osgVerse] CUDA ${CUDA_VERSION} nvcc smoke test failed with "
                     "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (MSVC ${MSVC_VERSION}).\n"
                     "CUDA targets are disabled for this configuration. Use a working MSVC/CUDA pair, "
                     "or configure with -DVERSE_BUILD_WITH_CUDA=OFF.\n"
-                    "nvcc: ${CUDA_NVCC_EXECUTABLE}\nhost compiler: ${CMAKE_CXX_COMPILER}\n"
+                    "nvcc: ${CUDA_NVCC_EXECUTABLE}\nhost compiler: ${CMAKE_CXX_COMPILER}"
+                    "${_cuda_alt_hint}\n"
                     "${_cuda_smoke_error}")
                 SET(CUDA_FOUND FALSE)
             ELSE()
