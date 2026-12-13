@@ -426,7 +426,19 @@ namespace osgVerse
         else
         {
             ktxTexture1* tex = (ktxTexture1*)texture;
-            image->setImage(w, h, d, tex->glInternalformat, tex->glFormat, tex->glType,
+            // A block-compressed KTX1 stores glFormat/glType as 0 (required by the
+            // KTX 1 spec: only glInternalFormat describes the data). Passing those
+            // zeros to setImage() leaves an image with pixelFormat 0, which cannot
+            // be drawn, written again or converted (tiles would come out untextured).
+            GLenum glInternalformat = tex->glInternalformat;
+            GLenum glFormat = tex->glFormat, glType = tex->glType;
+            if (isCompressedInternalFormat(glInternalformat))
+            {
+                glFormat = glInternalformat;
+                if (glType == 0) glType = glGetTypeFromInternalFormat(glInternalformat);
+                if (glType == GL_INVALID_VALUE) glType = GL_UNSIGNED_BYTE;
+            }
+            image->setImage(w, h, d, glInternalformat, glFormat, glType,
                             new unsigned char[totalImageSize], osg::Image::USE_NEW_DELETE, 4);
         }
 
@@ -582,8 +594,16 @@ namespace osgVerse
             }
 
             ktx_uint8_t* src = (ktx_uint8_t*)img->data();
+            // Size of level 0 only: getTotalSizeInBytes() is derived from the pixel
+            // format and rounds up to whole blocks, which does not match the exact
+            // level size ktxTexture_SetImageFromMemory() expects (it rejects the
+            // call for small mipmapped textures such as 4x4 DXT1). The mipmap
+            // offsets hold the real byte extents of every level.
+            unsigned int numMipmaps = img->getNumMipmapLevels();
+            unsigned int level0Size = (numMipmaps > 1) ? img->getMipmapOffset(1)
+                                                       : img->getTotalDataSize();
             result = ktxTexture_SetImageFromMemory(
-                texture, 0, (asCubeMap ? 0 : i), (asCubeMap ? i : 0), src, img->getTotalSizeInBytes());
+                texture, 0, (asCubeMap ? 0 : i), (asCubeMap ? i : 0), src, level0Size);
             if (result != KTX_SUCCESS)
             {
                 OSG_WARN << "[LoaderKTX] Unable to save image " << i
@@ -595,7 +615,7 @@ namespace osgVerse
                 ktxTexture_Destroy(texture); return NULL;
             }
 
-            unsigned int allSize = img->getTotalDataSize(), numMipmaps = img->getNumMipmapLevels();
+            unsigned int allSize = img->getTotalDataSize();
             for (unsigned int j = 1; j < numMipmaps; ++j)
             {
                 unsigned int size = (j < numMipmaps - 1 ? img->getMipmapOffset(j + 1) : allSize)

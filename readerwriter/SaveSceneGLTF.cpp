@@ -422,6 +422,17 @@ protected:
     {
         osg::Image* image = tex->getImage(0);  // FIXME: consider only 2D tex?
         if (!image) return -1; if (tPtr) *tPtr = image->isImageTranslucent();
+        // An image whose pixel format could not be resolved (pixelFormat 0, e.g. a
+        // texture file that failed to load) has no component count; dividing by it
+        // crashes the exporter. Skip the texture instead of killing the whole tile.
+        const unsigned int numComponents =
+            osg::Image::computeNumComponents(image->getPixelFormat());
+        if (numComponents == 0 || image->getDataType() == 0)
+        {
+            OSG_WARN << "[SaverGLTF] Skipping image without a usable format: "
+                     << image->getFileName() << std::endl;
+            return -1;
+        }
 
         int resultID = (int)_model->textures.size(), bufferID = 0;
         _model->textures.push_back(tinygltf::Texture());

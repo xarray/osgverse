@@ -1458,6 +1458,37 @@ static void collectStateSetImages(osg::StateSet* ss, std::set<osg::Image*>& seen
     }
 }
 
+/* Content key of an image (dimensions, formats and a 64-bit hash of the mip chain).
+   Source files exported per building/floor embed their own copy of every material
+   texture under a random name, so the same image appears dozens of times in one
+   dataset; keying by content lets the shared texture library store it once. */
+static std::string imageContentKey(const osg::Image* image)
+{
+    std::ostringstream os;
+    os << image->s() << 'x' << image->t() << 'x' << image->r() << ':'
+       << std::hex << image->getInternalTextureFormat() << ':' << image->getPixelFormat()
+       << ':' << image->getDataType() << ':' << std::dec;
+    const unsigned char* data = image->data();
+    size_t size = image->getTotalDataSize();
+    if (data == NULL || size == 0)
+    {
+        os << "empty:" << (const void*)image;  // no data: never share with another image
+        return os.str();
+    }
+
+    // 64-bit FNV-1a over the whole mip chain, word-wise for speed
+    unsigned long long h = 1469598103934665603ULL;
+    size_t i = 0;
+    for (; i + 8 <= size; i += 8)
+    {
+        unsigned long long v = 0; memcpy(&v, data + i, 8);
+        h = (h ^ v) * 1099511628211ULL;
+    }
+    for (; i < size; ++i) h = (h ^ (unsigned long long)data[i]) * 1099511628211ULL;
+    os << size << ':' << h;
+    return os.str();
+}
+
 static bool writeExternalTextures(const std::vector<std::shared_ptr<SourceObject>>& objects,
                                   const std::string& outputDir, size_t& numWritten,
                                   const std::string& imagePrefix)
@@ -1473,10 +1504,21 @@ static bool writeExternalTextures(const std::vector<std::shared_ptr<SourceObject
     for (size_t i = 0; i < objects.size(); ++i)
         collectStateSetImages(objects[i]->stateSet.get(), seen, images);
 
-    std::set<std::string> usedNames; size_t failed = 0;
+    std::set<std::string> usedNames; size_t failed = 0, reused = 0;
+    std::map<std::string, std::string> byContent;  // content key -> file name in textures/
     for (size_t i = 0; i < images.size(); ++i)
     {
         osg::Image* image = images[i];
+        const std::string contentKey = imageContentKey(image);
+        std::map<std::string, std::string>::const_iterator existing = byContent.find(contentKey);
+        if (existing != byContent.end())
+        {   // Same pixels already stored: point this image at the shared file
+            std::string shared = existing->second;
+            bool sharedKtx = (osgDB::getLowerCaseFileExtension(shared) == "ktx");
+            image->setFileName(sharedKtx ? (imagePrefix + shared + ".verse_ktx")
+                                         : (imagePrefix + shared));
+            image->setWriteHint(osg::Image::EXTERNAL_FILE); reused++; continue;
+        }
         std::string srcName = image->getFileName();
         std::replace(srcName.begin(), srcName.end(), '\\', '/');
         std::string base = osgDB::getSimpleFileName(srcName);
@@ -1510,11 +1552,13 @@ static bool writeExternalTextures(const std::vector<std::shared_ptr<SourceObject
         std::string texName = imagePrefix + name;
         image->setFileName(isKtx ? (texName + ".verse_ktx") : texName);
         image->setWriteHint(osg::Image::EXTERNAL_FILE);
+        byContent[contentKey] = name;
     }
 
-    numWritten = images.size();
-    OSG_INFO << "[OsgbTileCreator] External textures: " << images.size()
-             << " unique images written to " << texFolder;
+    numWritten = images.size() - reused;
+    OSG_INFO << "[OsgbTileCreator] External textures: " << numWritten
+             << " files written for " << images.size() << " images (" << reused
+             << " duplicates of identical content shared) in " << texFolder;
     if (failed > 0) OSG_INFO << " (" << failed << " failed)";
     OSG_INFO << std::endl;
     return true;
@@ -1771,7 +1815,7 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
         size_t numTextures = 0;
         if (!writeExternalTextures(objects, outputDir, numTextures, texturePrefix)) return false;
         std::cerr << "[OsgbTileCreator] " << numTextures
-                  << " external textures shared by all tiles" << std::endl;
+                  << " external texture files shared by all tiles" << std::endl;
     }
 
     // 2. Compute the top-level grid (NxM root pyramids, oblique-photography style)
@@ -1917,14 +1961,17 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
             wrapper->addChild(base.get());
             wrapper->setRange(0, 0.f, FLT_MAX);  // base: persistent at every distance
             std::string outPrefix = outputDir;
-            if (!outPrefix.empty() && outPrefix.back() != '/' && outPrefix.back() != '\\')
-                outPrefix += '/';
+            std::replace(outPrefix.begin(), outPrefix.end(), '\\', '/');
+            if (!outPrefix.empty() && outPrefix.back() != '/') outPrefix += '/';
             for (size_t i = 0; i < _rootFileNames.size(); ++i)
             {
                 std::string rel = _rootFileNames[i];
+                std::replace(rel.begin(), rel.end(), '\\', '/');
+                // Only a separator-normalized prefix match produces a relative
+                // reference; otherwise the wrapper would pin the dataset to an
+                // absolute path and the tile tree could not be moved.
                 if (rel.compare(0, outPrefix.size(), outPrefix) == 0)
                     rel = rel.substr(outPrefix.size());
-                std::replace(rel.begin(), rel.end(), '\\', '/');
                 wrapper->setFileName(1 + (unsigned int)i, rel);
                 wrapper->setRange(1 + (unsigned int)i, 0.f, FLT_MAX);
             }
