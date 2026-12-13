@@ -1,4 +1,5 @@
 #include "valdrada_cppark.h"
+#include "valdrada_placement.h"
 #include "valdrada_data.h"
 #include <pipeline/Pipeline.h>
 #include <osg/Geode>
@@ -398,7 +399,7 @@ osg::Group* createValdradaCentralPark(const std::string& citySrcDir,
     { printValdradaDataHint(citySrcDir + "/cpLandData.js"); return NULL; }
 
     osg::Group* group = makeSceneGroup("valdrada_central_park");
-    unsigned int treeCount = 0, waterCount = 0, rockCount = 0, driveCount = 0;
+    unsigned int treeCount = 0, waterCount = 0, rockCount = 0, driveCount = 0, skippedTrees = 0;
     float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
 
     // ---- Water bodies: flat polygons at their surveyed 3DEP level ------------
@@ -494,6 +495,8 @@ osg::Group* createValdradaCentralPark(const std::string& citySrcDir,
                         double nx = -dz / len * w * 0.5, nz = dx / len * w * 0.5;
                         // world y = -south
                         float ya = grid.groundY(x0, -z0) + 0.06f, yb = grid.groundY(x1, -z1) + 0.06f;
+                        if (valdrada::excluded((float)((x0 + x1) * 0.5), (float)(-(z0 + z1) * 0.5)))
+                            continue;   // a layer has opened the ground here
                         osg::Vec3 a((float)(x0 + nx), (float)-(z0 + nz), ya);
                         osg::Vec3 b((float)(x0 - nx), (float)-(z0 - nz), ya);
                         osg::Vec3 c((float)(x1 + nx), (float)-(z1 + nz), yb);
@@ -529,6 +532,7 @@ osg::Group* createValdradaCentralPark(const std::string& citySrcDir,
                     int code = (int)nums[k + 3];
                     if (crown < 1.0) crown = 1.0;
                     if (crown > 40.0) crown = 40.0;
+                    if (valdrada::excluded((float)wx, (float)-south)) { ++skippedTrees; continue; }   // pit, cut corridor
                     float y = hasRelief ? grid.groundY(wx, south) : 0.0f;
                     bool conifer = (code & 64) != 0;
                     bool woods = (code & 128) != 0;
@@ -606,6 +610,7 @@ osg::Group* createValdradaCentralPark(const std::string& citySrcDir,
     if (group->getNumChildren() == 0) { group->unref(); return NULL; }
     OSG_NOTICE << "[Valdrada] central park: water=" << waterCount << " rocks=" << rockCount
                << " drives=" << driveCount << " trees=" << treeCount
+               << " (skipped by exclusion: " << skippedTrees << ")"
                << " extent=(" << minX << "," << minY << ")-(" << maxX << "," << maxY << ")"
                << (hasRelief ? "" : " [no relief grid, flat]") << std::endl;
     return group;

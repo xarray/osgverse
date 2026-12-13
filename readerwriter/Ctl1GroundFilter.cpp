@@ -99,6 +99,76 @@ namespace osgVerse
             }
         }
 
+        // Emits a triangle whose vertices take different level deltas: it is
+        // bisected on the edge with the largest difference until the two sides
+        // meet within `STEP`, so a coarse lawn triangle follows the pit's edge
+        // instead of tilting across it.
+        static const float STEP = 0.06f;
+
+        // Does an edit polygon reach into this triangle's box? A lawn face can be
+        // large enough to swallow the whole pit with all three corners outside,
+        // and then every vertex reads "unmoved" and the face stays at park level.
+        static bool editNear(const osg::Vec2 p[3])
+        {
+            float x0 = osg::minimum(p[0].x(), osg::minimum(p[1].x(), p[2].x()));
+            float x1 = osg::maximum(p[0].x(), osg::maximum(p[1].x(), p[2].x()));
+            float y0 = osg::minimum(p[0].y(), osg::minimum(p[1].y(), p[2].y()));
+            float y1 = osg::maximum(p[0].y(), osg::maximum(p[1].y(), p[2].y()));
+            const GroundData& d = groundData();
+            for (size_t i = 0; i < d.polyLevels.size(); ++i)
+            {
+                const CutPolygon& c = d.polyLevels[i].poly;
+                if (x1 >= c.x0 && x0 <= c.x1 && y1 >= c.y0 && y0 <= c.y1) return true;
+            }
+            for (size_t i = 0; i < d.levels.size(); ++i)
+            {
+                const LevelBox& b = d.levels[i];
+                if (x1 >= b.x0 && x0 <= b.x1 && y1 >= b.y0 && y0 <= b.y1) return true;
+            }
+            return false;
+        }
+
+        static void emitSplit(std::vector<float>& out, const osg::Vec2 p[3], const float dy[3],
+                              float baseY, double ox, double oz, int depth)
+        {
+            float dmin = osg::minimum(dy[0], osg::minimum(dy[1], dy[2]));
+            float dmax = osg::maximum(dy[0], osg::maximum(dy[1], dy[2]));
+            float e01 = (p[1] - p[0]).length(), e12 = (p[2] - p[1]).length();
+            float e20 = (p[0] - p[2]).length();
+            float emax = osg::maximum(e01, osg::maximum(e12, e20));
+            bool differs = (dmax - dmin) >= STEP;
+            bool straddles = !differs && emax > 1.5f && editNear(p);
+            if ((!differs && !straddles) || depth > 14 || emax < 1.0f)
+            {
+                for (int k = 0; k < 3; ++k)
+                {
+                    out.push_back((float)(p[k].x() - ox));
+                    out.push_back(baseY + dy[k]);
+                    out.push_back((float)(-(p[k].y() + oz)));
+                }
+                return;
+            }
+            // the edge with the largest level difference, or the longest edge when
+            // the face spans an edit without touching it
+            int i = 0;
+            float d01 = fabsf(dy[0] - dy[1]), d12 = fabsf(dy[1] - dy[2]), d20 = fabsf(dy[2] - dy[0]);
+            if (!differs)
+            {
+                if (e12 >= e01 && e12 >= e20) i = 1;
+                else if (e20 >= e01 && e20 >= e12) i = 2;
+            }
+            else if (d12 >= d01 && d12 >= d20) i = 1;
+            else if (d20 >= d01 && d20 >= d12) i = 2;
+            int j = (i + 1) % 3, k = (i + 2) % 3;
+            osg::Vec2 mid = (p[i] + p[j]) * 0.5f;
+            float dmid = (dy[i] + dy[j]) * 0.5f;
+
+            osg::Vec2 t0[3] = { p[i], mid, p[k] };  float e0[3] = { dy[i], dmid, dy[k] };
+            osg::Vec2 t1[3] = { mid, p[j], p[k] };  float e1[3] = { dmid, dy[j], dy[k] };
+            emitSplit(out, t0, e0, baseY, ox, oz, depth + 1);
+            emitSplit(out, t1, e1, baseY, ox, oz, depth + 1);
+        }
+
         static void fanTriangles(const std::vector<osg::Vec2>& poly, std::vector<osg::Vec2>& out)
         {
             for (size_t i = 1; i + 1 < poly.size(); ++i)
@@ -206,13 +276,14 @@ namespace osgVerse
             if (!listed) return false;
         }
         const bool hasCut = !d.cuts.empty();
-        const bool hasLevel = !d.levels.empty();
+        const bool hasLevel = !d.levels.empty() || !d.polyLevels.empty();
         if (!hasCut && !hasLevel) return false;
 
         out.clear();
         out.reserve(count + count / 4);
         bool changed = false;
 
+        size_t moved = 0;
         for (size_t i = 0; i + 8 < count; i += 9)
         {
             // world y of the three corners
@@ -251,17 +322,31 @@ namespace osgVerse
             if (cutThis) changed = true;
             if (pieces.empty()) continue;
 
-            // keep the surviving triangles, lifting them if requested
+            // keep the surviving triangles, lifting or sinking them if asked
             for (size_t t = 0; t + 2 < pieces.size(); t += 3)
             {
-                for (int k = 0; k < 3; ++k)
+                float dy[3] = { 0.0f, 0.0f, 0.0f };
+                if (hasLevel)
+                    for (int k = 0; k < 3; ++k)
+                        dy[k] = levelAt(pieces[t + k].x(), pieces[t + k].y());
+                if (dy[0] == dy[1] && dy[1] == dy[2])
                 {
-                    const osg::Vec2& p = pieces[t + k];
-                    float dy = hasLevel ? levelAt(p.x(), p.y()) : 0.0f;
-                    out.push_back((float)(p.x() - ox));
-                    out.push_back(in[i + 1] + dy);      // the soup is flat: one height per triangle
-                    out.push_back((float)(-(p.y() + oz)));
-                    if (dy != 0.0f) changed = true;
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        const osg::Vec2& p = pieces[t + k];
+                        out.push_back((float)(p.x() - ox));
+                        out.push_back(in[i + 1] + dy[k]);
+                        out.push_back((float)(-(p.y() + oz)));
+                    }
+                    if (dy[0] != 0.0f) { changed = true; moved += 3; }
+                }
+                else
+                {
+                    // the triangle straddles the edit: split it so the step follows
+                    // the polygon instead of tilting the whole face
+                    osg::Vec2 tp[3] = { pieces[t], pieces[t + 1], pieces[t + 2] };
+                    emitSplit(out, tp, dy, in[i + 1], ox, oz, 0);
+                    changed = true; moved += 3;
                 }
             }
         }

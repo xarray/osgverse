@@ -1,5 +1,6 @@
 #include "valdrada_bethesda.h"
 #include "valdrada_kit.h"
+#include "valdrada_placement.h"
 #include <readerwriter/Ctl1GroundFilter.h>
 #include <osg/Geode>
 #include <osg/Notify>
@@ -37,11 +38,13 @@ namespace
     static const double BASIN_R = 14.63;    // the fountain's pool
     static const double STAIR_B0 = 12.58, STAIR_B1 = 23.6;
 
-    static std::vector<osg::Vec2> terraceQuad()
+    static std::vector<osg::Vec2> terraceQuad(double margin = 0.0)
     {
         std::vector<osg::Vec2> q;
-        q.push_back(at(RUN_A0, -SIDE_B)); q.push_back(at(LAKE_A, -SIDE_B));
-        q.push_back(at(LAKE_A, SIDE_B));  q.push_back(at(RUN_A0, SIDE_B));
+        q.push_back(at(RUN_A0 - margin, -SIDE_B - margin));
+        q.push_back(at(LAKE_A + margin, -SIDE_B - margin));
+        q.push_back(at(LAKE_A + margin, SIDE_B + margin));
+        q.push_back(at(RUN_A0 - margin, SIDE_B + margin));
         return q;
     }
 
@@ -58,6 +61,33 @@ namespace
     {
         cylinderAt(B, at(ac, bc), (float)r, z, z + thick, c, sides);
     }
+
+    // A ring: two walls and the annular top between them (a fountain's kerb).
+    static void ringAB(Batch& B, double ac, double bc, double r0, double r1,
+                       float z0, float z1, const osg::Vec4& c, int sides = 48)
+    {
+        osg::Vec2 ctr = at(ac, bc);
+        std::vector<osg::Vec2> in(sides), out(sides);
+        for (int i = 0; i < sides; ++i)
+        {
+            float a = 6.2831853f * i / sides;
+            osg::Vec2 d(cosf(a), sinf(a));
+            in[i] = ctr + d * (float)r0;
+            out[i] = ctr + d * (float)r1;
+        }
+        for (int i = 0; i < sides; ++i)
+        {
+            int j = (i + 1) % sides;
+            osg::Vec2 no = (out[i] + out[j]) * 0.5f - ctr; no.normalize();
+            osg::Vec2 ni(-no.x(), -no.y());
+            B.face(osg::Vec3(out[i], z0), osg::Vec3(out[j], z0), osg::Vec3(out[j], z1),
+                   osg::Vec3(out[i], z1), osg::Vec3(no.x(), no.y(), 0.0f), c);
+            B.face(osg::Vec3(in[i], z0), osg::Vec3(in[j], z0), osg::Vec3(in[j], z1),
+                   osg::Vec3(in[i], z1), osg::Vec3(ni.x(), ni.y(), 0.0f), c);
+            B.face(osg::Vec3(in[i], z1), osg::Vec3(in[j], z1), osg::Vec3(out[j], z1),
+                   osg::Vec3(out[i], z1), osg::Vec3(0.0f, 0.0f, 1.0f), c);
+        }
+    }
 }
 
 void registerValdradaBethesdaGround()
@@ -69,9 +99,20 @@ void registerValdradaBethesdaGround()
     sections.push_back("paintW"); sections.push_back("paintY"); sections.push_back("paintG");
     osgVerse::Ctl1GroundFilter::setSections(sections);
 
+    // the trees and drives other layers place by data must stay out of the pit
+    valdrada::addExclusion(terraceQuad(12.0));   // the crowns reach further than the trunks
+
     const std::vector<osg::Vec2> quad = terraceQuad();
-    osgVerse::Ctl1GroundFilter::addCut(quad);                       // the ground goes
-    osgVerse::Ctl1GroundFilter::addLevelPolygon(quad, LOWER - UPPER);   // the terrain sinks
+    // The ground sections and the terrain grid inside the footprint both drop
+    // to the lower terrace: a cut would leave the lawn's triangles open at the
+    // rim, and the retaining walls cover the one-cell slope the sink leaves.
+    // sunk 0.9 m below the lower terrace: the lawn's own relief otherwise pokes
+    // through the paving and the pool
+    // Only the level edit: the cut produced a handful of grass faces standing on
+    // edge along the rim (the ground soup's large faces are not split cleanly by
+    // the clipper yet), while sinking leaves a flat lawn band that the paving and
+    // the retaining walls mostly cover.
+    osgVerse::Ctl1GroundFilter::addLevelPolygon(quad, (LOWER - 2.4f) - UPPER);
     OSG_NOTICE << "[Valdrada] Bethesda: ground cut + terrain sink registered ("
                << LOWER << " m over a " << (LAKE_A - RUN_A0) << " x "
                << (2 * SIDE_B) << " m terrace)" << std::endl;
@@ -99,9 +140,32 @@ osg::Group* createValdradaBethesda()
         boxAB(stone, LAKE_A, LAKE_A + t, -SIDE_B - t, SIDE_B + t, LOWER, UPPER, cStoneD);  // the lake wall
     }
 
+    // ---- the Arcade: seven bays recessed into the south wall under the upper
+    // terrace (the client's arcadeA/hallA1), between stone piers
+    {
+        const double face = RUN_A0 - 0.05;
+        const int bays = 7;
+        for (int i = 0; i < bays; ++i)
+        {
+            double bc = -11.57 + (i + 0.5) * (23.14 / bays);
+            boxAB(dark, face - 1.5, face, bc - 1.25, bc + 1.25, LOWER + 0.05f, LOWER + 4.1f, cDark);
+            boxAB(dark, face - 1.5, face, bc - 0.55, bc + 0.55, LOWER + 4.1f, LOWER + 4.75f, cDark);
+            boxAB(stone, face - 1.6, face + 0.02, bc + 1.25, bc + 1.65, LOWER, LOWER + 4.9f, cStoneD);
+        }
+        boxAB(stone, face - 1.7, face + 0.02, -11.9, 11.9, LOWER + 4.75f, LOWER + 5.05f, cStone);
+    }
+
+    // ---- the lake beyond the wall: water at the level the client measured
+    {
+        const double a0 = LAKE_A + 0.9;
+        boxAB(water, a0, a0 + 60.0, -45.0, 45.0, LAKE - 0.6f, LAKE, cWater);
+        boxAB(stone, LAKE_A, a0, -SIDE_B - 0.8, SIDE_B + 0.8, LAKE - 0.2f, LOWER + 0.4f, cStoneD);
+    }
+
     // ---- the lower esplanade: the paving round the fountain and up to the stairs
-    discAB(deck, 0.0, 0.0, SIDE_B - 0.4, LOWER, 0.06f, cDeck, 48);
-    boxAB(deck, FOOT_A, 0.0, -SIDE_B + 0.4, SIDE_B - 0.4, LOWER, LOWER + 0.06f, cDeck);
+    // the whole esplanade floor from the stairs' foot to the lake wall, and a
+    // little wider than the pit so no stray ground face shows at its edges
+    boxAB(deck, RUN_A0 - 0.5, LAKE_A, -SIDE_B - 0.6, SIDE_B + 0.6, LOWER, LOWER + 0.35f, cDeck);
 
     // ---- the grand staircases, two flights of 19 risers with a landing
     for (int side = -1; side <= 1; side += 2)
@@ -134,12 +198,10 @@ osg::Group* createValdradaBethesda()
 
     // ---- the fountain: 96 ft of pool, the upper basin and the Angel of the Waters
     {
-        const float rim = LOWER + 0.55f;
-        // the pool's rim
-        // cylinderAt fills its caps, so the rim is a solid drum with the water
-        // laid on top: a ring would otherwise read as a stone lid over the pool
-        discAB(stone, 0.0, 0.0, BASIN_R + 0.5, LOWER, rim - LOWER, cStone, 48);
-        discAB(water, 0.0, 0.0, BASIN_R - 0.5, rim + 0.01f, 0.04f, cWater, 48);
+        const float rim = LOWER + 0.85f;
+        // the pool's kerb is a ring and the water sits down inside it
+        ringAB(stone, 0.0, 0.0, BASIN_R, BASIN_R + 0.65f, LOWER + 0.30f, rim, cStone);
+        discAB(water, 0.0, 0.0, BASIN_R - 0.05f, LOWER + 0.55f, 0.05f, cWater, 48);
         // the central rock, the upper basin it carries and the water dome
         cylinderAt(stone, at(0.0, 0.0), 3.4f, LOWER, LOWER + 1.15f, cStoneD, 16);
         discAB(stone, 0.0, 0.0, 4.6, LOWER + 1.15f, 0.45f, cStone, 24);
