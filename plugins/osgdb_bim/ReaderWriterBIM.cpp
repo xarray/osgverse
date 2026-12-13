@@ -824,6 +824,7 @@ public:
         supportsExtension("pla", "Graphisoft Archicad FDB container (object directory)");
         supportsExtension("pln", "Graphisoft Archicad FDB container (object directory)");
         supportsExtension("bimx", "Graphisoft Archicad BIMx bundle (cover only)");
+        supportsExtension("frag", "That Open Fragments (FlatBuffers BIM, .frag)");
         supportsExtension("glb", "glTF 2.0 binary (write)");
         supportsOption("NoGeometry", "Skip geometry on read. Default: 0");
         supportsOption("NoProperties", "Skip property sets on read/write. Default: 0");
@@ -1132,7 +1133,7 @@ protected:
                ext == "step" || ext == "stp" || ext == "p21" ||
                ext == "iges" || ext == "igs" ||
                ext == "db1" || ext == "db2" || ext == "dg" ||
-               ext == "pla" || ext == "pln" || ext == "bimx";
+               ext == "pla" || ext == "pln" || ext == "bimx" || ext == "frag";
     }
 };
 

@@ -93,6 +93,7 @@ FILE(GLOB_RECURSE BIM_READER_SOURCES CONFIGURE_DEPENDS
     "${BIM_READER_DIR}/src/tdb/*.cpp"
     "${BIM_READER_DIR}/src/pla/*.cpp"
     "${BIM_READER_DIR}/src/svf/*.cpp"
+    "${BIM_READER_DIR}/src/fragments/*.cpp"
     "${BIM_READER_DIR}/src/write/*.cpp")
 
 # Optional OpenCASCADE backend (STEP / IGES / booleans). Never GLOB the whole
@@ -144,7 +145,10 @@ ENDIF()
 MACRO(APPLY_BIM_READER_SETTINGS TARGET_NAME)
     TARGET_INCLUDE_DIRECTORIES(${TARGET_NAME}
         PUBLIC "${BIM_READER_DIR}/include" "${CMAKE_SOURCE_DIR}/3rdparty"
-        PRIVATE "${BIM_READER_DIR}/src" ${BIM_OCCT_INCLUDE_DIRS})
+        PRIVATE "${BIM_READER_DIR}/src"
+                "${BIM_READER_DIR}/src/fragments"
+                "${BIM_READER_DIR}/third_party/flatbuffers/include"
+                ${BIM_OCCT_INCLUDE_DIRS})
     TARGET_COMPILE_DEFINITIONS(${TARGET_NAME} PRIVATE BIM_DATA_DIR="${BIM_READER_DIR}/data")
     IF(BIM_WITH_OCCT)
         TARGET_COMPILE_DEFINITIONS(${TARGET_NAME} PRIVATE BIM_HAS_OCCT=1)
