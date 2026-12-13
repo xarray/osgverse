@@ -155,6 +155,145 @@ namespace
         return (unsigned int)list.size();
     }
 
+
+    // A rectangle of the street frame: [t0, t1] along 125th Street, [b0, b1]
+    // across it (b grows to the south; the State Office plaza is at b < 0). The
+    // slab's top is `z`, its sides 12 cm deep so the edge reads as a kerb.
+    static void streetRect(Batch& B, const StreetFrame& sf, double t0, double t1,
+                           double b0, double b1, float z, const osg::Vec4& cc)
+    {
+        osg::Vec2 c = sf.at((t0 + t1) * 0.5, (b0 + b1) * 0.5);
+        float ht = (float)((t1 - t0) * 0.5), hb = (float)((b1 - b0) * 0.5);
+        // the frame's "right of u" is the street frame's n, so a box in (u, b)
+        boxAt(B, c, sf.u, -ht, ht, -hb, hb, z - 0.12f, z, cc);
+    }
+
+    static void streetPost(Batch& B, const StreetFrame& sf, double t, double b,
+                           float r, float z0, float z1, const osg::Vec4& cc, int sides = 8)
+    { cylinderAt(B, sf.at(t, b), r, z0, z1, cc, sides); }
+
+
+    // The State Office Building's plaza (163 W 125th St, between Adam Clayton
+    // Powell Jr Blvd and Lenox Ave): the compile left the lot between the north
+    // sidewalk and the tower bare, so the client paves it and furnishes it with
+    // serpentine planters, steel benches, flagpoles, lamps and a bollard line
+    // (w125cbData.js PLAZA, built by w125cbKit.js).
+    static unsigned int buildStateOfficePlaza(osg::Group* group, const StreetFrame& sf,
+                                              float y0)
+    {
+        const double QUADS[2][4] = { { 199.5, 294.0, -33.5, 0.2 }, { 267.3, 294.0, -58.0, -33.3 } };
+        const double FIELD[2][4] = { { 207.0, 294.0, -33.1, 0.2 }, { 267.4, 294.0, -57.8, -33.1 } };
+        const double PLANTERS[3][3] = { { 218.7, 233.8, -3.3 }, { 245.7, 264.0, -3.3 }, { 273.2, 286.6, -3.3 } };
+        const double WEST_PLANTER[3] = { 210.6, -28.6, -14.3 };
+        const double BENCHES[5][3] = { { 219.0, 225.0, -5.6 }, { 227.0, 233.0, -5.6 }, { 246.0, 252.0, -5.6 },
+                                       { 254.0, 260.0, -5.6 }, { 274.0, 280.0, -5.6 } };
+        const double FLAGS[2][2] = { { 224.6, -11.2 }, { 227.8, -10.8 } };
+        const double LAMPS[4][2] = { { 217.0, -27.6 }, { 256.5, -27.6 }, { 236.8, -14.0 }, { 270.5, -24.0 } };
+
+        Batch pave, band, stone, leaf, steel, dark;
+        const osg::Vec4 cPave = col(0.40f, 0.36f, 0.29f);      // buff granite pavers
+        const osg::Vec4 cBand = col(0.24f, 0.24f, 0.25f);      // the dark crescent band
+        const osg::Vec4 cStone = col(0.34f, 0.34f, 0.34f);     // planter walls
+        const osg::Vec4 cLeaf = col(0.20f, 0.30f, 0.16f);      // clipped boxwood
+        const osg::Vec4 cSteel = col(0.52f, 0.54f, 0.56f);
+        const osg::Vec4 cDark = col(0.16f, 0.17f, 0.18f);
+
+        const float top = y0 + 0.03f;
+        for (int i = 0; i < 2; ++i)
+            streetRect(pave, sf, QUADS[i][0], QUADS[i][1], QUADS[i][2], QUADS[i][3], top, cPave);
+        for (int i = 0; i < 2; ++i)
+            streetRect(band, sf, FIELD[i][0], FIELD[i][1], FIELD[i][2], FIELD[i][3], top + 0.005f, cBand);
+
+        // the serpentine planters: alternating lobes either side of the chain
+        unsigned int pieces = 0;
+        for (int c = 0; c < 3; ++c)
+        {
+            double t0 = PLANTERS[c][0], t1 = PLANTERS[c][1], b = PLANTERS[c][2];
+            int n = (int)floor((t1 - t0) / 2.6) + 1;
+            for (int i = 0; i < n; ++i)
+            {
+                double t = t0 + (i + 0.5) * (t1 - t0) / n;
+                double bb = b + ((i % 2) ? 0.85 : -0.85);
+                osg::Vec2 p = sf.at(t, bb);
+                boxAt(stone, p, sf.u, -0.85f, 0.85f, -0.85f, 0.85f, top, top + 0.55f, cStone);
+                boxAt(leaf, p, sf.u, -0.72f, 0.72f, -0.72f, 0.72f, top + 0.55f, top + 0.95f, cLeaf);
+                ++pieces;
+            }
+        }
+        {   // the west planter chain, across the boulevard side
+            double b0 = WEST_PLANTER[1], b1 = WEST_PLANTER[2];
+            int n = (int)floor((b1 - b0) / 2.6) + 1;
+            for (int i = 0; i < n; ++i)
+            {
+                double b = b0 + (i + 0.5) * (b1 - b0) / n;
+                double t = WEST_PLANTER[0] + ((i % 2) ? 0.85 : -0.85);
+                osg::Vec2 p = sf.at(t, b);
+                boxAt(stone, p, sf.u, -0.85f, 0.85f, -0.85f, 0.85f, top, top + 0.55f, cStone);
+                boxAt(leaf, p, sf.u, -0.72f, 0.72f, -0.72f, 0.72f, top + 0.55f, top + 0.95f, cLeaf);
+                ++pieces;
+            }
+        }
+
+        // the steel slat benches facing the street
+        for (int i = 0; i < 5; ++i)
+        {
+            double t0 = BENCHES[i][0], t1 = BENCHES[i][1], b = BENCHES[i][2];
+            osg::Vec2 c = sf.at((t0 + t1) * 0.5, b);
+            float hl = (float)((t1 - t0) * 0.5);
+            boxAt(steel, c, sf.u, -hl, hl, -0.32f, 0.32f, top + 0.40f, top + 0.46f, cSteel);
+            for (int k = -1; k <= 1; k += 2)
+                boxAt(dark, sf.at((t0 + t1) * 0.5 + k * (hl - 0.3), b), sf.u, -0.06f, 0.06f,
+                      -0.28f, 0.28f, top, top + 0.40f, cDark);
+            ++pieces;
+        }
+
+        // the flagpoles (their halyards' poles only, no cloth) and the lamps
+        for (int i = 0; i < 2; ++i)
+        {
+            osg::Vec2 c = sf.at(FLAGS[i][0], FLAGS[i][1]);
+            cylinderAt(steel, c, 0.09f, top, top + 13.0f, col(0.72f, 0.72f, 0.70f), 8);
+            boxAt(dark, c + sf.u * 0.22f, sf.u, -0.02f, 0.02f, -0.02f, 0.02f, top, top + 13.0f, cDark);
+            ++pieces;
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            osg::Vec2 c = sf.at(LAMPS[i][0], LAMPS[i][1]);
+            cylinderAt(dark, c, 0.07f, top, top + 7.6f, cDark, 8);
+            for (int k = -1; k <= 1; k += 2)
+                boxAt(dark, c + sf.n * (k * 0.75f), sf.u, -0.12f, 0.12f, -0.42f, 0.42f,
+                      top + 7.6f, top + 7.85f, cDark);
+            ++pieces;
+        }
+
+        // the bollard lines: along the plaza's front (b 0.05) and down its
+        // boulevard side (t 207.1), 1.55 m apart
+        {
+            const double step = 1.55;
+            int nFront = (int)((293.4 - 207.4) / step);
+            for (int i = 0; i < nFront; ++i)
+            {
+                osg::Vec2 p = sf.at(207.4 + (i + 0.5) * step, 0.05);
+                cylinderAt(steel, p, 0.10f, top, top + 0.90f, col(0.46f, 0.47f, 0.48f), 8);
+                ++pieces;
+            }
+            int nWest = (int)(29.0 / step);
+            for (int i = 0; i < nWest; ++i)
+            {
+                osg::Vec2 p = sf.at(207.1, -29.0 + (i + 0.5) * step);
+                cylinderAt(steel, p, 0.10f, top, top + 0.90f, col(0.46f, 0.47f, 0.48f), 8);
+                ++pieces;
+            }
+        }
+
+        addGeode(group, "valdrada_sob_paving", pave, 0.90f, 0.0f);
+        addGeode(group, "valdrada_sob_band", band, 0.55f, 0.0f);
+        addGeode(group, "valdrada_sob_planters", stone, 0.80f, 0.0f);
+        addGeode(group, "valdrada_sob_boxwood", leaf, 0.95f, 0.0f);
+        addGeode(group, "valdrada_sob_steel", steel, 0.40f, 0.55f);
+        addGeode(group, "valdrada_sob_dark", dark, 0.55f, 0.20f);
+        return pieces;
+    }
+
     // The Apollo's front, ported from city/w125cKit.js apolloParts(): the
     // rusticated end piers, the three fluted Ionic pilasters, four bays of
     // second- and third-storey windows with their spandrels, the frieze and
@@ -394,10 +533,12 @@ osg::Group* createValdradaW125thStreet(const std::string& citySrcDir)
     osg::ref_ptr<osg::Group> group = new osg::Group;
     group->setName("valdrada_w125_street");
     unsigned int nApollo = buildApollo(group.get(), A, groundY);
+    unsigned int nPlaza = buildStateOfficePlaza(group.get(), sf, groundY);
     unsigned int nVendors = buildVendors(group.get(), sf, vendors, groundY);
-    if (!nApollo && !nVendors) return NULL;
+    if (!nApollo && !nPlaza && !nVendors) return NULL;
 
     OSG_NOTICE << "[Valdrada] W 125th St: Apollo front = " << nApollo
+               << ", State Office plaza pieces = " << nPlaza
                << ", vendors = " << nVendors << std::endl;
     return group.release();
 }
