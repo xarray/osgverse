@@ -591,6 +591,10 @@ protected:
                 // going through .verse_gltf would only decode the GLB body and leave
                 // each object with a bare _BATCHID and no BIM properties
                 return osgDB::readNodeFile(uri + ".verse_tiles", options);
+            else if (ext == "osgb" || ext == "osg")
+                // osgVerse-native tile content (OsgbTileCreator output): the child of a
+                // cells-only tileset is such a file, and it pages its own subtree.
+                return osgDB::readNodeFile(uri, options);
             else return osgDB::readNodeFile(uri + ".verse_gltf", options);
         }
     }
