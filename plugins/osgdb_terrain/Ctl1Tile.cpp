@@ -9,6 +9,7 @@
 #include <osgUtil/SmoothingVisitor>
 #include <pipeline/Pipeline.h>
 #include <readerwriter/Ctl1Shader.h>
+#include <readerwriter/Ctl1BuildingFilter.h>
 #include "Ctl1Tile.h"
 #include <cfloat>
 #include <cmath>
@@ -1469,6 +1470,17 @@ namespace osgVerseCtl1
             }
             if (area2 < 0.0f) std::reverse(ring.begin(), ring.end());
 
+            // App-registered replacement landmarks (see Ctl1BuildingFilter.h):
+            // a small structure a scene layer rebuilds by hand is dropped here
+            {
+                osg::Vec2 c(0.0f, 0.0f);
+                for (unsigned int k = 0; k < len; ++k) c += ring[k];
+                c /= (float)len;
+                if (osgVerse::Ctl1BuildingFilter::shouldSkip(c.x(), c.y(), height,
+                                                            fabsf(area2) * 0.5f))
+                    continue;
+            }
+
             // Longest edge defines the roof's local frame (matches the client's
             // roofFrame so seams run along the building, not world X).
             osg::Vec2 dirA(1.0f, 0.0f), dirB(0.0f, 1.0f);
@@ -2190,10 +2202,17 @@ namespace osgVerseCtl1
         for (size_t i = 0; i < recs.size(); ++i)
         {
             const RoadRecord& rec = recs[i];
-            if (rec.noTraffic() || rec.roadClass() >= 5 || rec.len < 2) continue;
+            // Non-vehicular ("pedestrian street") records are kept when they
+            // carry a name: the Broadway plaza in Times Square is compiled as
+            // such a ribbon, and the static furniture layer needs its centre
+            // line and width to pave and furnish it. Unnamed park paths stay
+            // out of the simulation graph.
+            if ((rec.noTraffic() && rec.nameIdx >= tile.names.size()) ||
+                rec.roadClass() >= 5 || rec.len < 2) continue;
             if (rec.len > vertCount || (size_t)(rec.start + rec.len) > vertCount) continue;
             RoadEdge e;
             e.id = (unsigned int)i;
+            e.pedestrian = rec.noTraffic();
             e.width = rec.width;
             e.lanes = rec.lanes > 0 ? rec.lanes : 1;
             e.oneway = rec.oneway;
@@ -2501,6 +2520,52 @@ namespace osgVerseCtl1
         return geom.release();
     }
 
+    // The compiler draws a plaza's pedestrian streets (Times Square's Broadway
+    // between 42nd and 47th) with the lane paint of the carriageway they
+    // replaced; the client drops that paint while it builds its own ground
+    // (tsqPlaza.js tpApply). The tiles still carry it, so it is dropped here:
+    // a paint triangle whose centroid falls inside a non-vehicular road record
+    // is not built. Crosswalks of the streets that cross the plaza are kept,
+    // because those records are vehicular.
+    struct PedestrianPiece { osg::Vec2 a, b; float hw; };
+
+    static void buildPedestrianPieces(const Tile& tile, std::vector<PedestrianPiece>& out)
+    {
+        std::vector<RoadRecord> recs;
+        if (!parseRoadRecords(tile, recs)) return;
+        size_t vertCount = 0;
+        const float* verts = tile.data<float>("roadVerts", vertCount);
+        if (!verts || vertCount == 0) return;
+        for (size_t i = 0; i < recs.size(); ++i)
+        {
+            const RoadRecord& rec = recs[i];
+            if (!rec.noTraffic() || rec.len < 2) continue;
+            if ((size_t)(rec.start + rec.len) > vertCount) continue;
+            for (unsigned int k = 0; k + 1 < rec.len; ++k)
+            {
+                const float* p0 = verts + (rec.start + k) * 3;
+                const float* p1 = verts + (rec.start + k + 1) * 3;
+                PedestrianPiece piece;
+                piece.a.set((float)(tile.origin[0] + p0[0]), (float)(-(tile.origin[1] + p0[2])));
+                piece.b.set((float)(tile.origin[0] + p1[0]), (float)(-(tile.origin[1] + p1[2])));
+                piece.hw = rec.width * 0.5f + 0.5f;
+                out.push_back(piece);
+            }
+        }
+    }
+
+    static bool insidePedestrianStreet(const std::vector<PedestrianPiece>& pieces, const osg::Vec2& p)
+    {
+        for (size_t i = 0; i < pieces.size(); ++i)
+        {
+            const PedestrianPiece& s = pieces[i];
+            osg::Vec2 ab = s.b - s.a; float l2 = ab.length2();
+            float t = (l2 > 1e-6f) ? osg::clampBetween(((p - s.a) * ab) / l2, 0.0f, 1.0f) : 0.0f;
+            if ((p - (s.a + ab * t)).length() < s.hw) return true;
+        }
+        return false;
+    }
+
     osg::Geode* buildGeode(const Tile& tile)
     {
         osg::ref_ptr<osg::Geode> geode = new osg::Geode;
@@ -2545,11 +2610,32 @@ namespace osgVerseCtl1
             geode->addDrawable(terr);
         }
 
+        std::vector<PedestrianPiece> pedestrianStreets;
         for (size_t i = 0; i < sizeof(GROUND_STYLES) / sizeof(GroundStyle); ++i)
         {
             const GroundStyle& st = GROUND_STYLES[i];
             size_t count = 0; const float* v = tile.data<float>(st.name, count);
             if (!v) continue;
+            // a pedestrian street keeps no lane paint (the client drops it too)
+            std::vector<float> filtered;
+            if (strncmp(st.name, "paint", 5) == 0)
+            {
+                if (pedestrianStreets.empty()) buildPedestrianPieces(tile, pedestrianStreets);
+                if (!pedestrianStreets.empty())
+                {
+                    filtered.reserve(count);
+                    for (size_t k = 0; k + 8 < count; k += 9)
+                    {
+                        osg::Vec2 c((float)(tile.origin[0] + (v[k] + v[k + 3] + v[k + 6]) / 3.0f),
+                                    (float)(-(tile.origin[1] + (v[k + 2] + v[k + 5] + v[k + 8]) / 3.0f)));
+                        if (insidePedestrianStreet(pedestrianStreets, c)) continue;
+                        filtered.insert(filtered.end(), v + k, v + k + 9);
+                    }
+                    v = filtered.empty() ? NULL : &filtered[0];
+                    count = filtered.size();
+                    if (!v) continue;
+                }
+            }
             float reliefAmp = 0.0f;
             bool relief = manager->isGroundReliefEnabled() && microReliefStyle(st.name, reliefAmp);
             osg::Geometry* geom = relief

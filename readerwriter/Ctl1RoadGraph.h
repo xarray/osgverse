@@ -36,9 +36,13 @@ namespace osgVerse
         std::string name;
         long long nodeA, nodeB;
         bool park;
+        // CSCL marks non-vehicular records (pedestrian streets such as the
+        // Broadway plaza, park paths) with bit 7 of rclass. They are kept for
+        // the ground/furniture layers, but no traffic is ever placed on them.
+        bool pedestrian;
         Ctl1RoadEdge() : id(0), length(0), width(0), speed(0), mouthA(0), mouthB(0),
                          lanes(1), level(0), oneway(0), rclass(0), segId(0),
-                         nodeA(-1), nodeB(-1), park(false) {}
+                         nodeA(-1), nodeB(-1), park(false), pedestrian(false) {}
     };
 
     struct Ctl1RoadNode

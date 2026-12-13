@@ -106,7 +106,7 @@ osg::Group* createValdradaParkedTraffic(const std::string& tilesDir, const std::
     for (size_t e = 0; e < edges.size() && placed < maxCars; ++e)
     {
         const osgVerse::Ctl1RoadEdge& edge = edges[e];
-        if (edge.rclass > 3 || edge.pts.size() < 2) continue;
+        if (edge.rclass > 3 || edge.pedestrian || edge.pts.size() < 2) continue;
 
         for (size_t k = 0; k + 1 < edge.pts.size() && placed < maxCars; ++k)
         {

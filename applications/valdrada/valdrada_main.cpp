@@ -27,6 +27,7 @@
 #include <readerwriter/Utilities.h>
 #include <readerwriter/Ctl1Shader.h>
 #include <readerwriter/Ctl1RoadGraph.h>
+#include <readerwriter/Ctl1BuildingFilter.h>
 #include "valdrada_water.h"
 #include "valdrada_bridges.h"
 #include "valdrada_elevated.h"
@@ -35,6 +36,7 @@
 #include "valdrada_cppark.h"
 #include "valdrada_bryantpark.h"
 #include "valdrada_traffic.h"
+#include "valdrada_tsquare.h"
 #include "valdrada_sky.h"
 #include "valdrada_data.h"
 #include <wrappers/Export.h>
@@ -240,6 +242,52 @@ private:
     double _cx, _cy;
     int _maxCars, _frames = 0;
     bool _done = false;
+};
+
+// The Times Square plaza layer is derived from the road graph, which only fills
+// up as the pager streams the tiles in. Rebuild it whenever the set of plaza
+// ribbons grows, so a first partial tile does not freeze an incomplete bowtie.
+class TimesSquareHandler : public osgGA::GUIEventHandler
+{
+public:
+    TimesSquareHandler(osg::Group* root) : _root(root) {}
+
+    virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
+    {
+        if (ea.getEventType() != osgGA::GUIEventAdapter::FRAME || _frames > 1800) return false;
+        if ((++_frames % 30) != 0) return false;
+        int ribbons = countRibbons();
+        if (ribbons == 0 || ribbons == _ribbons) return false;
+        osg::ref_ptr<osg::Group> tsq = createValdradaTimesSquare();
+        if (!tsq.valid()) return false;
+        if (_current.valid() && _root.valid()) _root->removeChild(_current.get());
+        if (_root.valid()) _root->addChild(tsq.get());
+        _current = tsq.get();
+        _ribbons = ribbons;
+        return false;
+    }
+
+private:
+    int countRibbons() const
+    {
+        const std::vector<osgVerse::Ctl1RoadEdge>& edges =
+            osgVerse::Ctl1RoadGraphManager::instance()->getEdges();
+        int n = 0;
+        for (size_t i = 0; i < edges.size(); ++i)
+        {
+            if (!edges[i].pedestrian) continue;
+            const std::vector<osg::Vec3>& pts = edges[i].pts;
+            for (size_t k = 0; k < pts.size(); ++k)
+            {
+                if (pts[k].x() > -1330.0f && pts[k].x() < -1120.0f &&
+                    pts[k].y() > -3070.0f && pts[k].y() < -2600.0f) { ++n; break; }
+            }
+        }
+        return n;
+    }
+
+    osg::observer_ptr<osg::Group> _root, _current;
+    int _frames = 0, _ribbons = -1;
 };
 
 // Per-frame water uniforms (scene update callbacks are bypassed by the
@@ -508,6 +556,16 @@ int main(int argc, char** argv)
     arguments.read("--home-distance", homeDistance);
     bool oldHome = arguments.read("--old-home");
     bool noFarMask = arguments.read("--no-far-mask");
+    // The compiler extrudes the TKTS booth (and a 3 m storefront box on the
+    // plaza) as ordinary shop buildings; the Times Square layer builds the red
+    // glass steps on the booth's footprint instead, so those two records are
+    // dropped before any tile is read (client: tsqPlaza.js tpSkipBuilding).
+    bool noTimesSquare = arguments.read("--no-tsquare");
+    if (!noTimesSquare)
+    {
+        osgVerse::Ctl1BuildingFilter::addSkip(-1157.65f, -2661.15f, 3.0f, 6.0f, 400.0f);
+        osgVerse::Ctl1BuildingFilter::addSkip(-1179.2f, -2671.5f, 2.5f, 6.0f, 400.0f);
+    }
     // Sun and shadow budget. The client's measured day preset puts the sun at
     // azimuth 128 deg / elevation 42 deg (client/src/world/sky.js), which rakes
     // across the Manhattan grid instead of shining down the avenues.
@@ -863,6 +921,8 @@ int main(int argc, char** argv)
     if (parkedCars > 0)
         viewer.addEventHandler(new ParkedCarsHandler(root.get(), dataDir,
             dataDir + "/../../public/models", cx, cy, parkedCars));
+    if (!noTimesSquare)
+        viewer.addEventHandler(new TimesSquareHandler(root.get()));
     viewer.addEventHandler(new osgViewer::StatsHandler);
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getOrCreateStateSet()));
