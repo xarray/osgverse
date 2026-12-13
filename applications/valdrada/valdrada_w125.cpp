@@ -1,0 +1,403 @@
+#include "valdrada_w125.h"
+#include "valdrada_data.h"
+#include "valdrada_kit.h"
+#include <osg/Geode>
+#include <osg/Notify>
+#include <osg/io_utils>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace
+{
+    using namespace valdrada;
+
+    static bool loadText(const std::string& path, std::string& out)
+    {
+        std::ifstream in(path.c_str(), std::ios::binary);
+        if (!in.good()) return false;
+        std::stringstream ss; ss << in.rdbuf(); out = ss.str();
+        return !out.empty();
+    }
+
+    static void parseNumbers(const std::string& s, std::vector<double>& out)
+    {
+        const char* p = s.c_str();
+        while (*p)
+        {
+            while (*p && !(*p == '-' || *p == '+' || (*p >= '0' && *p <= '9'))) p++;
+            if (!*p) break;
+            char* end = NULL;
+            double v = strtod(p, &end);
+            if (end == p) { p++; continue; }
+            out.push_back(v); p = end;
+        }
+    }
+
+    static std::string sliceBlock(const std::string& s, size_t openIdx)
+    {
+        if (openIdx >= s.size() || s[openIdx] != '[') return std::string();
+        int depth = 0;
+        for (size_t i = openIdx; i < s.size(); ++i)
+        {
+            if (s[i] == '[') depth++;
+            else if (s[i] == ']') { depth--; if (depth == 0) return s.substr(openIdx, i - openIdx + 1); }
+        }
+        return std::string();
+    }
+
+    // The Apollo Theater, 253 W 125th St: the measured frontage of
+    // w125cData.js (APOLLO) and the facade's proportions (FACADE).
+    struct ApolloSpec
+    {
+        // client (x east, z south) world coordinates
+        double wx, wz, ex, ez, walk, height;
+        // facade proportions in metres over the sidewalk
+        double pier, pil;
+        double win2[2], span[2], win3[2], frieze[2], cornice[2], bal[2];
+        struct { double y0, y1, d, crest; } mq;
+        struct { double y0, y1, w, t, off; } blade;
+    };
+
+    static ApolloSpec defaultApolloSpec()
+    {
+        ApolloSpec a;
+        a.wx = 1769.0; a.wz = -2981.7; a.ex = 1781.9; a.ez = -2974.7;
+        a.walk = 5.75; a.height = 20.0;
+        a.pier = 1.2; a.pil = 0.83;
+        a.win2[0] = 6.8; a.win2[1] = 10.0;
+        a.span[0] = 10.0; a.span[1] = 11.2;
+        a.win3[0] = 11.2; a.win3[1] = 15.4;
+        a.frieze[0] = 15.8; a.frieze[1] = 17.0;
+        a.cornice[0] = 17.0; a.cornice[1] = 18.0;
+        a.bal[0] = 18.0; a.bal[1] = 20.0;
+        a.mq.y0 = 4.35; a.mq.y1 = 6.95; a.mq.d = 4.2; a.mq.crest = 1.35;
+        a.blade.y0 = 12.4; a.blade.y1 = 26.6; a.blade.w = 2.5; a.blade.t = 0.55; a.blade.off = 1.05;
+        return a;
+    }
+
+    // The street frame of w125cData.js: origin on the north building line at
+    // the Apollo's frontage midpoint, t east along 125th Street, b across it to
+    // the south (b = 0 the north building line, north kerb 5.75, south kerb 24).
+    struct StreetFrame
+    {
+        osg::Vec2 o, u, n;   // OSG (x east, y north): n points south
+        StreetFrame()
+        {
+            o.set(1775.45f, 2978.2f);
+            u.set(0.8746f, -0.4848f);
+            n.set(-0.4848f, -0.8746f);
+        }
+        osg::Vec2 at(double t, double b) const { return o + u * (float)t + n * (float)b; }
+    };
+
+    struct Vendor { float t, b; int facing, kind; };
+
+    static unsigned int buildVendors(osg::Group* group, const StreetFrame& sf,
+                                     const std::vector<Vendor>& list, float y0)
+    {
+        if (list.empty()) return 0;
+        Batch cloth, steel, wood, goods, dark;
+        const osg::Vec4 cCloth = col(0.86f, 0.85f, 0.80f), cBlue = col(0.20f, 0.34f, 0.55f);
+        const osg::Vec4 cSteel = col(0.55f, 0.56f, 0.58f), cWood = col(0.55f, 0.42f, 0.28f);
+        const osg::Vec4 cGoods[4] = { col(0.62f, 0.16f, 0.14f), col(0.20f, 0.32f, 0.20f),
+                                      col(0.75f, 0.62f, 0.20f), col(0.25f, 0.25f, 0.30f) };
+
+        for (size_t i = 0; i < list.size(); ++i)
+        {
+            const Vendor& v = list[i];
+            osg::Vec2 c = sf.at(v.t, v.b);
+            osg::Vec2 u = sf.u;                     // along the street
+            if (v.facing < 0) u = -u;
+            osg::Vec2 b(u.y(), -u.x());
+            float y = y0;
+
+            // the trade table every stand has
+            boxAt(wood, c, u, -0.8f, 0.8f, -0.4f, 0.4f, y + 0.70f, y + 0.76f, cWood);
+            for (int sx = -1; sx <= 1; sx += 2)
+                for (int sz = -1; sz <= 1; sz += 2)
+                    boxAt(dark, c + u * (sx * 0.7f) + b * (sz * 0.34f), u, -0.03f, 0.03f,
+                          -0.03f, 0.03f, y, y + 0.70f, cSteel);
+            // goods on the table: a few coloured crates
+            for (int k = 0; k < 3; ++k)
+            {
+                osg::Vec2 p = c + u * ((k - 1) * 0.5f);
+                boxAt(goods, p, u, -0.22f, 0.22f, -0.28f, 0.28f, y + 0.76f,
+                      y + 0.76f + 0.14f + 0.05f * (k % 2), cGoods[(i + k) % 4]);
+            }
+
+            if (v.kind == 0)        // a pop-up tent: four legs and a canopy
+            {
+                for (int sx = -1; sx <= 1; sx += 2)
+                    for (int sz = -1; sz <= 1; sz += 2)
+                        boxAt(steel, c + u * (sx * 1.45f) + b * (sz * 1.15f), u, -0.03f, 0.03f,
+                              -0.03f, 0.03f, y, y + 2.25f, cSteel);
+                boxAt(cloth, c, u, -1.55f, 1.55f, -1.25f, 1.25f, y + 2.25f, y + 2.33f, cCloth);
+                boxAt(cloth, c, u, -1.55f, 1.55f, -1.25f, -1.2f, y + 1.95f, y + 2.25f, cBlue);
+                boxAt(cloth, c, u, -1.55f, 1.55f, 1.2f, 1.25f, y + 1.95f, y + 2.25f, cBlue);
+            }
+            else if (v.kind == 1)   // an umbrella
+            {
+                cylinderAt(steel, c, 0.035f, y, y + 2.15f, cSteel, 6);
+                cylinderAt(cloth, c, 1.30f, y + 2.05f, y + 2.16f, cCloth, 12);
+                cylinderAt(cloth, c, 0.55f, y + 2.16f, y + 2.38f, cCloth, 12);
+            }
+        }
+        addGeode(group, "valdrada_w125_vendor_cloth", cloth, 0.95f, 0.0f);
+        addGeode(group, "valdrada_w125_vendor_steel", steel, 0.40f, 0.65f);
+        addGeode(group, "valdrada_w125_vendor_wood", wood, 0.80f, 0.0f);
+        addGeode(group, "valdrada_w125_vendor_goods", goods, 0.85f, 0.0f);
+        addGeode(group, "valdrada_w125_vendor_dark", dark, 0.60f, 0.30f);
+        return (unsigned int)list.size();
+    }
+
+    // The Apollo's front, ported from city/w125cKit.js apolloParts(): the
+    // rusticated end piers, the three fluted Ionic pilasters, four bays of
+    // second- and third-storey windows with their spandrels, the frieze and
+    // modillion cornice, the balustrade, the marquee with its reader boards,
+    // crest and blue tubes, and the blade sign on the first pilaster.
+    static unsigned int buildApollo(osg::Group* group, const ApolloSpec& A, float y0)
+    {
+        const double W = sqrt((A.ex - A.wx) * (A.ex - A.wx) + (A.ez - A.wz) * (A.ez - A.wz));
+        if (W < 4.0) return 0;
+        const double ux = (A.ex - A.wx) / W, uz = (A.ez - A.wz) / W;
+
+        Frame3 f;
+        f.c.set((float)A.wx, (float)(-A.wz), y0);          // client (x, z) -> OSG (x, -z)
+        f.u.set((float)ux, (float)(-uz), 0.0f);            // along the frontage (east)
+        f.n.set((float)-uz, (float)-ux, 0.0f);             // out of the wall, toward the street
+        f.n.normalize();
+
+        Batch tc, tcD, glass, steel, dark, bronze, sign, board, tube;
+        const osg::Vec4 cTc = col(0.52f, 0.50f, 0.45f), cTcD = col(0.42f, 0.40f, 0.36f);
+        const osg::Vec4 cGlass = col(0.10f, 0.13f, 0.16f), cSteel = col(0.52f, 0.54f, 0.56f);
+        const osg::Vec4 cDark = col(0.10f, 0.10f, 0.11f), cBronze = col(0.32f, 0.26f, 0.17f);
+        const osg::Vec4 cSign = col(0.84f, 0.80f, 0.70f), cBoard = col(0.20f, 0.17f, 0.14f);
+        const osg::Vec4 cTube = col(0.18f, 0.38f, 0.85f);
+
+        const double bay = (W - 2 * A.pier - 3 * A.pil) / 4.0;
+        const double bx0[4] = { A.pier, A.pier + (bay + A.pil), A.pier + 2 * (bay + A.pil),
+                                A.pier + 3 * (bay + A.pil) };
+        #define BOX(B, a0, a1, y0_, y1_, w0, w1, c) \
+            box3(B, f, (float)(a0), (float)(a1), (float)(y0_), (float)(y1_), (float)(w0), (float)(w1), c)
+
+        // end piers, the sill course over the marquee and the transom band
+        BOX(tc, 0.0, A.pier, 0.0, A.frieze[0], 0.0, 0.34, cTc);
+        BOX(tc, W - A.pier, W, 0.0, A.frieze[0], 0.0, 0.34, cTc);
+        BOX(tc, 0.0, W, A.mq.y1 - 0.25, A.win2[0], 0.0, 0.30, cTc);
+        BOX(tc, A.pier, W - A.pier, 3.25, A.mq.y0, 0.0, 0.26, cTc);
+
+        // three fluted pilasters with capitals
+        for (int i = 1; i <= 3; ++i)
+        {
+            double x0 = bx0[i] - A.pil, x1 = bx0[i];
+            BOX(tc, x0, x1, A.win2[0], A.frieze[0], 0.0, 0.28, cTc);
+            BOX(tc, x0 - 0.06, x1 + 0.06, A.win2[0], A.win2[0] + 0.35, 0.0, 0.34, cTc);
+            BOX(tc, x0 - 0.10, x1 + 0.10, A.frieze[0] - 0.42, A.frieze[0], 0.0, 0.40, cTc);
+        }
+
+        // the four bays: windows with transoms and mullions, spandrel, lintel
+        for (int i = 0; i < 4; ++i)
+        {
+            double x0 = bx0[i], x1 = x0 + bay;
+            for (int s = 0; s < 2; ++s)
+            {
+                double ya = s ? A.win3[0] : A.win2[0], yb = s ? A.win3[1] : A.win2[1];
+                BOX(glass, x0, x1, ya, yb, 0.02, 0.05, cGlass);
+                double ty = yb - (yb - ya) * 0.3;
+                BOX(tcD, x0, x1, ty - 0.05, ty + 0.05, 0.05, 0.12, cTcD);
+                BOX(tcD, x0 + bay / 2 - 0.04, x0 + bay / 2 + 0.04, ya, ty, 0.05, 0.10, cTcD);
+                BOX(tc, x0 - 0.05, x1 + 0.05, ya - 0.12, ya, 0.0, 0.20, cTc);
+            }
+            BOX(tc, x0, x1, A.span[0], A.span[1], 0.0, 0.20, cTc);
+            BOX(tc, x0, x1, A.span[1] - 0.14, A.span[1], 0.0, 0.26, cTc);
+            BOX(tcD, x0 + bay / 2 - 0.3, x0 + bay / 2 + 0.3, A.span[0] + 0.2, A.span[1] - 0.2,
+                0.2, 0.3, cTcD);   // the shield
+            BOX(tc, x0, x1, A.win3[1], A.frieze[0], 0.0, 0.22, cTc);
+        }
+
+        // frieze, cornice with modillions, balustrade
+        BOX(tc, -0.05, W + 0.05, A.frieze[0], A.frieze[1], 0.0, 0.42, cTc);
+        BOX(tc, -0.08, W + 0.08, A.cornice[0], A.cornice[0] + 0.30, 0.0, 0.55, cTc);
+        for (double x = 0.25; x < W - 0.1; x += 0.52)
+            BOX(tcD, x - 0.09, x + 0.09, A.cornice[0] + 0.30, A.cornice[0] + 0.58, 0.2, 0.82, cTcD);
+        BOX(tc, -0.12, W + 0.12, A.cornice[0] + 0.58, A.cornice[1], 0.0, 0.98, cTc);
+        BOX(tc, 0.0, W, A.bal[0], A.bal[0] + 0.34, 0.0, 0.50, cTc);
+        BOX(tc, -0.02, W + 0.02, A.bal[1] - 0.30, A.bal[1], 0.0, 0.52, cTc);
+        const double dies[5] = { A.pier / 2.0, W - A.pier / 2.0, bx0[1] - A.pil / 2.0,
+                                 bx0[2] - A.pil / 2.0, bx0[3] - A.pil / 2.0 };
+        for (int i = 0; i < 5; ++i)
+            BOX(tc, dies[i] - 0.36, dies[i] + 0.36, A.bal[0] + 0.34, A.bal[1] - 0.30, 0.0, 0.48, cTc);
+
+        // the ground floor: bronze and glass doors between stone jambs
+        BOX(glass, A.pier, W - A.pier, 0.05, 3.25, 0.02, 0.06, cGlass);
+        for (int i = 0; i <= 8; ++i)
+        {
+            double x = A.pier + (W - 2 * A.pier) * i / 8.0;
+            BOX(bronze, x - 0.06, x + 0.06, 0.05, 3.25, 0.02, 0.12, cBronze);
+        }
+        BOX(bronze, A.pier, W - A.pier, 2.30, 2.42, 0.02, 0.12, cBronze);
+        BOX(bronze, A.pier, W - A.pier, 0.0, 0.12, 0.02, 0.14, cBronze);
+
+        // ---- the marquee: a stainless box on the wall, reader boards front and
+        // ends, the crests, two blue tubes top and bottom
+        const double mx0 = 0.25, mx1 = W - 0.25, md = A.mq.d, my0 = A.mq.y0, my1 = A.mq.y1;
+        const double myc = (my0 + my1) / 2.0, mbh = 1.6;
+        BOX(steel, mx0, mx1, my0, my1, 0.02, md, cSteel);
+        BOX(steel, mx0 + 0.1, mx1 - 0.1, my1, my1 + 0.08, 0.3, md - 0.1, cSteel);
+        panel3(board, f, (float)(mx0 + 0.15), (float)(mx1 - 0.15), (float)(myc - mbh / 2.0),
+               (float)(myc + mbh / 2.0), (float)(md + 0.012), cBoard);
+        // the reader boards on the two ends
+        for (int e = 0; e < 2; ++e)
+        {
+            double a = e ? mx0 - 0.012 : mx1 + 0.012;
+            osg::Vec3 p0 = f.p((float)a, (float)(myc - mbh / 2.0), 0.3f);
+            osg::Vec3 p1 = f.p((float)a, (float)(myc - mbh / 2.0), (float)(md - 0.3));
+            osg::Vec3 p2 = f.p((float)a, (float)(myc + mbh / 2.0), (float)(md - 0.3));
+            osg::Vec3 p3 = f.p((float)a, (float)(myc + mbh / 2.0), 0.3f);
+            board.face(p0, p1, p2, p3, e ? -f.u : f.u, cBoard);
+        }
+        // the soffit
+        {
+            osg::Vec3 p0 = f.p((float)(mx0 + 0.1), (float)(my0 - 0.012), 0.3f);
+            osg::Vec3 p1 = f.p((float)(mx1 - 0.1), (float)(my0 - 0.012), 0.3f);
+            osg::Vec3 p2 = f.p((float)(mx1 - 0.1), (float)(my0 - 0.012), (float)(md - 0.1));
+            osg::Vec3 p3 = f.p((float)(mx0 + 0.1), (float)(my0 - 0.012), (float)(md - 0.1));
+            sign.face(p0, p1, p2, p3, osg::Vec3(0.0f, 0.0f, -1.0f), col(0.70f, 0.66f, 0.58f));
+        }
+        // the blue tubes along the marquee's top and bottom edges
+        for (int t = 0; t < 4; ++t)
+        {
+            double ty = (t < 2) ? my1 - 0.12 - 0.12 * t : my0 + 0.12 + 0.12 * (t - 2);
+            barAt(tube, f.p((float)(mx0 + 0.05), (float)ty, (float)(md + 0.06)),
+                  f.p((float)(mx1 - 0.05), (float)ty, (float)(md + 0.06)), 0.03f, cTube);
+        }
+        // the crest over the west part of the front, and the small one at the east
+        {
+            const double cz = md - 0.45, cw = 5.2, cxw = mx0 + 0.7 + cw / 2.0;
+            BOX(steel, cxw - cw / 2.0, cxw + cw / 2.0, my1, my1 + A.mq.crest - 0.36, cz - 0.3, cz - 0.02, cSteel);
+            panel3(sign, f, (float)(cxw - cw / 2.0), (float)(cxw + cw / 2.0), (float)my1,
+                   (float)(my1 + A.mq.crest), (float)cz, cSign);
+            panel3(sign, f, (float)(cxw - cw / 2.0), (float)(cxw + cw / 2.0), (float)my1,
+                   (float)(my1 + A.mq.crest), (float)(cz - 0.32), cSign, true);
+            const double cwe = 2.8, cxe = mx1 - 0.3 - cwe / 2.0;
+            BOX(steel, cxe - cwe / 2.0, cxe + cwe / 2.0, my1, my1 + 0.6, cz - 0.3, cz - 0.02, cSteel);
+            panel3(sign, f, (float)(cxe - cwe / 2.0), (float)(cxe + cwe / 2.0), (float)my1,
+                   (float)(my1 + 0.85), (float)cz, cSign);
+            panel3(sign, f, (float)(cxe - cwe / 2.0), (float)(cxe + cwe / 2.0), (float)my1,
+                   (float)(my1 + 0.85), (float)(cz - 0.32), cSign, true);
+        }
+
+        // ---- the blade sign on the pilaster between the first and second bays
+        {
+            const double bxc = bx0[1] - A.pil / 2.0, bz0 = A.blade.off, bz1 = A.blade.off + A.blade.w;
+            BOX(steel, bxc - A.blade.t / 2.0, bxc + A.blade.t / 2.0, A.blade.y0, A.blade.y1, bz0, bz1, cSteel);
+            for (int e = 0; e < 2; ++e)
+            {
+                double a = e ? bxc + A.blade.t / 2.0 + 0.012 : bxc - A.blade.t / 2.0 - 0.012;
+                osg::Vec3 p0 = f.p((float)a, (float)A.blade.y0, (float)bz0);
+                osg::Vec3 p1 = f.p((float)a, (float)A.blade.y0, (float)bz1);
+                osg::Vec3 p2 = f.p((float)a, (float)A.blade.y1, (float)bz1);
+                osg::Vec3 p3 = f.p((float)a, (float)A.blade.y1, (float)bz0);
+                sign.face(p0, p1, p2, p3, e ? f.u : -f.u, col(0.45f, 0.07f, 0.07f));
+            }
+            osg::Vec3 p0 = f.p((float)(bxc - A.blade.t / 2.0), (float)A.blade.y0, (float)(bz1 + 0.012));
+            osg::Vec3 p1 = f.p((float)(bxc + A.blade.t / 2.0), (float)A.blade.y0, (float)(bz1 + 0.012));
+            osg::Vec3 p2 = f.p((float)(bxc + A.blade.t / 2.0), (float)A.blade.y1, (float)(bz1 + 0.012));
+            osg::Vec3 p3 = f.p((float)(bxc - A.blade.t / 2.0), (float)A.blade.y1, (float)(bz1 + 0.012));
+            sign.face(p0, p1, p2, p3, f.n, col(0.45f, 0.07f, 0.07f));
+            // the steel arms back to the wall
+            for (int k = 0; k < 3; ++k)
+            {
+                double ay = (k == 0) ? A.blade.y0 + 0.8 : (k == 1 ? (A.blade.y0 + A.blade.y1) / 2.0
+                                                                 : A.bal[0] - 0.2);
+                BOX(dark, bxc - 0.07, bxc + 0.07, ay - 0.07, ay + 0.07, 0.0, bz0 + 0.05, cDark);
+            }
+        }
+
+        addGeode(group, "valdrada_apollo_terracotta", tc, 0.78f, 0.0f);
+        addGeode(group, "valdrada_apollo_detail", tcD, 0.82f, 0.0f);
+        addGeode(group, "valdrada_apollo_glass", glass, 0.18f, 0.35f);
+        addGeode(group, "valdrada_apollo_steel", steel, 0.35f, 0.60f);
+        addGeode(group, "valdrada_apollo_dark", dark, 0.50f, 0.40f);
+        addGeode(group, "valdrada_apollo_bronze", bronze, 0.42f, 0.75f);
+        addGeode(group, "valdrada_apollo_sign", sign, 0.55f, 0.0f);
+        addGeode(group, "valdrada_apollo_board", board, 0.62f, 0.0f);
+        addGeode(group, "valdrada_apollo_tube", tube, 0.40f, 0.0f);
+        #undef BOX
+        return 1;
+    }
+}
+
+osg::Group* createValdradaW125thStreet(const std::string& citySrcDir)
+{
+    std::string dataText;
+    if (!loadText(citySrcDir + "/w125cData.js", dataText))
+    {
+        printValdradaDataHint(citySrcDir + "/w125cData.js (client/src/city)");
+        return NULL;
+    }
+
+    // the street frame (o, u, n) and the vendors' rows
+    StreetFrame sf;
+    std::vector<Vendor> vendors;
+    {
+        size_t p = dataText.find("STREET = {");
+        if (p != std::string::npos)
+        {
+            size_t ob = dataText.find('{', p), cb = dataText.find('}', ob);
+            std::vector<double> nums;
+            parseNumbers(dataText.substr(ob, cb - ob + 1), nums);
+            if (nums.size() >= 6)
+            {
+                sf.o.set((float)nums[0], (float)(-nums[1]));
+                sf.u.set((float)nums[2], (float)(-nums[3]));
+                sf.n.set((float)nums[4], (float)(-nums[5]));
+            }
+        }
+        p = dataText.find("VENDORS = [");
+        if (p != std::string::npos)
+        {
+            // the block's comments carry measurements ("t -39.8, -32.9 ...");
+            // drop them before reading the [t, b, facing, kind] rows
+            std::string block = sliceBlock(dataText, dataText.find('[', p));
+            std::string clean;
+            for (size_t i = 0; i < block.size(); ++i)
+            {
+                if (block[i] == '/' && i + 1 < block.size() && block[i + 1] == '/')
+                {
+                    while (i < block.size() && block[i] != '\n') ++i;
+                    clean += '\n'; continue;
+                }
+                clean += block[i];
+            }
+            std::vector<double> nums;
+            parseNumbers(clean, nums);
+            for (size_t i = 0; i + 3 < nums.size(); i += 4)
+            {
+                Vendor v;
+                v.t = (float)nums[i]; v.b = (float)nums[i + 1];
+                v.facing = (int)nums[i + 2]; v.kind = (int)nums[i + 3];
+                if (v.kind < 0 || v.kind > 2) continue;
+                vendors.push_back(v);
+            }
+        }
+    }
+
+    ApolloSpec A = defaultApolloSpec();
+    const float groundY = 3.52f;      // the measured pavement (w125cData.js APOLLO.walk note)
+
+    osg::ref_ptr<osg::Group> group = new osg::Group;
+    group->setName("valdrada_w125_street");
+    unsigned int nApollo = buildApollo(group.get(), A, groundY);
+    unsigned int nVendors = buildVendors(group.get(), sf, vendors, groundY);
+    if (!nApollo && !nVendors) return NULL;
+
+    OSG_NOTICE << "[Valdrada] W 125th St: Apollo front = " << nApollo
+               << ", vendors = " << nVendors << std::endl;
+    return group.release();
+}

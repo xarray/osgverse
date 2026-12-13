@@ -37,6 +37,7 @@
 #include "valdrada_bryantpark.h"
 #include "valdrada_traffic.h"
 #include "valdrada_tsquare.h"
+#include "valdrada_w125.h"
 #include "valdrada_sky.h"
 #include "valdrada_data.h"
 #include <wrappers/Export.h>
@@ -823,6 +824,14 @@ int main(int argc, char** argv)
         arguments.read("--bp-ground", bpY);
         osg::Group* bp = createValdradaBryantPark(parkSrc, bpY);
         if (bp) root->addChild(bp);
+    }
+
+    // West 125th Street: the Apollo's terracotta front, marquee and blade sign,
+    // and the street's vendor stands (client w125cData.js / w125cKit.js).
+    if (!arguments.read("--no-w125"))
+    {
+        osg::Group* w125 = createValdradaW125thStreet(parkSrc);
+        if (w125) root->addChild(w125);
     }
 
     // The car meshes are read once at startup (GLB loading is not safe from a
