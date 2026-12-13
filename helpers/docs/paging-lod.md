@@ -131,6 +131,56 @@ osgVerse_Test_Paging_Lod <command> [args]
 | `--geometric-error-scale S` | 调整 geometricError |
 | `--merge-batches --generate-normals` | b3dm 合并批次 / 补法线 |
 
+### 2.7 实战参数对照：广交会场地（15M 三角形 / 53 个 osgb）
+
+一个"大场地 + 多单体 + 每单体按楼层导出"的实测案例，用于说明默认参数在什么规模下需要
+调整、每项改动依据什么数据。源数据 `DataSet\广交会模型\*.osgb`：53 个文件 690 MB，
+合计 **15,036,852 三角形 / 6,786 个对象**，范围 3.1 km × 2.1 km × 74 m，几何已是 Draco、
+纹理已是 DXT(KTX)。成品 `DataSet\GJH_Tiles`：1.2 GB、2,422 个瓦片（728 个叶子）、
+14 个非空顶层网格、926 张共享纹理（452 MB）。
+
+```bash
+osgVerse_Test_Paging_Lod create <53 个 osgb> D:/Projects/osgVerse/DataSet/GJH_Tiles \
+  --top-grid manual --top-grid-manual 4 4 \
+  --tri-per-tile 40000 --min-tris 2000 --max-level 8 \
+  --lod-levels 3 --lod-ratio 0.5 --lod-max-error 1.0 --min-lod-tris 64 --lod-keep-all \
+  --pixel 512 --parent-tris 15000 --base-budget 200000 --footprint-boost 1.0 \
+  --draco --textures-external --no-view
+```
+
+| 参数 | 默认 | 本次 | 依据（实测） |
+|---|---|---|---|
+| `--top-grid` | `single`（单根） | `manual 4 4` | 3.1 km × 2.1 km 的场地单根金字塔深度过大、无法按区域调度；4×4 后每格约 780 × 525 m，顶层按质心归属不切三角形（顶层天然无缝），并可用 `--max-roots` 做分区增量生成。另用 6 个源文件做过 `8 8` 对照（45 个格）：全景 20~28 fps，4×4 同子集 27~41 fps，中景两者都在 17~28 fps —— 8×8 没有收益却多出 3 倍根节点与绘制调用，故取 4×4。 |
+| `--tri-per-tile` | 10000 | 40000 | 15M 三角形按 1 万切会产生 ~1500 个叶子、文件数翻数倍；4 万时 728 个叶子、2,422 个文件、最大单瓦片 845 KB（利于流式请求与显存）。注意膨胀保护会在"切分后三角形 > 父层 1.5×"时停止细分，因此实际叶子是 1 万~8.7 万（日志会打印 `Split plane duplicates too much geometry`）。 |
+| `--min-tris` | 500 | 2000 | 每格约 100 万三角形，500 会切出大量几百面的碎片瓦片，请求数换来的是空转。 |
+| `--lod-levels` | 4 | 3 | 该数据每个对象在瓦片里都是独立 Drawable 且锁边界，meshopt 简化几乎无效：同一叶子实测 `_LOD0` 27,201 / `_LOD1` 26,691 / `_LOD2`（根文件内联）26,565 三角形。多一级只是多一份文件，故取 3 只为 LOD 切换平滑；若更在意体积，这一数据用 1 级即可。 |
+| `--lod-keep-all` | off（丢小件） | on | 默认的"粗级丢最小构件"会丢掉跨瓦片切面上的小件：单个 22,868 三角形楼层文件 `verify` 报 lost=155/768、FAILED；打开后同文件 0/768 PASSED。全量数据 lost=6,869/6,088,131（0.11%，只在粗 LOD）。连续建筑网格必须开。 |
+| `--textures-external` | off（内嵌） | on | 同一楼层：内嵌模式 `Tile_root.osgb` 7.78 MB + 瓦片 7.79 MB（22,868 三角形）；外置+按内容去重后 13 个文件合计 6.5 MB。源数据每个文件都内嵌一份同名材质图，去重把 6,831 张 / 2,015 MB 压到 926 张 / 452 MB。 |
+| `--draco` | off | on | 同样 6 个源文件：Draco 250 MB vs 未压缩 564 MB（2.25×）。瓦片内仍是"每个源 Geometry 一个 Drawable"，Draco 只压几何不影响对象分离。 |
+| `--parent-tris` | 10000 | 15000 | 内部节点只保留远视代理。实测每格根瓦片的代理为 6.7k~24k 三角形 / 4~25 个 Drawable，整个场地全景只需要约 21 万三角形即可显示地形与建筑外轮廓；1.5 万能在预算内保住展厅外壳。 |
+| `--base-budget` | 150000 | 200000 | `Tile_root.osgb` 内联的常驻基底，决定"第一帧能看到多少全貌"。20 万时首帧已能看到道路、地块与建筑轮廓。 |
+| `--pixel` | 512 | 512（不变） | 512 是"瓦片包围球半径在屏幕上达到 512 px"才细化，配合 3 级 LOD 链在近景（100~300 m）足够；调大只会让近景更糊。 |
+| `--lod-ratio` / `--lod-max-error` / `--min-lod-tris` | 0.5 / 1.0 / 64 | 不变 | 该数据简化收益本来就低（见 `--lod-levels`），调参无意义。 |
+| `--footprint-boost` | 1.0 | 1.0（不变） | 占地大的展厅/屋面优先请求，正是"重要建筑先出来"需要的默认行为。 |
+| `--object-properties` / `--object-snap-tris` | off / 0 | 不变 | 数据没有 BIM 属性；6,786 个对象少于自动吸附的 1 万阈值，`autoSnapObjects` 不会生效，切面仍是真实切割（边界顶点共享，`verify` 无需 `--no-border-check`）。 |
+
+`--min-lod-tris 64`、`--weld`（默认开）、`--tile-subdirs`（默认开）、`--add-base-layer`
+（默认开）均保持默认。
+
+#### 与参数无关、但影响"能否跑满 60 fps"的两点
+
+1. **Read 端 bug（已修）**：块压缩 KTX1 的 `glFormat/glType` 按规范写 0，旧代码把它们直接传给
+   `setImage()`，瓦片读回来 `pixelFormat=0`、纹理全部失效（模型变黑）。切"已带 DXT 纹理"的
+   osgb 时务必确认 `LoadTextureKTX` 已按 `internalFormat` 回填 `pixelFormat`。
+2. **阴影 pass 与 PagedLOD 的相互作用**：阴影用正交相机裁剪，而
+   `PIXEL_SIZE_ON_SCREEN` 依赖 `CullingSet::computePixelSizeVector()`，正交投影下该向量退化为
+   `(0,0,0,1)` → `required_range` 变成"包围球半径（世界单位）"。于是半径 > `--pixel` 的瓦片
+   （本数据顶层网格 600~900 m）会被阴影相机逐层请进来，全景时整个数据库都被加载并各画 3 遍。
+   实测（RTX 4080 Laptop，1280×720）：同一个数据集全景 15~18 fps，加 `--lod-scale 2` 到 60 fps、
+   `--no-shadows` 到 145~190 fps、`--photogrammetry` 到 238~240 fps；中景 17~28 → 92~157 fps；
+   街区 90~115 → 96~131 fps。**结论：瓦片划分本身不是瓶颈，全景帧率由阴影级联决定**，
+   大模型建议直接用 `--photogrammetry`（见 4.4）。
+
 ---
 
 ## 3. 校验
@@ -247,6 +297,12 @@ OSG 默认只有 2 个数据库线程，视角变化时排队会让末尾瓦片�
 
 纹理仍会按瓦片重复解码，跨瓦片缓存/共享与重新切块见 `TODO_cn.md` 中的
 P1.2 / P2.3 项。
+
+大模型实测（15M 三角形、4×4 顶层网格，切分参数见 2.7）：`--photogrammetry` 下全景
+238~240 fps、中景 92~157 fps、街区 96~131 fps；同一数据集用默认管线（3 级阴影）全景只有
+15~18 fps、中景 17~28 fps，`--no-shadows` 回到 145~190 fps。全景的瓶颈是阴影级联
+（正交相机把 `PIXEL_SIZE_ON_SCREEN` 退化成"包围球半径"，详见 2.7），不是瓦片划分；
+所以大场地/倾斜摄影直接用 `--photogrammetry`，需要实时阴影时按街区尺度观看。
 
 ---
 
