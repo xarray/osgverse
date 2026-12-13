@@ -643,6 +643,11 @@ int main(int argc, char** argv)
     // the tile builder hands those records back to us as they stream in.
     // the Studio Museum's lot (w125cData.js STUDIO.skip), so the layer can be
     // checked against the compiled record before it replaces it
+    // The Studio Museum's lot is ONE compiled record (ring 1977.3,-2760.8 ..
+    // 2007.1,-2815.0, h 42.4 m, 1419.75 m2): the client's older 22.3 m / 930 m2
+    // note is stale, so the record is matched on the values the tile really has.
+    if (!arguments.read("--no-w125"))
+        osgVerse::Ctl1BuildingFilter::addSkip(1982.2f, 2793.4f, 6.0f, 45.0f, 1500.0f);
     bool dumpBuildings = arguments.read("--dump-buildings");
     if (!arguments.read("--no-w125") || dumpBuildings)
         osgVerse::Ctl1BuildingCollector::addRegion(1918.0f, 2734.0f, 2038.0f, 2854.0f);

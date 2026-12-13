@@ -294,6 +294,118 @@ namespace
         return pieces;
     }
 
+
+    // The Studio Museum in Harlem (144 W 125th St, Adjaye Associates): the client
+    // builds it with the facade kit's custom 'bid3:studio' (fk/custom/bid3.js) on
+    // the lot the tile compiles as ONE record (its ring 1977.3,-2760.8 .. 2007.1,
+    // -2815.0 is exactly the kit spec's four corners, h 42.4 m, 1419.75 m2). The
+    // measured height is 33.3 m over 61.9 m of depth: stacked charcoal boxes with
+    // deep frames, a glazed lobby under a bronze fascia, loggias cut into the
+    // upper boxes and the vertical blade at the east end.
+    static unsigned int buildStudio(osg::Group* group, float y0)
+    {
+        // the frontage: east end first, +u to the west, +n out onto 125th Street
+        const double ex = 1977.3, ez = -2760.8, wx = 1957.1, wz = -2772.0;
+        const double D = 61.9, H = 33.3;
+        const double L = sqrt((wx - ex) * (wx - ex) + (wz - ez) * (wz - ez));
+        if (L < 8.0) return 0;
+        const double ux = (wx - ex) / L, uz = (wz - ez) / L;
+
+        Frame3 f;
+        f.c.set((float)ex, (float)(-ez), y0);
+        f.u.set((float)ux, (float)(-uz), 0.0f);
+        f.n.set((float)-uz, (float)-ux, 0.0f);
+        f.n.normalize();
+
+        Batch pc, glass, lit, dark, bronze, sign;
+        const osg::Vec4 cPc = col(0.30f, 0.30f, 0.32f);       // charcoal precast
+        const osg::Vec4 cSpandrel = col(0.24f, 0.24f, 0.26f);
+        const osg::Vec4 cGlass = col(0.10f, 0.13f, 0.17f);
+        const osg::Vec4 cLit = col(0.62f, 0.54f, 0.40f);      // the lit lobby
+        const osg::Vec4 cDark = col(0.05f, 0.05f, 0.06f);     // the loggias
+        const osg::Vec4 cBronze = col(0.33f, 0.26f, 0.18f);
+
+        // the step the volume takes back at a height (its face)
+        const float FACES[4] = { -9.2f, -1.2f, -3.2f, -2.6f };
+        #define FACE_AT(y) ((y) < 8.0f ? FACES[0] : ((y) < 19.25f ? FACES[1] : ((y) < 25.9f ? FACES[2] : FACES[3])))
+
+        // the stepped volume: lobby level set back 9.2 m, the boxes to 19.25, the
+        // loggia level to 25.9, and the narrower top box
+        box3(pc, f, 0.9f, (float)L - 0.1f, 0.0f, 8.0f, (float)-D + 0.3f, FACES[0], cPc);
+        box3(pc, f, 0.9f, (float)L - 0.1f, 8.0f, 19.25f, (float)-D + 0.3f, FACES[1], cPc);
+        box3(pc, f, 1.9f, 22.4f, 19.25f, 25.9f, (float)-D + 0.3f, FACES[2], cPc);
+        box3(pc, f, 2.9f, 20.3f, 25.9f, (float)H, (float)(-D * 0.6), FACES[3], cPc);
+
+        // the boxes' deep frames: a recessed face and four projecting bars
+        struct FrameRect { float u0, u1, y0, y1, depth, bar; int kind; };   // kind 0 glass, 1 dark, 2 spandrel
+        static const FrameRect FR[7] = {
+            { 2.9f, 20.3f, 25.9f, 33.3f, 0.9f, 0.55f, 1 },   // the top box (a roof loggia)
+            { 1.9f,  8.6f, 20.2f, 25.6f, 0.7f, 0.45f, 1 },   // floor 6, east part (a dark loggia)
+            { 8.5f, 22.4f, 20.2f, 25.5f, 0.7f, 0.50f, 0 },   // floor 6, west part (a terrace)
+            { 2.2f, 15.8f, 13.3f, 19.3f, 0.8f, 0.45f, 0 },   // floor 5 gallery box
+            { 15.6f, 22.7f, 8.5f, 20.3f, 1.1f, 0.60f, 0 },   // the tall glazed box over the west end
+            { 0.9f, 15.4f, 8.0f, 13.6f, 0.9f, 0.45f, 2 },    // floors 3-4: spandrel over a ribbon window
+            { 15.3f, 21.0f, 0.4f, 4.5f, 0.6f, 0.35f, 1 },    // the west entrance portal
+        };
+        for (int i = 0; i < 7; ++i)
+        {
+            const FrameRect& r = FR[i];
+            float fo = FACE_AT(r.y0);
+            const osg::Vec4& c = (r.kind == 0) ? cGlass : ((r.kind == 1) ? cDark : cSpandrel);
+            box3((r.kind == 0) ? glass : ((r.kind == 1) ? dark : pc), f,
+                 r.u0, r.u1, r.y0, r.y1, fo - 0.03f, fo + 0.02f, c);
+            // the four bars of the frame, standing out of the face by `depth`
+            box3(pc, f, r.u0, r.u1, r.y1 - r.bar, r.y1, fo, fo + r.depth, cPc);
+            box3(pc, f, r.u0, r.u1, r.y0, r.y0 + r.bar, fo, fo + r.depth, cPc);
+            box3(pc, f, r.u0, r.u0 + r.bar, r.y0, r.y1, fo, fo + r.depth, cPc);
+            box3(pc, f, r.u1 - r.bar, r.u1, r.y0, r.y1, fo, fo + r.depth, cPc);
+        }
+
+        // the projecting slabs between the boxes (they run out past the frames)
+        static const float SLABS[5][5] = {
+            { 1.3f, 23.0f, 19.25f, 20.2f, 1.00f }, { 0.9f, 15.8f, 13.1f, 13.8f, 1.05f },
+            { 0.9f, 15.6f, 8.0f, 9.1f, 1.10f }, { 15.4f, 22.8f, 7.6f, 8.5f, 1.30f },
+            { 2.5f, 20.6f, 25.6f, 26.0f, 1.00f } };
+        for (int i = 0; i < 5; ++i)
+        {
+            float fo = FACE_AT(SLABS[i][2]);
+            box3(pc, f, SLABS[i][0], SLABS[i][1], SLABS[i][2], SLABS[i][3],
+                 fo - 0.05f, fo + SLABS[i][4], cPc);
+        }
+
+        // the lobby: lit hall, glazed wall under the bronze fascia, bronze doors
+        box3(lit, f, 2.3f, 15.2f, 0.2f, 7.5f, -11.0f, -10.6f, cLit);
+        box3(glass, f, 2.3f, 14.5f, 2.8f, 7.35f, -9.25f, -9.05f, cGlass);
+        for (int i = 0; i <= 12; ++i)
+        {
+            float u = 2.3f + (float)i * (12.2f / 12.0f);
+            box3(bronze, f, u - 0.04f, u + 0.04f, 2.8f, 7.35f, -9.3f, -9.05f, cBronze);
+        }
+        box3(bronze, f, 2.4f, 15.2f, 2.2f, 2.85f, -9.35f, -8.9f, cBronze);   // the fascia
+        for (int i = 0; i < 8; ++i)
+        {
+            float d0 = 2.5f + (float)i * (8.5f / 8.0f), d1 = d0 + 8.5f / 8.0f;
+            box3(bronze, f, d0, d0 + 0.10f, 0.0f, 2.2f, -9.35f, -9.15f, cBronze);
+            box3(bronze, f, d1 - 0.10f, d1, 0.0f, 2.2f, -9.35f, -9.15f, cBronze);
+            box3(glass, f, d0 + 0.10f, d1 - 0.10f, 0.25f, 2.05f, -9.3f, -9.2f, cGlass);
+        }
+
+        // the vertical blade at the east end, and the name band over the doors
+        box3(pc, f, 0.2f, 1.4f, 12.7f, 19.3f, 0.42f, 0.62f, cPc);
+        panel3(sign, f, 0.2f, 1.4f, 12.7f, 19.3f, 0.632f, col(0.84f, 0.82f, 0.76f));
+        panel3(sign, f, 0.2f, 1.4f, 12.7f, 19.3f, 0.408f, col(0.84f, 0.82f, 0.76f), true);
+        box3(pc, f, 0.43f * (float)L, 0.67f * (float)L, 2.6f, 3.2f, FACES[0], FACES[0] + 0.05f, cPc);
+        #undef FACE_AT
+
+        addGeode(group, "valdrada_studio_precast", pc, 0.82f, 0.0f);
+        addGeode(group, "valdrada_studio_glass", glass, 0.16f, 0.30f);
+        addGeode(group, "valdrada_studio_lobby", lit, 0.55f, 0.0f);
+        addGeode(group, "valdrada_studio_dark", dark, 0.55f, 0.10f);
+        addGeode(group, "valdrada_studio_bronze", bronze, 0.42f, 0.70f);
+        addGeode(group, "valdrada_studio_sign", sign, 0.55f, 0.0f);
+        return 1;
+    }
+
     // The Apollo's front, ported from city/w125cKit.js apolloParts(): the
     // rusticated end piers, the three fluted Ionic pilasters, four bays of
     // second- and third-storey windows with their spandrels, the frieze and
@@ -533,11 +645,13 @@ osg::Group* createValdradaW125thStreet(const std::string& citySrcDir)
     osg::ref_ptr<osg::Group> group = new osg::Group;
     group->setName("valdrada_w125_street");
     unsigned int nApollo = buildApollo(group.get(), A, groundY);
+    unsigned int nStudio = buildStudio(group.get(), groundY);
     unsigned int nPlaza = buildStateOfficePlaza(group.get(), sf, groundY);
     unsigned int nVendors = buildVendors(group.get(), sf, vendors, groundY);
     if (!nApollo && !nPlaza && !nVendors) return NULL;
 
     OSG_NOTICE << "[Valdrada] W 125th St: Apollo front = " << nApollo
+               << ", Studio Museum = " << nStudio
                << ", State Office plaza pieces = " << nPlaza
                << ", vendors = " << nVendors << std::endl;
     return group.release();
