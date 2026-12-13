@@ -293,6 +293,41 @@ private:
 };
 
 
+
+// Prints the building records the collector gathered around a region, so a
+// layer that replaces a compiled footprint can be checked against the real data.
+class BuildingDumpHandler : public osgGA::GUIEventHandler
+{
+public:
+    BuildingDumpHandler() {}
+    virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
+    {
+        if (ea.getEventType() != osgGA::GUIEventAdapter::FRAME || _done) return false;
+        if (++_frames < 220) return false;
+        _done = true;
+        const std::vector<osgVerse::Ctl1BuildingInfo>& recs =
+            osgVerse::Ctl1BuildingCollector::getBuildings();
+        for (size_t i = 0; i < recs.size(); ++i)
+        {
+            const osgVerse::Ctl1BuildingInfo& r = recs[i];
+            osg::Vec2 c(0.0f, 0.0f);
+            float area2 = 0.0f;
+            for (size_t k = 0; k < r.ring.size(); ++k)
+            {
+                const osg::Vec2& a = r.ring[k]; const osg::Vec2& b = r.ring[(k + 1) % r.ring.size()];
+                c += a; area2 += a.x() * b.y() - b.x() * a.y();
+            }
+            if (!r.ring.empty()) c /= (float)r.ring.size();
+            OSG_NOTICE << "[Bldg] c=(" << c.x() << "," << c.y() << ") h=" << r.height
+                       << " area=" << fabsf(area2) * 0.5f << " base=" << r.baseY
+                       << " verts=" << r.ring.size() << std::endl;
+        }
+        return false;
+    }
+private:
+    int _frames = 0; bool _done = false;
+};
+
 // The billboards can only be placed once the compiled frontages around the
 // square have streamed in; the collector's revision tells us when that set
 // changed. Build once the set has been stable for a moment, then leave it.
@@ -606,6 +641,11 @@ int main(int argc, char** argv)
     }
     // The billboards are hung on the compiled frontages around the square, so
     // the tile builder hands those records back to us as they stream in.
+    // the Studio Museum's lot (w125cData.js STUDIO.skip), so the layer can be
+    // checked against the compiled record before it replaces it
+    bool dumpBuildings = arguments.read("--dump-buildings");
+    if (!arguments.read("--no-w125") || dumpBuildings)
+        osgVerse::Ctl1BuildingCollector::addRegion(1918.0f, 2734.0f, 2038.0f, 2854.0f);
     bool noBillboards = arguments.read("--no-billboards");
     std::string dumpAds; arguments.read("--dump-ads", dumpAds);
     int maxBillboards = 28; arguments.read("--billboards", maxBillboards);
@@ -979,6 +1019,8 @@ int main(int argc, char** argv)
     if (!noBillboards)
         viewer.addEventHandler(new ValdradaBillboardsHandler(
             root.get(), MISC_DIR + "LXGWFasmartGothic.ttf", dumpAds, maxBillboards));
+    if (dumpBuildings)
+        viewer.addEventHandler(new BuildingDumpHandler);
     viewer.addEventHandler(new osgViewer::StatsHandler);
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getOrCreateStateSet()));
