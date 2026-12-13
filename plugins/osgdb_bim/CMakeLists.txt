@@ -10,6 +10,11 @@ SET(VERSE_WITH_BIM_READER ON)
 # Optional OpenCASCADE backend (STEP/IGES exact B-rep). The default remains
 # dependency-free and compiles the stub implementations.
 OPTION(BIM_WITH_OCCT "Build the optional OpenCASCADE STEP/IGES backend" OFF)
+# Self-contained boolean backend: the vendored web-ifc fuzzy CSG subset. It is
+# the default backend when BIM_WITH_OCCT=OFF and only needs the header-only
+# glm + CDT copies shipped with the submodule.
+OPTION(BIM_WITH_WEBIFC_CSG
+    "Use the vendored web-ifc fuzzy CSG as the boolean backend when BIM_WITH_OCCT=OFF" ON)
 # Optional external cadmpeg CLI (CATPart/SLDPRT -> STEP -> OCCT). Requires OCCT
 # because the converted STEP file is tessellated by the OCCT reader.
 OPTION(BIM_WITH_CATMPEG "Enable the optional external cadmpeg converter" OFF)
@@ -93,14 +98,44 @@ FILE(GLOB_RECURSE BIM_READER_SOURCES CONFIGURE_DEPENDS
 # Optional OpenCASCADE backend (STEP / IGES / booleans). Never GLOB the whole
 # src/occt folder: it holds both real and stub implementations of the same
 # symbols. In the default configuration only the stubs are compiled.
+SET(BIM_CSG_ENABLED OFF)
 IF(BIM_WITH_OCCT)
     LIST(APPEND BIM_READER_SOURCES
         "${BIM_READER_DIR}/src/occt/OcctReader.cpp"
         "${BIM_READER_DIR}/src/occt/OcctGeometry.cpp")
 ELSE()
     LIST(APPEND BIM_READER_SOURCES
-        "${BIM_READER_DIR}/src/occt/OcctStub.cpp"
-        "${BIM_READER_DIR}/src/occt/OcctGeometryStub.cpp")
+        "${BIM_READER_DIR}/src/occt/OcctStub.cpp")
+    # The CSG headers cannot go on the include path: boolean-utils/math.h would
+    # shadow the system <math.h>. The adapter includes them by relative path.
+    IF(BIM_WITH_WEBIFC_CSG
+       AND EXISTS "${BIM_READER_DIR}/third_party/web-ifc-csg/boolean-utils/fuzzy-bools.h"
+       AND EXISTS "${BIM_READER_DIR}/third_party/glm/glm/glm.hpp"
+       AND EXISTS "${BIM_READER_DIR}/third_party/cdt/CDT/include/CDT.h")
+        SET(BIM_CSG_ENABLED ON)
+    ELSE()
+        LIST(APPEND BIM_READER_SOURCES
+            "${BIM_READER_DIR}/src/occt/OcctGeometryStub.cpp")
+        MESSAGE(STATUS "[osgVerse] web-ifc CSG not available, bim booleans report unavailable")
+    ENDIF()
+ENDIF()
+
+# web-ifc CSG needs C++20 (<ranges>); keep that requirement local so the plugin
+# itself stays on the project-wide standard.
+IF(BIM_CSG_ENABLED)
+    ADD_LIBRARY(bim_csg STATIC "${BIM_READER_DIR}/src/occt/WebIfcBoolean.cpp")
+    SET_TARGET_PROPERTIES(bim_csg PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    TARGET_INCLUDE_DIRECTORIES(bim_csg PRIVATE
+        "${BIM_READER_DIR}/include"
+        "${BIM_READER_DIR}/third_party/glm"
+        "${BIM_READER_DIR}/third_party/cdt/CDT/include"
+        ${OPENSCENEGRAPH_INCLUDE_DIRS})
+    IF(MSVC)
+        TARGET_COMPILE_DEFINITIONS(bim_csg PRIVATE NOMINMAX)
+        TARGET_COMPILE_OPTIONS(bim_csg PRIVATE /utf-8 /bigobj /wd4267 /wd4244 /wd4305)
+    ELSE()
+        TARGET_COMPILE_OPTIONS(bim_csg PRIVATE -Wno-unused-parameter)
+    ENDIF()
 ENDIF()
 
 # Applied to each plugin that compiles the bim_reader sources directly.
@@ -156,6 +191,9 @@ MACRO(APPLY_BIM_READER_SETTINGS TARGET_NAME)
     ENDIF()
     IF(BIM_OCCT_LIBRARIES)
         TARGET_LINK_LIBRARIES(${TARGET_NAME} ${BIM_OCCT_LIBRARIES})
+    ENDIF()
+    IF(BIM_CSG_ENABLED)
+        TARGET_LINK_LIBRARIES(${TARGET_NAME} bim_csg)
     ENDIF()
     LINK_OSG_LIBRARY(${TARGET_NAME} OpenThreads osg osgDB osgUtil)
 ENDMACRO(APPLY_BIM_READER_SETTINGS)
