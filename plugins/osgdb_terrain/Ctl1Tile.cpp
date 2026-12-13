@@ -10,6 +10,7 @@
 #include <pipeline/Pipeline.h>
 #include <readerwriter/Ctl1Shader.h>
 #include <readerwriter/Ctl1BuildingFilter.h>
+#include <readerwriter/Ctl1GroundFilter.h>
 #include "Ctl1Tile.h"
 #include <cfloat>
 #include <cmath>
@@ -715,6 +716,13 @@ namespace osgVerseCtl1
         std::vector<float> terrDraw(n * n);
         for (int k = 0; k < n * n; ++k) terrDraw[k] = grid[k] - 0.12f;
         lowerTerrainUnderSections(tile, grid, terrDraw, res);
+        // levels a layer asked for (the terrace's pit, the drive's lift)
+        {
+            std::vector<float> graded;
+            if (osgVerse::Ctl1GroundFilter::applyTerrain(&terrDraw[0], terrDraw.size(), res,
+                                                         ox, oz, graded))
+                terrDraw.swap(graded);
+        }
 
         osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array(n * n);
         for (int j = 0; j < n; ++j)
@@ -2640,6 +2648,16 @@ namespace osgVerseCtl1
                     count = filtered.size();
                     if (!v) continue;
                 }
+            }
+            // cuts (a footprint taken out of the ground) and levels (a deck
+            // raised or a pit sunk) a layer asked for
+            std::vector<float> graded;
+            if (osgVerse::Ctl1GroundFilter::applySection(st.name, v, count, tile.origin[0],
+                                                         tile.origin[1], graded))
+            {
+                v = graded.empty() ? NULL : &graded[0];
+                count = graded.size();
+                if (!v) continue;
             }
             float reliefAmp = 0.0f;
             bool relief = manager->isGroundReliefEnabled() && microReliefStyle(st.name, reliefAmp);

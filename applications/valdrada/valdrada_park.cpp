@@ -304,13 +304,13 @@ namespace
     }
 }
 
-osg::Group* createValdradaPark()
+osg::Group* createValdradaPark(bool withBethesda)
 {
     Batch batch;
     buildArches(batch);
     buildBow(batch);
     buildGapstow(batch);
-    buildBethesda(batch);
+    if (withBethesda) buildBethesda(batch);
     buildBelvedere(batch);
     osg::Geometry* geom = batch.finish();
     if (!geom) return NULL;

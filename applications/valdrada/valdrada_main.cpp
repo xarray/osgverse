@@ -39,6 +39,7 @@
 #include "valdrada_tsquare.h"
 #include "valdrada_w125.h"
 #include "valdrada_ads.h"
+#include "valdrada_bethesda.h"
 #include "valdrada_sky.h"
 #include "valdrada_data.h"
 #include <wrappers/Export.h>
@@ -651,6 +652,8 @@ int main(int argc, char** argv)
     bool dumpBuildings = arguments.read("--dump-buildings");
     if (!arguments.read("--no-w125") || dumpBuildings)
         osgVerse::Ctl1BuildingCollector::addRegion(1918.0f, 2734.0f, 2038.0f, 2854.0f);
+    if (dumpBuildings)
+        osgVerse::Ctl1BuildingCollector::addRegion(-40.0f, -1080.0f, 110.0f, -880.0f);
     bool noBillboards = arguments.read("--no-billboards");
     std::string dumpAds; arguments.read("--dump-ads", dumpAds);
     int maxBillboards = 28; arguments.read("--billboards", maxBillboards);
@@ -874,9 +877,23 @@ int main(int argc, char** argv)
         if (landmarks) root->addChild(landmarks);
     }
 
+    // Bethesda Terrace: its ground edits (a cut footprint and a sunken terrain
+    // grid) have to be registered before the first tile is read, the terrace
+    // itself is ordinary geometry.
+    bool noBethesda = arguments.read("--no-bethesda");
+    if (!noBethesda)
+    {
+        // the compile puts the terrace's footprint down as one flat building with
+        // roof equipment on it; the terrace replaces it, so the record goes
+        osgVerse::Ctl1BuildingFilter::addSkip(31.3f, -976.3f, 24.0f, 9.0f, 1500.0f);
+        registerValdradaBethesdaGround();
+    }
+
     if (!noPark)
     {
-        osg::Group* park = createValdradaPark();
+        // the park layer keeps its fountain placeholder only when the full
+        // Bethesda terrace is off
+        osg::Group* park = createValdradaPark(noBethesda);
         if (park) root->addChild(park);
     }
 
@@ -921,6 +938,12 @@ int main(int argc, char** argv)
     {
         osg::Group* w125 = createValdradaW125thStreet(parkSrc);
         if (w125) root->addChild(w125);
+    }
+
+    if (!noBethesda)
+    {
+        osg::Group* bethesda = createValdradaBethesda();
+        if (bethesda) root->addChild(bethesda);
     }
 
     // The car meshes are read once at startup (GLB loading is not safe from a
