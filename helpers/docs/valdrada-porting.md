@@ -179,19 +179,25 @@ DLL 要同步到 `sdk\bin`（和 `osg-build\compat_x64\sdk\bin` 的插件目录�
 |---|---|
 | 编译城市本体（地面/建筑/家具/地形/路网/静态车流） | 完成 |
 | 时代广场：步行带、Duffy 岛铺装、TF31 家具 408 件、TF32 街道件 9 件、TKTS 台阶、广告牌 28 块、43 街岛征兵站 | 完成 |
-| 西 125 街：Apollo 立面/雨棚/竖招牌、19 组摊贩、州政府广场 110 件、Studio Museum 体量 | 完成 |
+| 西 125 街：Apollo 立面/雨棚/竖招牌、19 组摊贩、州政府广场 110 件、Studio Museum 体量、Park Ave 站房 + 4 个 Lexington 地铁口、Dinosaur BBQ、Riverside 高架 | 完成 |
 | Bethesda 露台：地面下沉/挡土墙/大台阶/水池+天使像/拱廊/湖面/栏杆 | 完成（见下） |
 | 中央公园：湖泊/岩石/车道/1.7 万棵树 + 排除区 | 完成 |
 | Bryant Park、公园石拱/桥、高架铁路、跨河桥、天空/水 | 完成 |
 
 已知限制：
 
-1. Bethesda 坑的**北半部仍露出一条草地**：近瓦片的 section 与地形都已按多边形下沉（细分、质心三等分、
-   地形按 16m 网格邻域跟随都已实现），但那一带仍有一张绿地——高度在公园基准，可能来自**远/宏观瓦片**
-   （`isMacro` 走 `makeFarTerrain`，目前不受 `Ctl1GroundFilter` 影响），也可能是尚未被细分的近瓦片 ground 面。
-   下一步：把 `applyTerrain` 同样接到 `makeFarTerrain`，或在插件里给远瓦片一个多边形遮罩。
+1. Bethesda 坑的**北半部仍露出一条草地**（未解决，但已排除了四条路径）：
+   * 染色 `GROUND_STYLES.grass` → 该带变成品红，说明它用**草坪风格**上色；
+   * `applySection` 在喷泉以北 30m 内**打印不到任何 grass 三角形**（`[GD]` 诊断），所以不是近瓦片 section；
+   * 地形网格已按 16m 邻域跟随下沉，不是 `applyTerrain`；
+   * 远地形（`terr`）与**远城市地毯**（`makeFarCity`）都已按编辑区丢格（`insideEdit`），仍不变。
+
+   也就是说它来自第四条以外的路径——最可能是**宏观瓦片的 `pos` 网格**里被当作“地面”的三角面（同一 `makeFarCity`
+   的另一段）、或某个仍带草坪色的 section（如 `grassU`/`path` 的混合）。下一步建议：在插件里用
+   `osgUtil::IntersectionVisitor` 对该点取 drawable 名，或把 `applySection` 的探针改成“打印所有名字 + 顶点”。
+   目前该带被挡土墙包住，视觉上像露台内的种植带，暂不影响整体。
 2. Bethesda 台阶是叠箱近似，栏杆只有柱+扶手；拱廊内部未做。
-3. 时代广场的剧院雨棚文字、店面招牌、街名牌尚未接图集（管线已就绪）。
-4. Duffy/Cohan 铜像未建（征兵站已建，旗帜为条纹近似）；
-5. W 125 街东段（Park Ave 高架/站台/地铁口）与西段（Dinosaur BBQ、Riverside 高架）未做。
+3. 剧院雨棚（Kestrel，MQ32）已贴图集；店面招牌与街名牌仍待“按立面挑位置”的放置层。
+4. Duffy/Cohan 铜像已建（共享参数化人像，Duffy 带凯尔特十字、Cohan 持杖带礼帽）；
+5. W 125 街东段/西段已做（站房、4 个地铁口、Dinosaur BBQ、Riverside 高架）；Park Ave 的轨道与岛式站台由 elevated 层负责。
 6. 广告牌只在 28 块（客户端 200+），密度按面积取前 N，可通过 `--billboards N` 调整。

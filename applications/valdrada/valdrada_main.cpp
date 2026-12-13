@@ -16,6 +16,7 @@
 #include <osgGA/TrackballManipulator>
 #include <osgGA/GUIEventHandler>
 #include <osgViewer/Viewer>
+#include <osgUtil/LineSegmentIntersector>
 #include <osgViewer/ViewerEventHandlers>
 
 #include <pipeline/SkyBox.h>
@@ -40,6 +41,9 @@
 #include "valdrada_w125.h"
 #include "valdrada_ads.h"
 #include "valdrada_bethesda.h"
+#include "valdrada_placement.h"
+#include "valdrada_w125e.h"
+#include "valdrada_w125w.h"
 #include "valdrada_sky.h"
 #include "valdrada_data.h"
 #include <wrappers/Export.h>
@@ -294,6 +298,51 @@ private:
 };
 
 
+
+
+// Fires a vertical ray at a world point once the pager has settled and prints the
+// drawables it hits, parents first: the quick way to find out which layer (or
+// which tile section) actually drew a patch of ground.
+class SceneProbeHandler : public osgGA::GUIEventHandler
+{
+public:
+    SceneProbeHandler(osg::Group* root, float x, float y, float z0, float z1)
+        : _root(root), _x(x), _y(y), _z0(z0), _z1(z1) {}
+
+    virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
+    {
+        if (ea.getEventType() != osgGA::GUIEventAdapter::FRAME || _done) return false;
+        if (++_frames < 220) return false;
+        _done = true;
+        osg::ref_ptr<osgUtil::LineSegmentIntersector> lsi = new osgUtil::LineSegmentIntersector(
+            osg::Vec3(_x, _y, _z0), osg::Vec3(_x, _y, _z1));
+        osgUtil::IntersectionVisitor iv(lsi.get());
+        if (_root.valid()) _root->accept(iv);
+
+        OSG_NOTICE << "[Probe] (" << _x << "," << _y << ") hits: " << lsi->getIntersections().size()
+                   << std::endl;
+        const osgUtil::LineSegmentIntersector::Intersections& hits = lsi->getIntersections();
+        int k = 0;
+        for (osgUtil::LineSegmentIntersector::Intersections::const_iterator it = hits.begin();
+             it != hits.end() && k < 8; ++it, ++k)
+        {
+            std::string path;
+            const osg::NodePath& np = it->nodePath;
+            for (size_t i = 0; i < np.size(); ++i)
+            {
+                const osg::Node* n = np[i];
+                if (n && !n->getName().empty()) path += "/" + n->getName();
+            }
+            OSG_NOTICE << "[Probe]   z=" << it->getWorldIntersectPoint().z() << " " << path << std::endl;
+        }
+        return false;
+    }
+
+private:
+    osg::observer_ptr<osg::Group> _root;
+    float _x, _y, _z0, _z1;
+    int _frames = 0; bool _done = false;
+};
 
 // Prints the building records the collector gathered around a region, so a
 // layer that replaces a compiled footprint can be checked against the real data.
@@ -943,6 +992,17 @@ int main(int argc, char** argv)
         if (w125) root->addChild(w125);
     }
 
+    if (!arguments.read("--no-w125e"))
+    {
+        osg::Group* east = createValdradaW125East();
+        if (east) root->addChild(east);
+    }
+    if (!arguments.read("--no-w125w"))
+    {
+        osg::Group* west = createValdradaW125West();
+        if (west) root->addChild(west);
+    }
+
     if (!noBethesda)
     {
         osg::Group* bethesda = createValdradaBethesda();
@@ -1029,7 +1089,13 @@ int main(int argc, char** argv)
     osg::Uniform* wt = NULL; osg::Uniform* we = NULL;
     if (!arguments.read("--no-water"))
     {
-        osg::Group* water = createValdradaWater(pipeline.get(), SHADER_DIR, sunDirToSun, wt, we);
+        // any area a layer has dug below the water level becomes a hole
+        std::vector<osg::Vec4> waterHoles;
+        const std::vector<valdrada::Exclusion>& excl = valdrada::exclusions();
+        for (size_t i = 0; i < excl.size(); ++i)
+            waterHoles.push_back(osg::Vec4(excl[i].x0, excl[i].y0, excl[i].x1, excl[i].y1));
+        osg::Group* water = createValdradaWater(pipeline.get(), SHADER_DIR, sunDirToSun, wt, we,
+                                                waterHoles);
         if (water) { root->addChild(water); waterTime = wt; waterEye = we; }
     }
 
@@ -1052,6 +1118,15 @@ int main(int argc, char** argv)
             root.get(), MISC_DIR + "LXGWFasmartGothic.ttf", dumpAds, maxBillboards));
     if (dumpBuildings)
         viewer.addEventHandler(new BuildingDumpHandler);
+    if (getenv("VALDRADA_PROBE"))
+    {
+        float px = 0.0f, py = 0.0f;
+        if (sscanf(getenv("VALDRADA_PROBE"), "%f,%f", &px, &py) == 2)
+        {
+            OSG_NOTICE << "[Valdrada] probe at (" << px << "," << py << ")" << std::endl;
+            viewer.addEventHandler(new SceneProbeHandler(root.get(), px, py, 80.0f, -20.0f));
+        }
+    }
     viewer.addEventHandler(new osgViewer::StatsHandler);
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getOrCreateStateSet()));

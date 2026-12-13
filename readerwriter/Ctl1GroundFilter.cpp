@@ -128,6 +128,14 @@ namespace osgVerse
             return false;
         }
 
+        // True when no edit polygon reaches into the face's box (a cheap "leave it
+        // alone" test, so the whole city is not subdivided).
+        static bool inOneLevel(const osg::Vec2 p[3], const float dy[3])
+        {
+            (void)dy;
+            return !editNear(p);
+        }
+
         static void emitSplit(std::vector<float>& out, const osg::Vec2 p[3], const float dy[3],
                               float baseY, double ox, double oz, int depth)
         {
@@ -155,7 +163,7 @@ namespace osgVerse
             {
                 osg::Vec2 mid((p[0].x() + p[1].x() + p[2].x()) / 3.0f,
                               (p[0].y() + p[1].y() + p[2].y()) / 3.0f);
-                float dm = (dy[0] + dy[1] + dy[2]) / 3.0f;
+                float dm = levelAt(mid.x(), mid.y());
                 for (int k = 0; k < 3; ++k)
                 {
                     int j = (k + 1) % 3;
@@ -179,7 +187,9 @@ namespace osgVerse
             else if (d20 >= d01 && d20 >= d12) i = 2;
             int j = (i + 1) % 3, k = (i + 2) % 3;
             osg::Vec2 mid = (p[i] + p[j]) * 0.5f;
-            float dmid = (dy[i] + dy[j]) * 0.5f;
+            // sample the edit at the midpoint: the delta is a step (in or out), so
+            // averaging the two ends would converge to a ramp instead of a step
+            float dmid = levelAt(mid.x(), mid.y());
 
             osg::Vec2 t0[3] = { p[i], mid, p[k] };  float e0[3] = { dy[i], dmid, dy[k] };
             osg::Vec2 t1[3] = { mid, p[j], p[k] };  float e1[3] = { dmid, dy[j], dy[k] };
@@ -379,22 +389,28 @@ namespace osgVerse
                 if (hasLevel)
                     for (int k = 0; k < 3; ++k)
                         dy[k] = levelAt(pieces[t + k].x(), pieces[t + k].y());
-                if (dy[0] == dy[1] && dy[1] == dy[2])
+                osg::Vec2 tp[3] = { pieces[t], pieces[t + 1], pieces[t + 2] };
+                // An equal-delta face still has to be split when an edit reaches
+                // into it: a lawn face can be big enough to lid the whole pit with
+                // all three corners outside, and then a vertex-level test sees
+                // nothing to do.
+                float e01 = (tp[1] - tp[0]).length(), e12 = (tp[2] - tp[1]).length();
+                float e20 = (tp[0] - tp[2]).length();
+                bool spansEdit = hasLevel && !inOneLevel(tp, dy) &&
+                                 osg::maximum(e01, osg::maximum(e12, e20)) > 1.5f;
+                bool equal = (dy[0] == dy[1] && dy[1] == dy[2]);
+                if (equal && !spansEdit)
                 {
                     for (int k = 0; k < 3; ++k)
                     {
-                        const osg::Vec2& p = pieces[t + k];
-                        out.push_back((float)(p.x() - ox));
+                        out.push_back((float)(tp[k].x() - ox));
                         out.push_back(in[i + 1] + dy[k]);
-                        out.push_back((float)(-(p.y() + oz)));
+                        out.push_back((float)(-(tp[k].y() + oz)));
                     }
                     if (dy[0] != 0.0f) { changed = true; moved += 3; }
                 }
                 else
                 {
-                    // the triangle straddles the edit: split it so the step follows
-                    // the polygon instead of tilting the whole face
-                    osg::Vec2 tp[3] = { pieces[t], pieces[t + 1], pieces[t + 2] };
                     emitSplit(out, tp, dy, in[i + 1], ox, oz, 0);
                     changed = true; moved += 3;
                 }

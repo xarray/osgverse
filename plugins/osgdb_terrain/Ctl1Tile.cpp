@@ -2063,10 +2063,16 @@ namespace osgVerseCtl1
         // harbour; the water plane hides their base, so they would float on the
         // horizon as detached slabs. Drop them (the far carpet cull above uses
         // the same threshold).
-        size_t kept = 0;
+        size_t kept = 0, editTris = 0;
         for (size_t i = 0; i + 2 < n; i += 3)
         {
             if ((*va)[i].z() < 1.2f && (*va)[i + 1].z() < 1.2f && (*va)[i + 2].z() < 1.2f) continue;
+            // and the coarse ground a layer has opened up: at this scale a park
+            // carpet triangle spans the whole terrace pit and lids it
+            if (osgVerse::Ctl1GroundFilter::insideEdit(
+                    ((*va)[i].x() + (*va)[i + 1].x() + (*va)[i + 2].x()) / 3.0f,
+                    ((*va)[i].y() + (*va)[i + 1].y() + (*va)[i + 2].y()) / 3.0f))
+            { ++editTris; continue; }
             if (kept != i)
             {
                 (*va)[kept] = (*va)[i]; (*va)[kept + 1] = (*va)[i + 1]; (*va)[kept + 2] = (*va)[i + 2];
@@ -2076,7 +2082,8 @@ namespace osgVerseCtl1
         }
         if (kept < n)
         {
-            OSG_INFO << "[Ctl1] far_city: dropped " << (n - kept) / 3 << " water-level triangles" << std::endl;
+            OSG_INFO << "[Ctl1] far_city: dropped " << (n - kept) / 3 << " water-level triangles, "
+                     << editTris << " edited" << std::endl;
             va->resize(kept); ca->resize(kept); n = kept;
             if (n < 3) return NULL;
         }

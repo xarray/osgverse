@@ -112,6 +112,7 @@ void registerValdradaBethesdaGround()
     // edge along the rim (the ground soup's large faces are not split cleanly by
     // the clipper yet), while sinking leaves a flat lawn band that the paving and
     // the retaining walls mostly cover.
+    osgVerse::Ctl1GroundFilter::addCut(quad);                              // no rim fringe
     osgVerse::Ctl1GroundFilter::addLevelPolygon(quad, (LOWER - 2.4f) - UPPER);
     OSG_NOTICE << "[Valdrada] Bethesda: ground cut + terrain sink registered ("
                << LOWER << " m over a " << (LAKE_A - RUN_A0) << " x "
@@ -160,6 +161,17 @@ osg::Group* createValdradaBethesda()
         const double a0 = LAKE_A + 0.9;
         boxAB(water, a0, a0 + 60.0, -45.0, 45.0, LAKE - 0.6f, LAKE, cWater);
         boxAB(stone, LAKE_A, a0, -SIDE_B - 0.8, SIDE_B + 0.8, LAKE - 0.2f, LOWER + 0.4f, cStoneD);
+    }
+
+    // ---- the inner facing: a footing just inside the pit's rim, hiding the
+    // terrain grid's step (the grid is 16 m and its cliff lands a little inside
+    // the polygon, in front of the retaining walls)
+    {
+        const double t = 1.8;
+        boxAB(stone, RUN_A0, RUN_A0 + t, -SIDE_B, SIDE_B, LOWER, UPPER, cStoneD);
+        boxAB(stone, RUN_A0, LAKE_A, SIDE_B - t, SIDE_B, LOWER, UPPER, cStoneD);
+        boxAB(stone, RUN_A0, LAKE_A, -SIDE_B, -SIDE_B + t, LOWER, UPPER, cStoneD);
+        boxAB(stone, LAKE_A - t, LAKE_A, -SIDE_B, SIDE_B, LOWER, UPPER, cStoneD);
     }
 
     // ---- the lower esplanade: the paving round the fountain and up to the stairs

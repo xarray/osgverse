@@ -1,4 +1,5 @@
 #include "valdrada_tsquare.h"
+#include "valdrada_ads.h"
 #include <readerwriter/Ctl1RoadGraph.h>
 #include <pipeline/Pipeline.h>
 #include <osg/Geode>
@@ -698,6 +699,171 @@ namespace
     }
 
 
+
+    // A standing bronze figure over the local primitives (this file predates the
+    // shared kit): legs, tapered torso, shoulders, arms and a head; pose 1 holds
+    // a book, pose 2 a cane.
+    static void statueFigure(Batch& B, const osg::Vec2& c, float yaw, float u,
+                             int pose, const osg::Vec4& cc)
+    {
+        osg::Vec2 f(cosf(yaw), sinf(yaw)), s2(-f.y(), f.x());
+        for (int k = -1; k <= 1; k += 2)
+            cylinderAt(B, c + s2 * (0.11f * u * k), 0.085f * u, 0.0f, 0.92f * u, cc, 6);
+        cylinderAt(B, c, 0.17f * u, 0.86f * u, 1.06f * u, cc, 6);
+        cylinderAt(B, c, 0.16f * u, 1.06f * u, 1.42f * u, cc, 6);
+        cylinderAt(B, c, 0.20f * u, 1.42f * u, 1.52f * u, cc, 6);
+        cylinderAt(B, c, 0.06f * u, 1.50f * u, 1.58f * u, cc, 6);
+        cylinderAt(B, c, 0.115f * u, 1.56f * u, 1.60f * u, cc, 8);
+        cylinderAt(B, c, 0.135f * u, 1.60f * u, 1.72f * u, cc, 8);
+        for (int k = -1; k <= 1; k += 2)
+        {
+            osg::Vec2 sh = c + s2 * (0.20f * u * k);
+            cylinderAt(B, sh, 0.07f * u, 1.24f * u, 1.46f * u, cc, 6);
+            osg::Vec2 elbow = sh + s2 * (0.05f * u * k);
+            if (pose == 1) elbow = sh + f * (0.10f * u);
+            cylinderAt(B, elbow, 0.06f * u, 1.00f * u, 1.24f * u, cc, 6);
+        }
+        if (pose == 1)
+            boxAt(B, c + f * (0.20f * u), s2, -0.13f * u, 0.13f * u, -0.05f * u, 0.05f * u,
+                  1.02f * u, 1.20f * u, cc);
+        else if (pose == 2)
+        {
+            // the cane from the right hand to the ground
+            osg::Vec2 hand = c - s2 * (0.25f * u);
+            boxAt(B, hand, f, -0.022f * u, 0.022f * u, -0.022f * u, 0.022f * u,
+                  0.0f, 1.0f * u, cc);
+        }
+    }
+
+    // Father Duffy and George M. Cohan (client tsqPlaza TF32): Duffy with his
+    // Celtic cross 4.6 m before the red steps' foot, facing down the Square;
+    // Cohan at the island's south end, hat on the plinth beside him.
+    static unsigned int buildStatues(Batch& stone, Batch& bronze,
+                                     const Plaza& plaza, float groundY)
+    {
+        // the steps' frame: cx,cz (client), axis, foot station
+        const osg::Vec2 stepsC(-1157.65f, 2661.15f);
+        const osg::Vec2 axis(0.374f, -0.927f);
+        const float footS = -8.7f;
+
+        // Duffy: 4.6 m along the axis *behind* the foot (down the Square)
+        osg::Vec2 duffyC = stepsC + axis * (footS - 4.6f);
+        osg::Vec2 duffy(duffyC.x(), -duffyC.y());
+        float y = std::max(plaza.pavementAt(duffy, groundY), PLAZA_SURFACE);
+        float yaw = atan2f(-axis.y(), axis.x());     // facing down the Square
+
+        // the plinth and the cross behind
+        boxAt(stone, duffy, osg::Vec2(axis.x(), -axis.y()), -1.1f, 1.1f, -1.1f, 1.1f,
+              y, y + 0.9f, col(0.52f, 0.50f, 0.46f));
+        boxAt(stone, duffy, osg::Vec2(axis.x(), -axis.y()), -0.9f, 0.9f, -0.9f, 0.9f,
+              y + 0.9f, y + 1.5f, col(0.46f, 0.44f, 0.40f));
+        osg::Vec2 crossC = duffy + osg::Vec2(-axis.x(), axis.y()) * 1.9f;
+        float cy = y + 0.9f;
+        boxAt(stone, crossC, osg::Vec2(axis.x(), -axis.y()), -0.28f, 0.28f, -0.28f, 0.28f,
+              cy, cy + 4.4f, col(0.50f, 0.48f, 0.43f));
+        boxAt(stone, crossC + osg::Vec2(0.0f, 0.0f), osg::Vec2(axis.x(), -axis.y()),
+              -1.35f, 1.35f, -0.24f, 0.24f, cy + 2.55f, cy + 3.05f, col(0.50f, 0.48f, 0.43f));
+        // the ring around the crossing
+        for (int k = 0; k < 12; ++k)
+        {
+            float a0 = 6.2831853f * k / 12.0f;
+            osg::Vec2 p = crossC + osg::Vec2(cosf(a0), sinf(a0)) * 0.85f;
+            cylinderAt(stone, p, 0.12f, cy + 2.35f, cy + 3.25f, col(0.50f, 0.48f, 0.43f), 6);
+        }
+        statueFigure(bronze, duffy, yaw, 1.05f, 1, col(0.30f, 0.36f, 0.28f));
+
+        // Cohan: the island's south end (46th St side), facing north
+        osg::Vec2 cohan(-1163.0f, -2707.0f);
+        float y2 = std::max(plaza.pavementAt(cohan, groundY), PLAZA_SURFACE);
+        boxAt(stone, cohan, osg::Vec2(1.0f, 0.0f), -0.95f, 0.95f, -0.95f, 0.95f,
+              y2, y2 + 1.35f, col(0.50f, 0.48f, 0.44f));
+        statueFigure(bronze, cohan, -1.5708f, 1.05f, 2, col(0.32f, 0.36f, 0.30f));
+        // the hat on the plinth
+        cylinderAt(stone, cohan + osg::Vec2(0.55f, 0.0f), 0.20f, y2 + 1.35f, y2 + 1.62f,
+                   col(0.34f, 0.30f, 0.26f), 10);
+        cylinderAt(stone, cohan + osg::Vec2(0.55f, 0.0f), 0.34f, y2 + 1.35f, y2 + 1.40f,
+                   col(0.34f, 0.30f, 0.26f), 10);
+        return 2;
+    }
+
+
+    // The Kestrel Theatre's marquee on 1515 Broadway (client tsqPlaza MQ32): a
+    // dark box 16 m wide, 2.2 m deep and 1.6 m tall, its front and ends carrying
+    // one cell of the ad atlas (the wordmark reads as the show's name), and a lit
+    // soffit under it.
+    static unsigned int buildKestrelMarquee(osg::Group* group, Batch& dark, Batch& light)
+    {
+        // a: west end, b: east end of the frontage (client x, z); n: out of the wall
+        const osg::Vec2 a(-1229.8f, -2798.3f), b(-1253.6f, -2841.8f);
+        osg::Vec2 e = b - a; float L = e.length();
+        if (L < 8.0f) return 0;
+        e /= L;
+        osg::Vec2 n(0.88f, -0.48f); n.normalize();
+        osg::Vec2 c = (a + b) * 0.5f;
+
+        const float W = 16.0f, H = 1.6f, D = 2.2f, Y0 = 4.6f;
+        const osg::Vec2 u = e;
+        boxAt(dark, c, u, -W * 0.5f, W * 0.5f, 0.0f, D, Y0, Y0 + H, col(0.16f, 0.16f, 0.17f));
+        boxAt(light, c, u, -W * 0.5f + 0.2f, W * 0.5f - 0.2f, 0.2f, D - 0.2f, Y0 - 0.02f,
+              Y0 + 0.02f, col(0.86f, 0.83f, 0.72f));
+
+        // the textured face: front and the two ends, all one cell of the atlas
+        osg::Image* atlas = valdradaAdsImage(MISC_DIR + "LXGWFasmartGothic.ttf");
+        if (!atlas) return 1;
+        const int GRID = 4;
+        const int cell = 1;                     // HALCYON / NOW PLAYING
+        const int col = cell % GRID, row = cell / GRID;
+        const float u0 = (float)col / GRID, u1 = (float)(col + 1) / GRID;
+        const float v1 = 1.0f - (float)row / GRID, v0 = 1.0f - (float)(row + 1) / GRID;
+
+        osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array;
+        osg::ref_ptr<osg::Vec2Array> ta = new osg::Vec2Array;
+        osg::ref_ptr<osg::DrawElementsUInt> de = new osg::DrawElementsUInt(GL_TRIANGLES);
+        const osg::Vec2 n2(n.x(), n.y());
+        const float top = Y0 + H - 0.1f;
+        struct Quad { osg::Vec2 p[4]; };
+        Quad quads[3];
+        // front, then the two ends
+        quads[0].p[0] = c - u * (W * 0.5f) + n2 * D + osg::Vec2(0.0f, 0.0f);
+        quads[0].p[1] = c + u * (W * 0.5f) + n2 * D;
+        quads[0].p[2] = quads[0].p[1]; quads[0].p[3] = quads[0].p[0];
+        quads[1].p[0] = c - u * (W * 0.5f);
+        quads[1].p[1] = c - u * (W * 0.5f) + n2 * D;
+        quads[1].p[2] = quads[1].p[1]; quads[1].p[3] = quads[1].p[0];
+        quads[2].p[0] = c + u * (W * 0.5f) + n2 * D;
+        quads[2].p[1] = c + u * (W * 0.5f);
+        quads[2].p[2] = quads[2].p[1]; quads[2].p[3] = quads[2].p[0];
+        for (int q = 0; q < 3; ++q)
+        {
+            unsigned int base = (unsigned int)va->size();
+            va->push_back(osg::Vec3(quads[q].p[0], Y0));
+            va->push_back(osg::Vec3(quads[q].p[1], Y0));
+            va->push_back(osg::Vec3(quads[q].p[2], top));
+            va->push_back(osg::Vec3(quads[q].p[3], top));
+            ta->push_back(osg::Vec2(u0, v0)); ta->push_back(osg::Vec2(u1, v0));
+            ta->push_back(osg::Vec2(u1, v1)); ta->push_back(osg::Vec2(u0, v1));
+            de->push_back(base); de->push_back(base + 1); de->push_back(base + 2);
+            de->push_back(base); de->push_back(base + 2); de->push_back(base + 3);
+        }
+        osg::Geometry* geom = new osg::Geometry;
+        geom->setVertexArray(va.get());
+        geom->setTexCoordArray(0, ta.get());
+        osg::ref_ptr<osg::Vec4Array> ca = new osg::Vec4Array;
+        ca->push_back(osg::Vec4(1.0f, 1.0f, 1.0f, 1.0f)); geom->setColorArray(ca.get(), osg::Array::BIND_OVERALL);
+        geom->addPrimitiveSet(de.get());
+        osg::Geode* geode = new osg::Geode;
+        geode->setName("valdrada_tsq_marquee_face");
+        geode->addDrawable(geom);
+        geode->getOrCreateStateSet()->setTextureAttributeAndModes(
+            0, new osg::Texture2D(atlas), osg::StateAttribute::ON);
+        geode->getOrCreateStateSet()->setTextureAttributeAndModes(
+            3, makeMaterialTexture(0.55f, 0.0f), osg::StateAttribute::ON);
+        osgVerse::Pipeline::setPipelineMask(*geode, DEFERRED_SCENE_MASK | SHADOW_CASTER_MASK,
+            osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+        group->addChild(geode);
+        return 1;
+    }
+
     // The armed forces recruiting station on the 43rd Street island (client
     // tf32 station()): stainless walls 4.6 m high on the measured footprint, a
     // roof slab, the neon flag on both long faces and the name over dark glass
@@ -968,12 +1134,14 @@ osg::Group* createValdradaTimesSquare()
     // sRGB values: the deferred lighting gamma-decodes the G-Buffer diffuse.
     // sRGB values: the deferred lighting gamma-decodes the G-Buffer diffuse.
     const osg::Vec4 cPaver = col(0.360f, 0.350f, 0.335f);
-    Batch paver, stone, wood, steel, red, pot, shrub, dark, light, art, riser, tread, booth;
+    Batch paver, stone, wood, steel, red, pot, shrub, dark, light, art, riser, tread, booth, bronze;
     unsigned int nPaver = emitIslandPavers(paver, plaza, cPaver);
     unsigned int nFurn = emitFurniture(stone, wood, steel, red, pot, shrub, plaza);
     unsigned int nProps = emitProps(red, steel, dark, light, art, plaza);
     buildTktsSteps(riser, tread, steel, booth, std::max(groundY + PLAZA_LIFT, PLAZA_SURFACE));
     unsigned int nStation = buildRecruitingStation(steel, dark, light, red, art, plaza);
+    unsigned int nStatues = buildStatues(stone, bronze, plaza, groundY);
+    unsigned int nMarquee = buildKestrelMarquee(group.get(), dark, light);
 
     addGeode(group.get(), "valdrada_tsq_pavers", paver, 0.92f, 0.0f);
     addGeode(group.get(), "valdrada_tsq_stone", stone, 0.78f, 0.02f);
@@ -988,6 +1156,7 @@ osg::Group* createValdradaTimesSquare()
     addGeode(group.get(), "valdrada_tsq_tkts_risers", riser, 0.35f, 0.0f);
     addGeode(group.get(), "valdrada_tsq_tkts_steps", tread, 0.30f, 0.0f);
     addGeode(group.get(), "valdrada_tsq_tkts_windows", booth, 0.55f, 0.0f);
+    addGeode(group.get(), "valdrada_tsq_statues", bronze, 0.42f, 0.65f);
 
     OSG_NOTICE << "[Valdrada] times square: " << plaza.ribbons.size() << " plaza ribbons, "
                << plaza.cars.size() << " carriageway pieces, " << nPaver << " island paver tris, "

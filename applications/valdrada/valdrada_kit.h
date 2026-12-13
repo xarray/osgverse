@@ -211,6 +211,64 @@ namespace valdrada
         B.face(f.p(a0, y0, w), f.p(a1, y0, w), f.p(a1, y1, w), f.p(a0, y1, w), nrm, cc);
     }
 
+    inline void barAt(Batch& B, const osg::Vec3& p0, const osg::Vec3& p1, float r,
+                      const osg::Vec4& cc);   // defined below, used by the figure
+
+    // A standing figure from primitives: two legs, a tapered torso, shoulders,
+    // arms and a head. `pose` 0 = arms down, 1 = a book held at the chest,
+    // 2 = a cane in the right hand. Used for the Square's statues and the
+    // Angel; every piece is a box or a 6-sided prism, so it reads at 10 m and
+    // costs nothing.
+    inline void figureAt(Batch& B, const osg::Vec2& c, float yaw, float scale,
+                         int pose, const osg::Vec4& cc)
+    {
+        osg::Vec2 f(cosf(yaw), sinf(yaw));          // facing
+        osg::Vec2 s2(-f.y(), f.x());                // sideways
+        const float u = scale;
+        // legs (two tapered prisms, slightly apart)
+        for (int k = -1; k <= 1; k += 2)
+        {
+            osg::Vec2 hip = c + s2 * (0.11f * u * k);
+            cylinderAt(B, hip, 0.085f * u, 0.0f, 0.92f * u, cc, 6);
+        }
+        // hips and torso, narrowing to the shoulders
+        cylinderAt(B, c, 0.17f * u, 0.86f * u, 1.06f * u, cc, 6);
+        cylinderAt(B, c + f * (0.01f * u), 0.16f * u, 1.06f * u, 1.42f * u, cc, 6);
+        // shoulders and neck
+        cylinderAt(B, c, 0.20f * u, 1.42f * u, 1.52f * u, cc, 6);
+        cylinderAt(B, c, 0.06f * u, 1.50f * u, 1.58f * u, cc, 6);
+        // head
+        cylinderAt(B, c, 0.115f * u, 1.56f * u, 1.60f * u, cc, 8);
+        cylinderAt(B, c, 0.135f * u, 1.60f * u, 1.72f * u, cc, 8);
+
+        // arms: from the shoulder down, then the forearm either down, forward
+        // (holding a book) or out to a cane
+        for (int k = -1; k <= 1; k += 2)
+        {
+            osg::Vec2 sh = c + s2 * (0.20f * u * k);
+            cylinderAt(B, sh, 0.07f * u, 1.24f * u, 1.46f * u, cc, 6);
+            osg::Vec2 elbow = sh + s2 * (0.05f * u * k);
+            if (pose == 1) elbow = sh + f * (0.10f * u);
+            cylinderAt(B, elbow, 0.06f * u, 1.00f * u, 1.24f * u, cc, 6);
+            if (pose == 1)
+                cylinderAt(B, c + f * (0.16f * u), 0.05f * u, 1.02f * u, 1.16f * u, cc, 6);
+            else if (pose == 2 && k > 0)
+            {
+                // the cane: a thin bar from the hand to the ground, plus the ferrule
+                osg::Vec3 hand(elbow.x(), elbow.y(), 1.00f * u);
+                osg::Vec3 foot = hand + osg::Vec3(f.x(), f.y(), 0.0f) * (0.30f * u);
+                foot.z() = 0.02f * u;
+                barAt(B, hand, foot, 0.022f * u, cc);
+            }
+        }
+        if (pose == 1)
+        {
+            // the book held at the chest
+            boxAt(B, c + f * (0.20f * u), s2, -0.13f * u, 0.13f * u, -0.05f * u, 0.05f * u,
+                  1.02f * u, 1.20f * u, cc);
+        }
+    }
+
     // A square-section bar between two world points (rails, arms, struts).
     inline void barAt(Batch& B, const osg::Vec3& p0, const osg::Vec3& p1, float r,
                       const osg::Vec4& cc)

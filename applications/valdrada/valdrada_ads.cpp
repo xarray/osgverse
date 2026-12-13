@@ -206,6 +206,18 @@ namespace
     }
 }
 
+osg::Image* valdradaAdsImage(const std::string& fontFile)
+{
+    static osg::ref_ptr<osg::Image> s_atlas;
+    static std::string s_font;
+    if (!s_atlas.valid() || s_font != fontFile)
+    {
+        s_atlas = buildAtlas(fontFile, std::string());
+        s_font = fontFile;
+    }
+    return s_atlas.get();
+}
+
 osg::Group* createValdradaBillboards(const std::string& fontFile, const std::string& dumpFile,
                                      int maxPanels)
 {
@@ -266,8 +278,9 @@ osg::Group* createValdradaBillboards(const std::string& fontFile, const std::str
     if ((int)panels.size() > maxPanels) panels.resize(maxPanels);
     for (size_t i = 0; i < panels.size(); ++i) panels[i].cell = (int)(i % 16);
 
-    osg::ref_ptr<osg::Image> atlas = buildAtlas(fontFile, dumpFile);
+    osg::ref_ptr<osg::Image> atlas = valdradaAdsImage(fontFile);
     if (!atlas.valid()) return NULL;
+    if (!dumpFile.empty()) osgDB::writeImageFile(*atlas, dumpFile);
     osg::ref_ptr<osg::Texture2D> tex = new osg::Texture2D(atlas.get());
     tex->setFilter(osg::Texture2D::MIN_FILTER, osg::Texture2D::LINEAR_MIPMAP_LINEAR);
     tex->setFilter(osg::Texture2D::MAG_FILTER, osg::Texture2D::LINEAR);

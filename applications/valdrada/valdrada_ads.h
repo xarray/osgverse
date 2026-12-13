@@ -20,4 +20,8 @@
 osg::Group* createValdradaBillboards(const std::string& fontFile,
                                      const std::string& dumpFile, int maxPanels = 28);
 
+/** The atlas itself, built on first use and shared afterwards: any layer can put
+    a cell on a surface (the theatre marquees and shop fascias do). */
+osg::Image* valdradaAdsImage(const std::string& fontFile);
+
 #endif
