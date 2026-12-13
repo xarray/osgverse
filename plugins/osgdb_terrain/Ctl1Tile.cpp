@@ -1481,6 +1481,11 @@ namespace osgVerseCtl1
                     continue;
             }
 
+            // layers that dress real frontages (the Times Square billboards)
+            // need the records themselves; the collector keeps the ones inside
+            // the regions the app registered
+            osgVerse::Ctl1BuildingCollector::collect(ring, baseY, height, rec[17], rec[43] / 255.0f);
+
             // Longest edge defines the roof's local frame (matches the client's
             // roofFrame so seams run along the building, not world X).
             osg::Vec2 dirA(1.0f, 0.0f), dirB(0.0f, 1.0f);

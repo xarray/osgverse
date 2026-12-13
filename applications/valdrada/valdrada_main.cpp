@@ -38,6 +38,7 @@
 #include "valdrada_traffic.h"
 #include "valdrada_tsquare.h"
 #include "valdrada_w125.h"
+#include "valdrada_ads.h"
 #include "valdrada_sky.h"
 #include "valdrada_data.h"
 #include <wrappers/Export.h>
@@ -289,6 +290,42 @@ private:
 
     osg::observer_ptr<osg::Group> _root, _current;
     int _frames = 0, _ribbons = -1;
+};
+
+
+// The billboards can only be placed once the compiled frontages around the
+// square have streamed in; the collector's revision tells us when that set
+// changed. Build once the set has been stable for a moment, then leave it.
+class ValdradaBillboardsHandler : public osgGA::GUIEventHandler
+{
+public:
+    ValdradaBillboardsHandler(osg::Group* root, const std::string& font,
+                              const std::string& dump, int maxPanels)
+        : _root(root), _font(font), _dump(dump), _maxPanels(maxPanels) {}
+
+    virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
+    {
+        if (ea.getEventType() != osgGA::GUIEventAdapter::FRAME || _frames > 2400) return false;
+        ++_frames;
+        unsigned int revision = osgVerse::Ctl1BuildingCollector::getRevision();
+        if (revision == 0) return false;
+        if (revision != _lastRevision) { _lastRevision = revision; _stable = 0; return false; }
+        if (++_stable < 25 || revision == _builtRevision) return false;
+
+        osg::ref_ptr<osg::Group> ads = createValdradaBillboards(_font, _dump, _maxPanels);
+        _builtRevision = revision;
+        if (!ads.valid()) return false;
+        if (_current.valid() && _root.valid()) _root->removeChild(_current.get());
+        if (_root.valid()) _root->addChild(ads.get());
+        _current = ads.get();
+        return false;
+    }
+
+private:
+    osg::observer_ptr<osg::Group> _root, _current;
+    std::string _font, _dump;
+    int _maxPanels, _frames = 0, _stable = 0;
+    unsigned int _lastRevision = 0, _builtRevision = 0;
 };
 
 // Per-frame water uniforms (scene update callbacks are bypassed by the
@@ -567,6 +604,13 @@ int main(int argc, char** argv)
         osgVerse::Ctl1BuildingFilter::addSkip(-1157.65f, -2661.15f, 3.0f, 6.0f, 400.0f);
         osgVerse::Ctl1BuildingFilter::addSkip(-1179.2f, -2671.5f, 2.5f, 6.0f, 400.0f);
     }
+    // The billboards are hung on the compiled frontages around the square, so
+    // the tile builder hands those records back to us as they stream in.
+    bool noBillboards = arguments.read("--no-billboards");
+    std::string dumpAds; arguments.read("--dump-ads", dumpAds);
+    int maxBillboards = 28; arguments.read("--billboards", maxBillboards);
+    if (!noBillboards)
+        osgVerse::Ctl1BuildingCollector::addRegion(-1400.0f, -3150.0f, -1050.0f, -2500.0f);
     // Sun and shadow budget. The client's measured day preset puts the sun at
     // azimuth 128 deg / elevation 42 deg (client/src/world/sky.js), which rakes
     // across the Manhattan grid instead of shining down the avenues.
@@ -932,6 +976,9 @@ int main(int argc, char** argv)
             dataDir + "/../../public/models", cx, cy, parkedCars));
     if (!noTimesSquare)
         viewer.addEventHandler(new TimesSquareHandler(root.get()));
+    if (!noBillboards)
+        viewer.addEventHandler(new ValdradaBillboardsHandler(
+            root.get(), MISC_DIR + "LXGWFasmartGothic.ttf", dumpAds, maxBillboards));
     viewer.addEventHandler(new osgViewer::StatsHandler);
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getOrCreateStateSet()));

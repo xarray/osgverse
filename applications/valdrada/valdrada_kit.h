@@ -32,6 +32,7 @@ namespace valdrada
         osg::ref_ptr<osg::Vec3Array> verts;
         osg::ref_ptr<osg::Vec3Array> norms;
         osg::ref_ptr<osg::Vec4Array> colors;
+        osg::ref_ptr<osg::Vec2Array> uvs;      // only used by textured batches
         osg::ref_ptr<osg::DrawElementsUInt> indices;
         Batch() : verts(new osg::Vec3Array), norms(new osg::Vec3Array),
                   colors(new osg::Vec4Array), indices(new osg::DrawElementsUInt(GL_TRIANGLES)) {}
@@ -60,6 +61,25 @@ namespace valdrada
             indices->push_back(base); indices->push_back(base + 2); indices->push_back(base + 3);
         }
 
+        // A quad carrying texture coordinates (both texCoord0 and texCoord1:
+        // the G-Buffer samples the diffuse map with uv0 and the emissive map
+        // with uv1, so an atlas panel is lit and glows with one array).
+        void quadUV(osg::Vec3 a, osg::Vec3 b, osg::Vec3 c, osg::Vec3 d,
+                    osg::Vec2 ta, osg::Vec2 tb, osg::Vec2 tc, osg::Vec2 td,
+                    osg::Vec3 n, const osg::Vec4& cc)
+        {
+            osg::Vec3 cr = (b - a) ^ (c - a);
+            if (cr.length2() < 1e-12f) return;
+            if (cr * n < 0.0f) { std::swap(b, d); std::swap(tb, td); }
+            if (!uvs) uvs = new osg::Vec2Array;
+            unsigned int base = (unsigned int)verts->size();
+            verts->push_back(a); verts->push_back(b); verts->push_back(c); verts->push_back(d);
+            uvs->push_back(ta); uvs->push_back(tb); uvs->push_back(tc); uvs->push_back(td);
+            for (int i = 0; i < 4; ++i) { norms->push_back(n); colors->push_back(cc); }
+            indices->push_back(base); indices->push_back(base + 1); indices->push_back(base + 2);
+            indices->push_back(base); indices->push_back(base + 2); indices->push_back(base + 3);
+        }
+
         osg::Geometry* finish()
         {
             if (indices->empty()) return NULL;
@@ -67,6 +87,11 @@ namespace valdrada
             g->setVertexArray(verts.get());
             g->setNormalArray(norms.get(), osg::Array::BIND_PER_VERTEX);
             g->setColorArray(colors.get(), osg::Array::BIND_PER_VERTEX);
+            if (uvs.valid() && !uvs->empty())
+            {
+                g->setTexCoordArray(0, uvs.get(), osg::Array::BIND_PER_VERTEX);
+                g->setTexCoordArray(1, uvs.get(), osg::Array::BIND_PER_VERTEX);
+            }
             g->addPrimitiveSet(indices.get());
             g->setDataVariance(osg::Object::STATIC);
             return g;
