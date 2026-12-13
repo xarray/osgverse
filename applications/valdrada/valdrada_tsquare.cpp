@@ -697,6 +697,70 @@ namespace
         #undef PT
     }
 
+
+    // The armed forces recruiting station on the 43rd Street island (client
+    // tf32 station()): stainless walls 4.6 m high on the measured footprint, a
+    // roof slab, the neon flag on both long faces and the name over dark glass
+    // on the two ends. The compiled building on the footprint is dropped by
+    // Ctl1BuildingFilter (see valdrada_main.cpp).
+    static unsigned int buildRecruitingStation(Batch& steel, Batch& glass, Batch& sign,
+                                               Batch& red, Batch& blue, const Plaza& plaza)
+    {
+        const osg::Vec2 ring[4] = { osg::Vec2(-1264.4f, -2914.1f), osg::Vec2(-1260.7f, -2915.6f),
+                                    osg::Vec2(-1265.3f, -2928.1f), osg::Vec2(-1270.9f, -2925.3f) };
+        osg::Vec2 c(0.0f, 0.0f);
+        for (int i = 0; i < 4; ++i) c += ring[i];
+        c /= 4.0f;
+        const float y = std::max(plaza.pavementAt(c, 3.45f), PLAZA_SURFACE);
+        const float H = 4.6f;
+
+        for (int i = 0; i < 4; ++i)
+        {
+            const osg::Vec2& a = ring[i];
+            const osg::Vec2& b = ring[(i + 1) % 4];
+            osg::Vec2 e = b - a; float len = e.length();
+            if (len < 1e-3f) continue;
+            osg::Vec2 u = e / len, n(u.y(), -u.x());      // outward normal
+            osg::Vec2 mid = (a + b) * 0.5f;
+            if ((mid - c) * n < 0.0f) n = -n;
+
+            // the stainless wall (0.2 thick, its face just inside the ring)
+            boxAt(steel, mid, u, -len * 0.5f, len * 0.5f, -0.1f, 0.06f, y, y + H, col(0.62f, 0.64f, 0.66f));
+            if (len > 10.0f)
+            {
+                // the long faces carry the flag: stripes with a canton, read as
+                // the neon banner from across the square
+                float fw = len - 0.7f, fh = H - 1.1f, fy = y + 0.55f;
+                osg::Vec4 white = col(0.86f, 0.85f, 0.80f), stripes = col(0.62f, 0.10f, 0.12f);
+                boxAt(sign, mid, u, -fw * 0.5f, fw * 0.5f, 0.06f, 0.10f, fy, fy + fh, white);
+                for (int k = 0; k < 7; ++k)
+                {
+                    float z0 = fy + fh * (float)k / 7.0f;
+                    boxAt(red, mid, u, -fw * 0.5f, fw * 0.5f, 0.10f, 0.12f,
+                          z0 + fh / 14.0f * 0.55f, z0 + fh / 14.0f * 1.45f, stripes);
+                }
+                boxAt(blue, mid, u, -fw * 0.5f, -fw * 0.5f + fw * 0.38f, 0.12f, 0.14f,
+                      fy + fh * 0.54f, fy + fh, col(0.12f, 0.16f, 0.42f));
+            }
+            else
+            {
+                // the ends: dark glass under the station's name
+                boxAt(glass, mid, u, -len * 0.5f + 0.4f, len * 0.5f - 0.4f, 0.06f, 0.09f,
+                      y + 0.1f, y + 2.8f, col(0.10f, 0.10f, 0.12f));
+                boxAt(sign, mid, u, -len * 0.5f + 0.25f, len * 0.5f - 0.25f, 0.09f, 0.12f,
+                      y + 3.05f, y + 3.05f + len * 0.125f, col(0.84f, 0.82f, 0.74f));
+            }
+        }
+
+        // the roof slab, a little larger than the footprint: the long axis is the
+        // edge from ring[1] to ring[2], the short one from ring[0] to ring[1]
+        osg::Vec2 eLong(ring[2] - ring[1]), eShort(ring[1] - ring[0]);
+        float hl = eLong.length() * 0.5f + 0.5f, hs = eShort.length() * 0.5f + 0.5f;
+        eLong.normalize();
+        boxAt(steel, c, eLong, -hl, hl, -hs, hs, y + H, y + H + 0.3f, col(0.58f, 0.60f, 0.62f));
+        return 1;
+    }
+
     // The street pieces along the plaza: per block a red kiosk, a poster cube
     // and a food cart at its north end, compactor bins and a street kiosk at
     // its south end, and the subway canopy on the 42nd-43rd block.
@@ -909,6 +973,7 @@ osg::Group* createValdradaTimesSquare()
     unsigned int nFurn = emitFurniture(stone, wood, steel, red, pot, shrub, plaza);
     unsigned int nProps = emitProps(red, steel, dark, light, art, plaza);
     buildTktsSteps(riser, tread, steel, booth, std::max(groundY + PLAZA_LIFT, PLAZA_SURFACE));
+    unsigned int nStation = buildRecruitingStation(steel, dark, light, red, art, plaza);
 
     addGeode(group.get(), "valdrada_tsq_pavers", paver, 0.92f, 0.0f);
     addGeode(group.get(), "valdrada_tsq_stone", stone, 0.78f, 0.02f);

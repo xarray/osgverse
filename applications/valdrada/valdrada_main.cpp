@@ -639,6 +639,9 @@ int main(int argc, char** argv)
     {
         osgVerse::Ctl1BuildingFilter::addSkip(-1157.65f, -2661.15f, 3.0f, 6.0f, 400.0f);
         osgVerse::Ctl1BuildingFilter::addSkip(-1179.2f, -2671.5f, 2.5f, 6.0f, 400.0f);
+        // the brick tenement the recruiting station replaces (client tile -3_5
+        // building 59)
+        osgVerse::Ctl1BuildingFilter::addSkip(-1265.3f, -2920.8f, 9.0f, 10.0f, 200.0f);
     }
     // The billboards are hung on the compiled frontages around the square, so
     // the tile builder hands those records back to us as they stream in.
