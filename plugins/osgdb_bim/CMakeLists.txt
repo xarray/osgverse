@@ -114,28 +114,15 @@ ELSE()
        AND EXISTS "${BIM_READER_DIR}/third_party/glm/glm/glm.hpp"
        AND EXISTS "${BIM_READER_DIR}/third_party/cdt/CDT/include/CDT.h")
         SET(BIM_CSG_ENABLED ON)
+        # Compiled straight into the plugin targets, like every other bim_reader
+        # source: no extra library target is created. The vendored CSG headers are
+        # kept C++17-compatible (see APPLY_BIM_READER_SETTINGS).
+        LIST(APPEND BIM_READER_SOURCES
+            "${BIM_READER_DIR}/src/occt/WebIfcBoolean.cpp")
     ELSE()
         LIST(APPEND BIM_READER_SOURCES
             "${BIM_READER_DIR}/src/occt/OcctGeometryStub.cpp")
         MESSAGE(STATUS "[osgVerse] web-ifc CSG not available, bim booleans report unavailable")
-    ENDIF()
-ENDIF()
-
-# web-ifc CSG needs C++20 (<ranges>); keep that requirement local so the plugin
-# itself stays on the project-wide standard.
-IF(BIM_CSG_ENABLED)
-    ADD_LIBRARY(bim_csg STATIC "${BIM_READER_DIR}/src/occt/WebIfcBoolean.cpp")
-    SET_TARGET_PROPERTIES(bim_csg PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-    TARGET_INCLUDE_DIRECTORIES(bim_csg PRIVATE
-        "${BIM_READER_DIR}/include"
-        "${BIM_READER_DIR}/third_party/glm"
-        "${BIM_READER_DIR}/third_party/cdt/CDT/include"
-        ${OPENSCENEGRAPH_INCLUDE_DIRS})
-    IF(MSVC)
-        TARGET_COMPILE_DEFINITIONS(bim_csg PRIVATE NOMINMAX)
-        TARGET_COMPILE_OPTIONS(bim_csg PRIVATE /utf-8 /bigobj /wd4267 /wd4244 /wd4305)
-    ELSE()
-        TARGET_COMPILE_OPTIONS(bim_csg PRIVATE -Wno-unused-parameter)
     ENDIF()
 ENDIF()
 
@@ -197,7 +184,19 @@ MACRO(APPLY_BIM_READER_SETTINGS TARGET_NAME)
         TARGET_LINK_LIBRARIES(${TARGET_NAME} ${BIM_OCCT_LIBRARIES})
     ENDIF()
     IF(BIM_CSG_ENABLED)
-        TARGET_LINK_LIBRARIES(${TARGET_NAME} bim_csg)
+        # The vendored web-ifc CSG is patched to stay C++17 (its upstream
+        # GetSegments() used std::views, see third_party/web-ifc-csg), so the
+        # plugin keeps the project-wide standard. The CSG headers stay off the
+        # include path on purpose: boolean-utils contains a `math.h` that would
+        # shadow the system one, and WebIfcBoolean.cpp includes them by relative
+        # path instead.
+        TARGET_INCLUDE_DIRECTORIES(${TARGET_NAME} PRIVATE
+            "${BIM_READER_DIR}/third_party/glm"
+            "${BIM_READER_DIR}/third_party/cdt/CDT/include")
+        TARGET_COMPILE_DEFINITIONS(${TARGET_NAME} PRIVATE NOMINMAX)
+        IF(MSVC)
+            TARGET_COMPILE_OPTIONS(${TARGET_NAME} PRIVATE /bigobj /wd4267 /wd4244 /wd4305)
+        ENDIF()
     ENDIF()
     LINK_OSG_LIBRARY(${TARGET_NAME} OpenThreads osg osgDB osgUtil)
 ENDMACRO(APPLY_BIM_READER_SETTINGS)
