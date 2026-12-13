@@ -148,6 +148,24 @@ namespace osgVerse
                 }
                 return;
             }
+            // a face that spans an edit without touching it is split at its
+            // centroid: bisecting edges alone may never land a vertex inside the
+            // polygon, so the face would keep lid-ing the pit
+            if (!differs && straddles && depth < 6)
+            {
+                osg::Vec2 mid((p[0].x() + p[1].x() + p[2].x()) / 3.0f,
+                              (p[0].y() + p[1].y() + p[2].y()) / 3.0f);
+                float dm = (dy[0] + dy[1] + dy[2]) / 3.0f;
+                for (int k = 0; k < 3; ++k)
+                {
+                    int j = (k + 1) % 3;
+                    osg::Vec2 t[3] = { p[k], p[j], mid };
+                    float e[3] = { dy[k], dy[j], dm };
+                    emitSplit(out, t, e, baseY, ox, oz, depth + 1);
+                }
+                return;
+            }
+
             // the edge with the largest level difference, or the longest edge when
             // the face spans an edit without touching it
             int i = 0;
@@ -255,6 +273,38 @@ namespace osgVerse
     {
         GroundData& d = groundData();
         d.cuts.clear(); d.levels.clear(); d.polyLevels.clear(); d.sections.clear();
+    }
+
+    bool Ctl1GroundFilter::insideEdit(float x, float y)
+    {
+        const GroundData& d = groundData();
+        for (size_t i = 0; i < d.cuts.size(); ++i)
+        {
+            const CutPolygon& c = d.cuts[i];
+            if (x < c.x0 || x > c.x1 || y < c.y0 || y > c.y1) continue;
+            bool inside = true;
+            for (size_t k = 0; k < c.p.size() && inside; ++k)
+            {
+                const osg::Vec2& a = c.p[k];
+                const osg::Vec2& b = c.p[(k + 1) % c.p.size()];
+                if (cross2(b - a, osg::Vec2(x, y) - a) < 0.0f) inside = false;
+            }
+            if (inside) return true;
+        }
+        for (size_t i = 0; i < d.polyLevels.size(); ++i)
+        {
+            const CutPolygon& c = d.polyLevels[i].poly;
+            if (x < c.x0 || x > c.x1 || y < c.y0 || y > c.y1) continue;
+            bool inside = true;
+            for (size_t k = 0; k < c.p.size() && inside; ++k)
+            {
+                const osg::Vec2& a = c.p[k];
+                const osg::Vec2& b = c.p[(k + 1) % c.p.size()];
+                if (cross2(b - a, osg::Vec2(x, y) - a) < 0.0f) inside = false;
+            }
+            if (inside) return true;
+        }
+        return false;
     }
 
     bool Ctl1GroundFilter::isEmpty()
@@ -368,6 +418,17 @@ namespace osgVerse
             {
                 float wx = (float)(ox + i * cell), wy = (float)(-(oz + j * cell));
                 float dy = levelAt(wx, wy);
+                // The grid is coarse (16 m at res 32): a vertex just outside the
+                // edit keeps the whole cell at park level and lids the pit. Take
+                // the edit from a neighbouring sample so the cell follows it.
+                if (dy == 0.0f)
+                {
+                    const float f = (float)cell;
+                    float d2 = levelAt(wx + f, wy); if (d2 == 0.0f) d2 = levelAt(wx - f, wy);
+                    if (d2 == 0.0f) d2 = levelAt(wx, wy + f);
+                    if (d2 == 0.0f) d2 = levelAt(wx, wy - f);
+                    dy = d2;
+                }
                 if (dy != 0.0f) { out[j * n + i] += dy; changed = true; }
             }
         return changed;

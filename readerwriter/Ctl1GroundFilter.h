@@ -32,6 +32,9 @@ namespace osgVerse
         static void addLevelPolygon(const std::vector<osg::Vec2>& polygon, float delta);
         static void clear();
         static bool isEmpty();
+        /** True when the point is inside a cut or a level polygon: the coarse far
+            terrain uses this to drop the cells a layer opens up. */
+        static bool insideEdit(float x, float y);
 
         /** Rewrites a ground section soup (tile-local x, absolute y, tile-local z
             floats) at tile origin (ox, oz). Returns true when `out` differs. */

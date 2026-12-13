@@ -2120,19 +2120,25 @@ namespace osgVerseCtl1
         // to the horizon. Open-water cells (all four corners at sea level) are
         // dropped here and the water plane shows through instead.
         osg::ref_ptr<osg::DrawElementsUInt> de = new osg::DrawElementsUInt(GL_TRIANGLES);
-        unsigned int seaCells = 0;
+        unsigned int seaCells = 0, openCells = 0;
         for (int j = 0; j < res; ++j)
             for (int i = 0; i < res; ++i)
             {
                 unsigned int vi = i + j * n;
+                // a cell a layer has opened up (a terrace pit) is left to the
+                // near tile: at 64 m a far cell would lid it at park level
+                if (osgVerse::Ctl1GroundFilter::insideEdit(
+                        (float)(ox + (i + 0.5) * cell), (float)(-(oz + (j + 0.5) * cell))))
+                { ++openCells; continue; }
                 float h = osg::maximum(osg::maximum(grid[vi], grid[vi + n]),
                                        osg::maximum(grid[vi + 1], grid[vi + n + 1]));
                 if (h < 1.0f) { ++seaCells; continue; }
                 de->push_back(vi); de->push_back(vi + n); de->push_back(vi + 1);
                 de->push_back(vi + n); de->push_back(vi + n + 1); de->push_back(vi + 1);
             }
-        if (seaCells > 0)
-            OSG_INFO << "[Ctl1] far_ground: skipped " << seaCells << " open-water cells" << std::endl;
+        if (seaCells > 0 && openCells > 0)
+            OSG_INFO << "[Ctl1] far_ground: skipped " << seaCells << " open-water cells, "
+                     << openCells << " edited cells" << std::endl;
         osg::ref_ptr<osg::Geometry> geom = newGeometry();
         geom->setVertexArray(va.get()); geom->addPrimitiveSet(de.get());
         osg::Vec4 base = srgbToLinear(osg::Vec4(0.451f, 0.459f, 0.416f, 1.0f));  // #73756A far carpet
