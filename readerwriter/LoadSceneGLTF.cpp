@@ -1252,14 +1252,28 @@ namespace osgVerse
                     const std::vector<unsigned char>& decoded = decodeMeshoptBufferView(attrAccessor.bufferView);
                     if (!decoded.empty())
                     {
-                        if (decoded.size() < copySize)
-                        { OSG_WARN << "[LoaderGLTF] meshopt attribute data too small\n"; continue; }
+                        // A meshopt-compressed bufferView decodes to one shared pool that
+                        // several accessors address through their own byteOffset (and a
+                        // byteStride when the attributes are interleaved). Reading from
+                        // offset 0 for every accessor handed the second primitive the
+                        // first one's vertices, and the size check compared against a
+                        // packed layout that does not exist in the decoded pool.
                         bufferData = decoded.data();
                         const tinygltf::Value& ext = _modelDef.bufferViews[attrAccessor.bufferView]
                                                     .extensions.at("EXT_meshopt_compression");
                         size_t extStride = ext.Has("byteStride")
                                            ? (size_t)ext.Get("byteStride").GetNumberAsInt() : 0;
-                        stride = (extStride > 0 && extStride != (compSize * compNum)) ? extStride : 0;
+                        stride = (extStride > 0 && extStride != (size_t)(compSize * compNum)) ? extStride : 0;
+                        offset = (size_t)attrAccessor.byteOffset;
+                        size_t elementSize = (size_t)(compSize * compNum);
+                        size_t need = offset + (size - 1) * (stride ? stride : elementSize) + elementSize;
+                        if (size <= 0 || decoded.size() < need)
+                        {
+                            OSG_WARN << "[LoaderGLTF] meshopt attribute data too small for "
+                                     << attrib->first << " (need " << need << ", have "
+                                     << decoded.size() << ")\n";
+                            continue;
+                        }
                     }
                     else
                     {
@@ -1569,9 +1583,23 @@ namespace osgVerse
                     const std::vector<unsigned char>& decoded = decodeMeshoptBufferView(indexAccessor.bufferView);
                     if (!decoded.empty())
                     {
-                        if (decoded.size() < (size_t)size * 4)
-                        { OSG_WARN << "[LoaderGLTF] meshopt index data too small\n"; continue; }
-                        const unsigned int* src = (const unsigned int*)decoded.data();
+                        // The meshopt decoder in decodeMeshoptBufferView() always produces
+                        // 32-bit indices (mode TRIANGLES/INDICES), while the accessor's
+                        // byteOffset still counts in the component size of the original
+                        // view (u16 for most models, and several accessors share one
+                        // compressed index pool). Convert the offset into the 32-bit pool
+                        // before narrowing: reading from offset 0 handed every primitive
+                        // after the first one another primitive's indices, which then
+                        // indexed past the vertex array.
+                        size_t firstIndex = compSize > 0 ? ((size_t)indexAccessor.byteOffset / (size_t)compSize) : 0;
+                        if (decoded.size() < (firstIndex + (size_t)size) * 4)
+                        {
+                            OSG_WARN << "[LoaderGLTF] meshopt index data too small (need "
+                                     << ((firstIndex + (size_t)size) * 4) << ", have "
+                                     << decoded.size() << ")\n";
+                            continue;
+                        }
+                        const unsigned int* src = (const unsigned int*)decoded.data() + firstIndex;
                         if (compSize == 1)
                         {
                             osg::DrawElementsUByte* de = new osg::DrawElementsUByte(GL_POINTS, size); p = de;
@@ -1585,7 +1613,7 @@ namespace osgVerse
                         else if (compSize == 4)
                         {
                             osg::DrawElementsUInt* de = new osg::DrawElementsUInt(GL_POINTS, size); p = de;
-                            memcpy(&(*de)[0], src, size * 4);
+                            memcpy(&(*de)[0], src, (size_t)size * 4);
                         }
                         else OSG_WARN << "[LoaderGLTF] Unknown size " << compSize << std::endl;
 

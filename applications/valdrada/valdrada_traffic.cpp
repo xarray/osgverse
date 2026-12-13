@@ -20,9 +20,9 @@ namespace
     // textures) and the runtime transcoder is not wired yet; these two are the
     // uncompressed models in the same dataset and load through the GLTF plugin
     // as-is. Swap them for the fleet24 set once the BasisU path is verified.
-    static osg::Node* s_protos[2] = { NULL, NULL };
-    static const char* FLEET_FILES[2] = { "/carla_tesla_static.glb", "/test_truck.glb" };
-    static const double FLEET_LENGTHS[2] = { 4.7, 8.2 };
+    static osg::Node* s_protos[3] = { NULL, NULL, NULL };
+    static const char* FLEET_FILES[3] = { "/fleet24/taxi.glb", "/fleet24/suv.glb", "/fleet24/van.glb" };
+    static const double FLEET_LENGTHS[3] = { 4.9, 4.8, 5.6 };
 
     // Loads a fleet24 model and returns a normalised prototype: metres, Z up,
     // facing +Y in its own frame. Returns NULL when the GLB is missing.
@@ -69,7 +69,7 @@ namespace
 
 void preloadValdradaCarPrototypes(const std::string& modelsDir)
 {
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < 3; ++i)
     {
         s_protos[i] = loadPrototype(modelsDir + FLEET_FILES[i], FLEET_LENGTHS[i]);
         if (!s_protos[i])
@@ -93,10 +93,10 @@ osg::Group* createValdradaParkedTraffic(const std::string& tilesDir, const std::
     // as one repeated box. The prototypes are loaded at startup (see
     // preloadValdradaCarPrototypes) and only shared here.
     osg::Node** protos = s_protos;
-    if (!protos[0] && !protos[1])
+    if (!protos[0] && !protos[1] && !protos[2])
     {
         preloadValdradaCarPrototypes(modelsDir);
-        if (!protos[0] && !protos[1]) return NULL;
+        if (!protos[0] && !protos[1] && !protos[2]) return NULL;
     }
 
     osg::ref_ptr<osg::Group> group = new osg::Group;
@@ -127,9 +127,9 @@ osg::Group* createValdradaParkedTraffic(const std::string& tilesDir, const std::
             double off = osg::maximum(1.6, edge.width * 0.25) * side;
             pos.x() += (float)(nx * off); pos.y() += (float)(ny * off);
 
-            int proto = (int)(h % 5 == 0 ? 1 : 0);  // mostly cars, some trucks
-            if (!protos[proto]) proto = protos[proto ? 0 : 1] ? (proto ? 0 : 1) : proto;
-            if (!protos[proto]) break;
+            int proto = (int)(h % 100 < 60 ? 0 : (h % 100 < 85 ? 1 : 2));  // taxis, SUVs, a few vans
+            while (proto >= 0 && !protos[proto]) proto = (proto == 0) ? 1 : (proto == 1 ? 2 : -1);
+            if (proto < 0) break;
 
             osg::MatrixTransform* mt = new osg::MatrixTransform;
             osg::Vec3 dir((float)dx, (float)dy, 0.0f); dir.normalize();

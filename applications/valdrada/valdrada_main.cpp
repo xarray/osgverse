@@ -33,6 +33,7 @@
 #include "valdrada_landmarks.h"
 #include "valdrada_park.h"
 #include "valdrada_cppark.h"
+#include "valdrada_bryantpark.h"
 #include "valdrada_traffic.h"
 #include "valdrada_sky.h"
 #include "valdrada_data.h"
@@ -734,26 +735,36 @@ int main(int argc, char** argv)
     // Central Park's own scenery (lakes, canopy, outcrops, park drives). The
     // tiles only carry the park as one flat lawn: the client bakes these into
     // client/src/city/cp*.js, next to the tile directory in a source checkout.
+    std::string parkSrc; arguments.read("--park-src", parkSrc);
+    if (parkSrc.empty())
+    {
+        std::string baseDir = dataDir;
+        while (!baseDir.empty() &&
+               (baseDir[baseDir.size() - 1] == '/' || baseDir[baseDir.size() - 1] == '\\'))
+            baseDir.erase(baseDir.size() - 1);
+        size_t slash = baseDir.find_last_of("/\\");
+        if (slash != std::string::npos) baseDir = baseDir.substr(0, slash);
+        slash = baseDir.find_last_of("/\\");
+        if (slash != std::string::npos) baseDir = baseDir.substr(0, slash);
+        parkSrc = baseDir + "/src/city";
+    }
     if (!arguments.read("--no-cp-park"))
     {
-        std::string parkSrc; arguments.read("--park-src", parkSrc);
-        if (parkSrc.empty())
-        {
-            std::string baseDir = dataDir;
-            while (!baseDir.empty() &&
-                   (baseDir[baseDir.size() - 1] == '/' || baseDir[baseDir.size() - 1] == '\\'))
-                baseDir.erase(baseDir.size() - 1);
-            size_t slash = baseDir.find_last_of("/\\");
-            if (slash != std::string::npos) baseDir = baseDir.substr(0, slash);
-            slash = baseDir.find_last_of("/\\");
-            if (slash != std::string::npos) baseDir = baseDir.substr(0, slash);
-            parkSrc = baseDir + "/src/city";
-        }
         osg::Group* cp = createValdradaCentralPark(parkSrc, !arguments.read("--no-park-water"),
                                                    !arguments.read("--no-park-flora"),
                                                    !arguments.read("--no-park-rocks"),
                                                    !arguments.read("--no-park-drives"));
         if (cp) root->addChild(cp);
+    }
+
+    // Bryant Park: the client's plan data (419 mapped trees, lawn, walks and the
+    // raised fountain terrace) in its own park frame at 42nd St / Sixth Ave.
+    if (!arguments.read("--no-bryant-park"))
+    {
+        double bpY = 3.45;
+        arguments.read("--bp-ground", bpY);
+        osg::Group* bp = createValdradaBryantPark(parkSrc, bpY);
+        if (bp) root->addChild(bp);
     }
 
     // The car meshes are read once at startup (GLB loading is not safe from a
