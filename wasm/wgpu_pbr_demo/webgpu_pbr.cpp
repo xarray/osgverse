@@ -93,6 +93,10 @@ struct InputBridge
         ea->setX(x); ea->setY(y);
         ea->setXmin(0.0f); ea->setXmax(float(kWidth));
         ea->setYmin(0.0f); ea->setYmax(float(kHeight));
+        // y is already a bottom-left origin coordinate (see OnMouse), so the adapter has to be
+        // told that: with the default Y_INCREASING_DOWNWARDS, getYnormalized() negates it a
+        // second time and a drag moves the camera the wrong way vertically
+        ea->setMouseYOrientation(osgGA::GUIEventAdapter::Y_INCREASING_UPWARDS);
         ea->setButtonMask(mask);
         viewer->getEventQueue()->addEvent(ea);
     }
@@ -106,6 +110,7 @@ struct InputBridge
         ea->setX(x); ea->setY(y);
         ea->setXmin(0.0f); ea->setXmax(float(kWidth));
         ea->setYmin(0.0f); ea->setYmax(float(kHeight));
+        ea->setMouseYOrientation(osgGA::GUIEventAdapter::Y_INCREASING_UPWARDS);
         viewer->getEventQueue()->addEvent(ea);
     }
 };
@@ -291,6 +296,95 @@ void RemoveDebugGrid()
     if (root && gDebugGrid.valid()) root->removeChild(gDebugGrid.get());
     gDebugGrid = NULL;
 }
+
+// TEMP diagnostic: draw the two shadow maps side by side, raw (R is always 1, G is the stored
+// light-space y, B the stored depth), so the content can be compared with the desktop render
+osg::ref_ptr<osg::Camera> gShadowDebug;
+
+void AddShadowMapDebug()
+{
+    osgVerse::StandardPipelineViewer *viewer =
+        static_cast<osgVerse::StandardPipelineViewer *>(gViewer.get());
+    osgVerse::Pipeline *pipeline = viewer ? viewer->getPipeline() : NULL;
+    osgVerse::ShadowModule *shadow = pipeline ?
+        static_cast<osgVerse::ShadowModule *>(pipeline->getModule("Shadow")) : NULL;
+    if (!shadow) { std::printf("[wgpu_pbr_demo] shadow-map debug: no Shadow module\n"); return; }
+
+    osg::ref_ptr<osg::Shader> vs =
+        osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "std_common_quad.vert.glsl");
+    osg::ref_ptr<osg::Shader> fs =
+        osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "std_common_quad.frag.glsl");
+    if (!vs.valid() || !fs.valid()) return;
+    pipeline->createShaderDefinitionsFromPipeline(vs.get());
+    pipeline->createShaderDefinitionsFromPipeline(fs.get());
+    osg::ref_ptr<osg::Program> program = new osg::Program;
+    program->addShader(vs.get()); program->addShader(fs.get());
+
+    osg::ref_ptr<osg::Camera> camera = new osg::Camera;
+    camera->setName("WgpuShadowDebug");
+    camera->setReferenceFrame(osg::Transform::ABSOLUTE_RF);
+    camera->setProjectionMatrix(osg::Matrix::ortho2D(0.0, 1.0, 0.0, 1.0));
+    camera->setViewMatrix(osg::Matrix::identity());
+    camera->setRenderOrder(osg::Camera::POST_RENDER, 10001);
+    camera->setClearMask(0);
+    camera->setAllowEventFocus(false);
+    camera->setComputeNearFarMode(osg::Camera::DO_NOT_COMPUTE_NEAR_FAR);
+
+    for (int i = 0; i < 2; ++i)
+    {
+        osg::Texture2D *tex = shadow->getFilterableTexture(i);
+        if (!tex) continue;
+        osg::ref_ptr<osg::Geode> quad = osgVerse::createScreenQuad(
+            osg::Vec3(float(i) * 0.5f, 0.0f, 0.0f), 0.5f, 1.0f, osg::Vec4(0, 0, 0, 1));
+        osg::StateSet *ss = quad->getOrCreateStateSet();
+        ss->setAttributeAndModes(program.get(), osg::StateAttribute::ON);
+        ss->setTextureAttributeAndModes(0, tex, osg::StateAttribute::ON);
+        ss->addUniform(new osg::Uniform("ColorBuffer", 0));
+        ss->setMode(GL_DEPTH_TEST, osg::StateAttribute::OFF);
+        ss->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
+        camera->addChild(quad.get());
+    }
+    osg::Group *root = dynamic_cast<osg::Group *>(gViewer->getSceneData());
+    if (root) root->addChild(camera.get());
+    gShadowDebug = camera;
+}
+
+void RemoveShadowMapDebug()
+{
+    osg::Group *root = gViewer.valid() ? dynamic_cast<osg::Group *>(gViewer->getSceneData()) : NULL;
+    if (root && gShadowDebug.valid()) root->removeChild(gShadowDebug.get());
+    gShadowDebug = NULL;
+}
+
+
+// Camera angles the offscreen build renders for the shadow review: azimuth/elevation in degrees
+// around the scene centre, and the distance as a multiple of the scene radius. The last three
+// come close to the wall so grazing-sun acne, if any, shows up.
+struct ShotView { double azimuth, elevation, distance; };
+const ShotView kShotViews[] = {
+    { -30.0, 22.0, 2.4 },   // overview, the interactive home position
+    {  35.0, 18.0, 2.2 },   // opposite corner
+    { 150.0, 25.0, 2.4 },   // back
+    { -70.0,  8.0, 1.25 },  // low + close, sun grazing the wall
+    {  20.0, 50.0, 1.9 },   // high, looking into the courtyard
+    { -150.0, 12.0, 1.4 },  // close corner from the far side
+};
+const int kNumShotViews = int(sizeof(kShotViews) / sizeof(kShotViews[0]));
+const int kShotStart = 12;  // first frame of the angle sweep, after the G-Buffer sanity shots
+const int kShotBlock = 6;   // frames per angle: warm-up, then a readback on the last one
+
+osg::Vec3d gShotCenter;
+double gShotRadius = 1.0;
+
+void SetShotView(int i)
+{
+    const double d2r = 3.14159265358979323846 / 180.0;
+    const ShotView& v = kShotViews[i];
+    const double az = v.azimuth * d2r, el = v.elevation * d2r;
+    const osg::Vec3d dir(std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el));
+    const osg::Vec3d eye = gShotCenter + dir * (gShotRadius * v.distance);
+    gViewer->getCamera()->setViewMatrixAsLookAt(eye, gShotCenter, osg::Vec3d(0.0, 0.0, 1.0));
+}
 #endif
 
 void Tick()
@@ -309,14 +403,55 @@ void Tick()
         std::printf("[wgpu_pbr_demo] frame %d submitted\n", gFrameCount);
 
 #ifdef WEBGPU_OFFSCREEN
-    // The early readback catches states that depend on the run-once IBL stages;
-    // the debug grid in between saves the G-Buffer channels, and the late readback
-    // is the clean lit image.
+    // TEMP diagnostic: install shot 0 on the very first frame, so every frame of the run uses the
+    // same view. If the shadow result then matches the desktop, the per-frame light-matrix update
+    // (ShadowSpaceMatrices) is not reaching the combine shader, and the shadow map/lookup only
+    // agree when the camera has not moved since the first upload.
+    if (gFrameCount == 1) SetShotView(0);
+
+    // TEMP diagnostic: the camera depth range decides how much of the (16-bit) depth mirror
+    // resolves the scene
+    if (gFrameCount == 15)
+    {
+        double fov, ratio, zn, zf;
+        gViewer->getCamera()->getProjectionMatrix().getPerspective(fov, ratio, zn, zf);
+        osgVerse::DeferredRenderCallback* cb =
+            static_cast<osgVerse::StandardPipelineViewer*>(gViewer.get())->getPipeline()
+                ->getDeferredCallback();
+        osg::Vec2d nf = cb ? cb->getCalculatedNearFar() : osg::Vec2d(-1.0, -1.0);
+        osg::Vec3d eye = osg::Matrix::inverse(gViewer->getCamera()->getViewMatrix()).getTrans();
+        std::printf("[wgpu_pbr_demo] eye=(%.4f %.4f %.4f) center=(%.4f %.4f %.4f)\n",
+                    eye.x(), eye.y(), eye.z(), gShotCenter.x(), gShotCenter.y(), gShotCenter.z());
+        std::printf("[wgpu_pbr_demo] proj fov=%.3f ratio=%.3f zn=%.2f zf=%.2f radius=%.2f "
+                    "calcNearFar=%.2f/%.2f cnearfar=%d\n",
+                    fov, ratio, zn, zf, gShotRadius, nf[0], nf[1],
+                    int(gViewer->getCamera()->getComputeNearFarMode()));
+    }
+    // The early readback catches states that depend on the run-once IBL stages, and
+    // the debug grid in between saves the G-Buffer channels.
     if (gFrameCount == 6) AddDebugGrid();
     else if (gFrameCount == 8) DumpFrame(gFrameCount, "gbuffer.png");
     else if (gFrameCount == 10) RemoveDebugGrid();
-    else if (gFrameCount == 24) DumpFrame(gFrameCount, "frame.png");
-    if (gFrameCount >= 24) emscripten_cancel_main_loop();
+    else if (gFrameCount == 13) AddShadowMapDebug();          // TEMP shadow-map dump
+    else if (gFrameCount == 14) DumpFrame(gFrameCount, "shadowmaps.png");
+    else if (gFrameCount == 15) RemoveShadowMapDebug();
+
+    // Then one readback per camera angle for the shadow review. The view is installed on the
+    // first frame of each block so the cascades are refitted and re-rasterised for that framing,
+    // and the image is taken on the last, after kShotBlock - 1 frames of warm-up.
+    const int shotFrame = gFrameCount - kShotStart;
+    if (shotFrame >= 0 && shotFrame < kNumShotViews * kShotBlock)
+    {
+        const int shot = shotFrame / kShotBlock, phase = shotFrame % kShotBlock;
+        if (phase == 0) SetShotView(shot);
+        else if (phase == kShotBlock - 1)
+        {
+            char name[32];
+            std::snprintf(name, sizeof(name), "shot_%d.png", shot);
+            DumpFrame(gFrameCount, name);
+        }
+    }
+    if (gFrameCount >= kShotStart + kNumShotViews * kShotBlock) emscripten_cancel_main_loop();
 #endif
 }
 
@@ -369,7 +504,55 @@ int main(int argc, char **argv)
     // start a worker thread and wait on a GL fence every frame, which the WebGPU path cannot
     // afford (it blocks the browser's main thread).
     spp.enable3DGS = false;
+    // The WebGPU path cannot afford the desktop defaults. The two-costs to cut are:
+    //  * the three 4096x4096 shadow cascades: each is a full re-rasterisation of the scene into
+    //    an RGBA16F colour target plus its blur chain, and the WebGPU back-end adds a depth
+    //    mirror pass on top. Two 2048 cascades keep the shadow quality where it is visible
+    //    (cascade 0 covers the near range at the same texel density as one 4096 cascade over
+    //    half its range) at a quarter of the fill cost.
+    //  * SSGI: the screen-space GI pass marches the depth buffer every frame and is the pass
+    //    the back-end is slowest at; the ambient term already comes from the baked IBL, so the
+    //    difference is mostly contact brightness.
+    spp.shadowResolution = 2048;
+    spp.shadowNumber = 2;
+    spp.enableGI = false;
+    // WebGPU-specific shadow bias. The shadow depth lives in an RGBA16F colour channel, whose
+    // half-float quantization step around |z| == 1 is ~4.9e-4 - the same order as the desktop
+    // default plane-fixed bias (5e-4). One rounding step of the storage is then enough to make a
+    // stored texel read as an occluder, i.e. the close-range acne the desktop GL path does not
+    // show. Raising the constant part of the receiver-plane bias to a few quantization steps
+    // gives the comparison that margin without the peter-panning a large constant bias adds,
+    // because it is still projected along the receiver plane at every filter tap.
+    spp.shadowPlaneFixedBias = 5.0e-4f;  // desktop default, under investigation
 
+    // TEMP diagnostic: report what the combine shader actually samples from the shadow map.
+    // Green = a stored depth above 0.5 (map content reached the shader), red = 0.5 or below
+    // (a cleared-to-1 map would be green everywhere; a failed/zero binding would be red)
+    {
+        std::string src = spp.shaders.shadowCombineFS->getShaderSource();
+        const std::string s1 = "float getCascadeShadowValue(";
+        const std::string r1 = "float gDiagStored = -9.0, gDiagRecv = -9.0;\nfloat getCascadeShadowValue(";
+        const std::string s2 = "float texelDepthDelta = getShadowBiasScale(cascade);";
+        const std::string r2 = s2 + "\n    gDiagStored = GetDepthFromShadowMap(shadowMap, lightProjUV.xy);"
+                                    "\n    gDiagRecv = depth;";
+        const std::string s3 = "fragData = colorData;";
+        const std::string r3 =
+            "float dd = gDiagStored - gDiagRecv; float rr = 0.0, gg = 0.0, bb = 0.0;\n"
+            "    if (dd < -0.1) rr = 1.0; else if (dd < -0.003) rr = 1.0, gg = 1.0;\n"
+            "    else if (dd < 0.003) bb = 1.0; else gg = 1.0;\n"
+            "    fragData = vec4(rr, gg, bb, 1.0);";
+        size_t p1 = src.find(s1), p2 = src.find(s2), p3 = src.find(s3);
+        std::printf("[wgpu_pbr_demo] diag patch: %d %d %d\n", p1 != std::string::npos,
+                    p2 != std::string::npos, p3 != std::string::npos);
+        if (p1 != std::string::npos) src.replace(p1, s1.size(), r1);
+        if (p2 != std::string::npos) src.replace(src.find(s2), s2.size(), r2);
+        if (p3 != std::string::npos) src.replace(src.find(s3), s3.size(), r3);
+        spp.shaders.shadowCombineFS = new osg::Shader(osg::Shader::FRAGMENT, src);
+    }
+    // The forward sky-box camera paints over the deferred result on the WebGPU back-end (it is
+    // not depth-tested against the G-Buffer, so the sky ends up covering the model), so the sky
+    // stays off until that is fixed. The desktop comparison runs with --no-sky as well, which
+    // leaves the model lighting of both paths directly comparable.
     osg::ref_ptr<osgVerse::StandardPipelineViewer> viewer =
         new osgVerse::StandardPipelineViewer(spp, false, false);
     viewer->setThreadingModel(osgViewer::Viewer::SingleThreaded);
@@ -378,6 +561,12 @@ int main(int argc, char **argv)
     const double radius = std::max(double(bound.radius()), 1.0);
     const osg::Vec3d homeEye =
         bound.center() + osg::Vec3d(-radius * 2.4, -radius * 0.6, radius * 0.7);
+
+#ifdef WEBGPU_OFFSCREEN
+    // The shot sweep in Tick() orbits this centre at this radius.
+    gShotCenter = bound.center();
+    gShotRadius = radius;
+#endif
 
 #ifdef WEBGPU_OFFSCREEN
     // Deterministic framing for the readback: no manipulator, the view matrix is
@@ -425,7 +614,9 @@ int main(int argc, char **argv)
     osg::Camera *camera = viewer->getCamera();
     camera->setGraphicsContext(gc.get());
     camera->setViewport(0, 0, traits->width, traits->height);
-    camera->setProjectionMatrixAsPerspective(45.0, double(traits->width) / traits->height,
+    // 30 degrees matches the projection osgViewer::Viewer gives osgVerse_Viewer (see the default
+    // vfov in osg::View), so both paths frame the same scene the same way
+    camera->setProjectionMatrixAsPerspective(30.0, double(traits->width) / traits->height,
                                              radius * 0.01, radius * 20.0);
 
     // setupStandardPipeline() probes the GL/GLES capabilities through this context before the

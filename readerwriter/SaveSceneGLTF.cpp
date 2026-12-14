@@ -497,12 +497,31 @@ protected:
                 }
                 else if (hint == 0)
                 {   // Default to write image data directly
-                    if (image->isCompressed())  // assumed as DDS?
-                    {
-                        std::vector<unsigned char> data(image->data(), image->data() + image->getTotalSizeInBytes());
+                    int rawKtxSize = 0; bool isRawKtx = image->getUserValue("RawKtx2Size", rawKtxSize)
+                                                  && rawKtxSize > 0 && image->data();
+                    if (isRawKtx)
+                    {   // Image loaded with osgVerse::ReadKtx_PassThrough: data() is the original KTX payload
+                        std::vector<unsigned char> data(image->data(), image->data() + rawKtxSize);
                         NEW_BUFFER(bufferID, data, char, 0); gltfImage.bufferView = bufferID;
-                        gltfImage.mimeType = "image/dds"; gltfImage.as_is = true;
-                        if (ext != "dds") newExt = ".dds"; _withDDS = true;
+                        gltfImage.mimeType = "image/ktx2"; gltfImage.as_is = true;
+                        newExt = ".ktx"; _withKTX = true;
+                    }
+                    else if (image->isCompressed())
+                    {   // Block-compressed pixels have no container header; wrap them as KTX so
+                        // the loader can decode them again (a raw payload marked as image/dds
+                        // has neither a DDS header nor a registered reader)
+                        std::stringstream ktxOut(std::ios::in | std::ios::out | std::ios::binary);
+                        std::vector<osg::Image*> imageList(1, image);
+                        if (osgVerse::saveKtx2(ktxOut, false, NULL, imageList))
+                        {
+                            std::string data = ktxOut.str();
+                            NEW_BUFFER(bufferID, data, char, 0); gltfImage.bufferView = bufferID;
+                            gltfImage.mimeType = "image/ktx2"; gltfImage.as_is = true;
+                            newExt = ".ktx"; _withKTX = true;
+                        }
+                        else
+                            OSG_WARN << "[SaverGLTF] Failed to encode compressed image as KTX: "
+                                     << image->getFileName() << std::endl;
                     }
                     else
                     {   // use an internal encoder to write out the image

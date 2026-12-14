@@ -179,6 +179,10 @@ struct InputBridge
         ea->setX(x); ea->setY(y);
         ea->setXmin(0.0f); ea->setXmax(float(kWidth));
         ea->setYmin(0.0f); ea->setYmax(float(kHeight));
+        // y is already a bottom-left origin coordinate (see OnMouse), so the adapter has to be
+        // told that: with the default Y_INCREASING_DOWNWARDS, getYnormalized() negates it a
+        // second time and a drag moves the camera the wrong way vertically
+        ea->setMouseYOrientation(osgGA::GUIEventAdapter::Y_INCREASING_UPWARDS);
         ea->setButtonMask(mask);
         viewer->getEventQueue()->addEvent(ea);
     }
@@ -192,6 +196,7 @@ struct InputBridge
         ea->setX(x); ea->setY(y);
         ea->setXmin(0.0f); ea->setXmax(float(kWidth));
         ea->setYmin(0.0f); ea->setYmax(float(kHeight));
+        ea->setMouseYOrientation(osgGA::GUIEventAdapter::Y_INCREASING_UPWARDS);
         viewer->getEventQueue()->addEvent(ea);
     }
 };
