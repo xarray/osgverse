@@ -1551,6 +1551,107 @@ osgviewer D:/data/sample.gpkg.verse_gpkg -O "Layer=cities DumpJson=D:/tmp/out.js
   跑 7 个用例）；`osgVerse_Test_GPKG --file <gpkg> [--layer/--limit/--expect-vertices/--expect-bounds]`；
   设置 `VERSE_GPKG_TEST_FILE` 后再 configure，会把该用例以 `gpkg` 标签注册进 ctest。
 
+## WebGPU（gles-on-webgpu）延迟管线光照排查记录（2026-12-14）
+
+### 背景与目标
+- 目标：让 `wasm/wgpu_pbr_demo`（WebGPU/Gles-on-WebGPU 版 Sponza PBR 延迟管线）的光照/阴影效果
+  与桌面端 `osgVerse_Viewer --no-sky` 对齐。
+- 症状：WebGPU 版本屋顶/庭院等**朝上表面**出现青/绿色的块状“倒映天空”棋盘格（`compare_shot_4` 最明显），
+  整体偏暗；桌面端为干净的米色石材。
+
+### 复现/取证环境（headless，可复用）
+- 构建（offscreen 取证版）：`source /home/wangrui/Public/emsdk/emsdk_env.sh`；
+  `export PATH="$HOME/.nvm/versions/node/v26.0.0/bin:$PATH"`；
+  `cd build/wgpu_pbr_offscreen && rm -f out/osgVerse_WebGPUPbr.html out/osgVerse_WebGPUPbr.data && make`
+  —— **必须删 `.data`**，shader 是预载进 `.data` 的，否则改 shader 不生效。
+- 运行：`python3 wasm/run_webserver.py`（端口 8000，cwd=`build/wgpu_pbr_offscreen/out`）+
+  headless Chrome（`--headless=new --enable-unsafe-webgpu --use-angle=vulkan
+  --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-cdp-profile`）。
+- 抓图：`/tmp/cdp_grab2.mjs`（CDP 读 MEMFS 里的 PNG。`PAGE_URL`/`OUT_DIR`/`FILES`/`WAIT_MS` 环境变量）；
+  抓控制台：`/tmp/cdp_console.mjs`（`PAGE_URL`）。输出图默认 `/tmp/<dir>/shot_N.png`。
+- 页面 A/B 开关（`webgpu_pbr.cpp`，一个 build 即可切）：`?noao=1` 关 SSAO、`?nopost=1` 关
+  bloom/exposure/色调映射、`?noshadow=1` 关级联阴影。注意 **`nopost` 不是“仅直接光”**，它只是关掉
+  后处理，得到的是未色调映射的 HDR 近黑图，不能用作“直接光照”探针。
+
+### 已确认结论（重要，避免重复走弯路）
+1. `std_gbuffer.vert.glsl` 的 166 行 diff **纯粹是 CRLF→LF 换行符变化**，内容逐字节相同，排除。
+2. **G-Buffer 本身正常**：把 offscreen 调试网格指向 G-Buffer 四缓冲、从 shot-4 机位截图，
+   albedo（DiffuseMetallic）是正确的米色石材、法线也正常 ⇒ **青绿棋盘格问题出在 Lighting/IBL 阶段，
+   不是 G-Buffer 纹理或材质**。
+3. 光照主逻辑在 `assets/shaders/deferred/std_pbr_lighting.frag.glsl`：
+   `radianceOut`(直接光, 写 `ColorBuffer`) / `ambientDiffuse`(irradiance, 写 `IblAmbientBuffer`) /
+   `ambientSpecular`(prefiltered env, 写 `IblSpecularBuffer`)，最终由 ToneMapping stage 合成。
+4. **运行时 `StateSet::setDefine()` 改不动 Lighting 这个 WorkStage 的 shader**：已验证
+   `pipeline->getStage("Lighting")` 非空、`setDefine("VERSE_DEBUG_TERM","1")` 调用成功，页面控制台
+   也打印了 `dbg term=1, lighting stage=0x...`；但把 shader 内该 define 分支改成输出纯红，**截图仍不是红色**
+   ⇒ 该运行时 define 没有进入实际编译的 program。想临时改 shading 行为，**直接改 shader 源码 + 删 `.data` 重建**
+   最可靠（不要依赖运行时 setDefine）。
+
+### 当前状态与距离
+- 演示（`build/wgpu_pbr_wasm`、`wasm/wgpu_pbr_demo`）**可正常运行/可看**，未被我方诊断代码破坏；
+  遗留的只是“青绿块状平面”这一光照观感问题。
+- **未解决**：根因尚未定论，最强假设是 **`.ibl.rseq` 的 3 通道 (GL_RGB16F / GL_RGB) IBL 纹理在 WebGPU
+  下被映射成 `rgba16float`（`wgpu_format_table_autogen.cpp` 里 `R16G16B16_FLOAT → R16G16B16A16_FLOAT`，
+  走 `Initialize4ComponentData` 补 alpha=1）**，若 3→4 通道的逐像素重排没正确发生，采样会整体错位，
+  正好表现为“块状棋盘格”。次要假设：irradiance（index2，`GL_RGB8`）无 mipmap 却被
+  `createTexture2D` 的 `LINEAR_MIPMAP_LINEAR` 采样（`Utilities.cpp:1079`），导致采样未定义。
+- 距离：**根因定位约 80%，修复为 0%**。下一步只需做一个可判定的实验即可锁定：
+  1. 直接改 shader 源码，删 `.data` 重建，令 `radianceOut`/`ambientDiffuse`/`ambientSpecular` 各自单独输出
+     （并分别配纯红/绿/蓝），跑 `shot_4` 看青绿来自哪一项；
+  2. 若来自 ambient ⇒ 在 IBL 纹理创建处（`pipeline/PipelineStandard.cpp` 约 1137-1307）把 3 通道 IBL
+     图片转成 4 通道（`GL_RGBA16F`/`GL_RGBA`）再上传，或补齐 mipmap，再看是否消除。
+
+### 本文件相关改动（相对 HEAD，均非 TEMP）
+- `pipeline/LightModule.cpp`/`.h`：`__EMSCRIPTEN__` 下把光表按 `floatToHalf` 预转半精度上传（WebGPU 后端
+  把 `GL_FLOAT` 图像逐字节塞进 RGBA16F，不执行 Load32FTo16F 转换）。
+- `wasm/wgpu_pbr_demo/webgpu_pbr.cpp`：新增 `HasPageFlag`/`GetPageQuery` 页面开关，offscreen 抓图逻辑。
+
+### 调试工具（helpers/agent_tools/，跨平台）
+headless 抓图 / 抓控制台的常用流程已固化成 Node 脚本。**只依赖 Node ≥ 22**（自带全局 `fetch` /
+`WebSocket`，纯内置模块，不调用任何 POSIX 专属命令），因此 **Linux / macOS / Windows 通用**；参数一律
+用 `--xxx` 传（bash、PowerShell、cmd 写法一致，避免 `FOO=bar node ...` 这种平台差异）。
+
+- `launch_chrome.mjs`：按平台自动查找 Chrome/Chromium，以 `--headless=new --enable-unsafe-webgpu`
+  起一个带 CDP 端口（默认 9222）的**独立**实例；Linux 默认加 `--use-angle=vulkan`（Windows 走 D3D12、
+  macOS 走 Metal，即默认后端）；Linux root/容器下自动补 `--no-sandbox`。已在本机验证可复用已开实例。
+- `cdp_grab.mjs`：导航页面后把 Emscripten MEMFS 里的文件（如离屏渲染写出的 PNG）拉出来；
+  或 `--screenshot out.png` 截页面。
+- `cdp_console.mjs`：导航后打印页面 `console` 与浏览器 `log`；`--eval "<expr>"` 可在页面里求值。
+- `cdp_client.mjs`：上面几个脚本共用的 CDP 客户端。
+
+典型流程（bash 与 PowerShell 通用；服务用仓库自带的 `wasm/run_webserver.py`，它会加 COOP/COEP 头，
+pthreads/SharedArrayBuffer 需要它；**在目标 out 目录下启动，它 serve 当前工作目录**）：
+
+```
+# 1) 起本地服务（跨平台，Python3；需在含 .html/.wasm/.data 的目录内启动）
+python3 wasm/run_webserver.py                        # Windows: python wasm\run_webserver.py
+# 2) 起一个可被 CDP 控制的 headless Chrome（WebGPU）
+node helpers/agent_tools/launch_chrome.mjs --port 9222
+# 3) 抓离屏构建写出的图（MEMFS）
+node helpers/agent_tools/cdp_grab.mjs --url http://127.0.0.1:8000/osgVerse_WebGPUPbr.html \
+     --out work/shots --files shot_0.png,shot_4.png --wait 45000
+# 4) 看控制台日志 / 在页面里求值
+node helpers/agent_tools/cdp_console.mjs --url http://127.0.0.1:8000/osgVerse_WebGPUPbr.html --wait 12000
+node helpers/agent_tools/cdp_console.mjs --url http://127.0.0.1:8000/osgVerse_WebGPUPbr.html --eval "Module.FS.readdir('/')"
+```
+
+### 通用调试技巧（WebGPU / wasm 离线取证）
+1. **shader 改动必须删 `.data` 再重链**：`rm -f out/<x>.html out/<x>.data && make`，否则预载进 `.data`
+   的 shader 还是旧的（`wasm` 的 shader 是打包进 `.data` 的）。
+2. **延迟管线 WorkStage 的运行时 `StateSet::setDefine()` 改不动它的 shader**（本任务已实测）：
+   `getStage("Lighting")` 非空、`setDefine` 调用成功，但编译出的 program 没用上该 define。
+   要临时改变 shading 行为，**直接改 shader 源码**最可靠。
+3. 判断“某个渲染项对不对”，最省事的办法是把调试用屏幕四边形指向该 stage 的 buffer
+   （`pipeline->getStage("X")->getBufferTexture("Y")`，配 `std_common_quad` 铺满屏）再截图；
+   **不要**靠后处理开关判断光照项——`?nopost` 会连带关掉色调映射，得到的是未映射的 HDR 近黑图，极易误判。
+4. `Runtime.enable` / `Log.enable` 会**回放附加客户端之前**已产生的日志，别把上一轮导航的日志当成本轮新增。
+5. 抓图等待时间要覆盖“预热帧数 + 机位×每机位帧数”；离屏构建跑完机位扫描会自动
+   `emscripten_cancel_main_loop()`（本例 6 机位共约 48 帧，2048 级联阴影下约 40–60s）。
+6. 离屏构建走 EGL pbuffer（`GraphicsWindowWGPU::setOffscreen(true)`），`Page.captureScreenshot`
+   抓到的 canvas 往往是空白——要拿渲染结果请走 **MEMFS 读取**（`cdp_grab.mjs --files ...`）。
+7. 若 `[log.*]` 里出现 WebGPU adapter/device 请求失败，通常是环境没有可用 GPU/Vulkan（CI、无显卡容器）；
+   先解决适配器再谈渲染差异。
+
 ## Contributing
 
 When contributing:
