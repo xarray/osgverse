@@ -29,6 +29,238 @@
 #include "stb/stb_image_write.h"
 #include "SaveSceneGLTF.h"
 #include "Utilities.h"
+#include "pipeline/ImageCheck.h"
+
+static inline unsigned char expandToByte5(int v) { return (unsigned char)((v << 3) | (v >> 2)); }
+static inline unsigned char expandToByte6(int v) { return (unsigned char)((v << 2) | (v >> 4)); }
+
+static void decodeS3TCColorBlock(const unsigned char* src, bool force4Color,
+                                 unsigned char out[16][4], bool allowAlpha1)
+{
+    unsigned short c0 = (unsigned short)(src[0] | (src[1] << 8));
+    unsigned short c1 = (unsigned short)(src[2] | (src[3] << 8));
+    unsigned char r[4], g[4], b[4], a[4];
+    r[0] = expandToByte5((c0 >> 11) & 0x1F); g[0] = expandToByte6((c0 >> 5) & 0x3F);
+    b[0] = expandToByte5(c0 & 0x1F); a[0] = 255;
+    r[1] = expandToByte5((c1 >> 11) & 0x1F); g[1] = expandToByte6((c1 >> 5) & 0x3F);
+    b[1] = expandToByte5(c1 & 0x1F); a[1] = 255;
+    if (force4Color || c0 > c1)
+    {
+        r[2] = (unsigned char)((2 * r[0] + r[1]) / 3); g[2] = (unsigned char)((2 * g[0] + g[1]) / 3);
+        b[2] = (unsigned char)((2 * b[0] + b[1]) / 3); a[2] = 255;
+        r[3] = (unsigned char)((r[0] + 2 * r[1]) / 3); g[3] = (unsigned char)((g[0] + 2 * g[1]) / 3);
+        b[3] = (unsigned char)((b[0] + 2 * b[1]) / 3); a[3] = 255;
+    }
+    else
+    {
+        r[2] = (unsigned char)((r[0] + r[1]) / 2); g[2] = (unsigned char)((g[0] + g[1]) / 2);
+        b[2] = (unsigned char)((b[0] + b[1]) / 2); a[2] = 255;
+        r[3] = g[3] = b[3] = 0; a[3] = allowAlpha1 ? 0 : 255;
+    }
+
+    unsigned int bits = src[4] | (src[5] << 8) | (src[6] << 16) | (src[7] << 24);
+    for (int i = 0; i < 16; ++i)
+    {
+        int idx = (bits >> (i * 2)) & 3;
+        out[i][0] = r[idx]; out[i][1] = g[idx]; out[i][2] = b[idx]; out[i][3] = a[idx];
+    }
+}
+
+static void decodeS3TCAlphaBlock5(const unsigned char* src, unsigned char out[16])
+{
+    unsigned char a0 = src[0], a1 = src[1], table[8];
+    table[0] = a0; table[1] = a1;
+    if (a0 > a1)
+    {
+        for (int i = 0; i < 6; ++i)
+            table[i + 2] = (unsigned char)(((6 - i) * a0 + (i + 1) * a1) / 7);
+    }
+    else
+    {
+        for (int i = 0; i < 4; ++i)
+            table[i + 2] = (unsigned char)(((4 - i) * a0 + (i + 1) * a1) / 5);
+        table[6] = 0; table[7] = 255;
+    }
+
+    unsigned long long bits = 0;
+    for (int i = 0; i < 6; ++i) bits |= ((unsigned long long)src[2 + i]) << (i * 8);
+    for (int i = 0; i < 16; ++i) out[i] = table[(bits >> (i * 3)) & 7];
+}
+
+static void decodeS3TCAlphaBlock3(const unsigned char* src, unsigned char out[16])
+{
+    for (int i = 0; i < 16; ++i)
+    {
+        unsigned char v = (i & 1) ? (src[i / 2] >> 4) : (src[i / 2] & 0x0F);
+        out[i] = (unsigned char)(v * 17);
+    }
+}
+
+static void decodeS3TCLevel(int kind, bool alpha1, const unsigned char* in,
+                            int w, int h, unsigned char* out)
+{
+    int bw = (w + 3) / 4, bh = (h + 3) / 4;
+    size_t blockSize = (kind == 1) ? 8 : 16;
+    for (int by = 0; by < bh; ++by)
+    {
+        for (int bx = 0; bx < bw; ++bx)
+        {
+            const unsigned char* block = in + ((size_t)by * bw + bx) * blockSize;
+            unsigned char color[16][4], alpha[16];
+            if (kind == 1)
+                decodeS3TCColorBlock(block, false, color, alpha1);
+            else
+            {
+                if (kind == 3) decodeS3TCAlphaBlock3(block, alpha);
+                else decodeS3TCAlphaBlock5(block, alpha);
+                decodeS3TCColorBlock(block + 8, true, color, true);
+                for (int i = 0; i < 16; ++i) color[i][3] = alpha[i];
+            }
+
+            for (int py = 0; py < 4 && by * 4 + py < h; ++py)
+            {
+                for (int px = 0; px < 4 && bx * 4 + px < w; ++px)
+                {
+                    unsigned char* p = out + ((size_t)(by * 4 + py) * w + bx * 4 + px) * 4;
+                    const unsigned char* c = color[py * 4 + px];
+                    p[0] = c[0]; p[1] = c[1]; p[2] = c[2]; p[3] = c[3];
+                }
+            }
+        }
+    }
+}
+
+/* Decode all mip levels of a block-compressed S3TC image (DXT1/3/5) into an RGBA8 image
+   so it can be re-encoded as KTX2 + Basis Universal for standard glTF viewers. Keeping
+   the mip chain matters: glTF samplers use mipmap filtering, and glGenerateMipmap cannot
+   generate mips for block-compressed textures. */
+static osg::Image* decodeS3TCImage(const osg::Image& src)
+{
+    GLenum fmt = (GLenum)src.getInternalTextureFormat();
+    int kind = 0; bool srgb = false, alpha1 = false;
+    switch (fmt)
+    {
+    case GL_COMPRESSED_RGB_S3TC_DXT1_EXT: kind = 1; break;
+    case GL_COMPRESSED_SRGB_S3TC_DXT1_EXT: kind = 1; srgb = true; break;
+    case GL_COMPRESSED_RGBA_S3TC_DXT1_EXT: kind = 1; alpha1 = true; break;
+    case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT: kind = 1; alpha1 = true; srgb = true; break;
+    case GL_COMPRESSED_RGBA_S3TC_DXT3_EXT: kind = 3; break;
+    case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT: kind = 3; srgb = true; break;
+    case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT: kind = 5; break;
+    case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT: kind = 5; srgb = true; break;
+    default: return NULL;
+    }
+
+    int w = src.s(), h = src.t();
+    if (w < 1 || h < 1 || !src.data()) return NULL;
+    size_t blockSize = (kind == 1) ? 8 : 16, srcTotal = (size_t)src.getTotalDataSize();
+    unsigned int numLevels = src.getNumMipmapLevels();
+    osg::Image::MipmapDataType offsets;
+    std::vector<int> levelW, levelH; std::vector<size_t> levelOffsets;
+    size_t total = 0;
+    for (unsigned int i = 0; i < numLevels; ++i)
+    {
+        int lw = std::max(1, w >> i), lh = std::max(1, h >> i);
+        size_t need = (size_t)((lw + 3) / 4) * ((lh + 3) / 4) * blockSize;
+        size_t off = (i == 0) ? 0 : (size_t)src.getMipmapOffset(i);
+        if (off + need > srcTotal) break;
+        if (i > 0) offsets.push_back((unsigned int)total);
+        levelW.push_back(lw); levelH.push_back(lh); levelOffsets.push_back(off);
+        total += (size_t)lw * lh * 4;
+    }
+    if (levelW.empty()) return NULL;
+
+    osg::ref_ptr<osg::Image> dst = new osg::Image;
+    unsigned char* buffer = new unsigned char[total];
+    dst->setImage(w, h, 1, GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE, buffer,
+                  osg::Image::USE_NEW_DELETE, 1);
+    dst->setInternalTextureFormat(srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8);
+    if (levelW.size() > 1) dst->setMipmapLevels(offsets);
+    for (size_t i = 0; i < levelW.size(); ++i)
+        decodeS3TCLevel(kind, alpha1, src.data() + levelOffsets[i],
+                        levelW[i], levelH[i], dst->getMipmapData((unsigned int)i));
+    return dst.release();
+}
+
+static osg::Image* convertToRGBAImage(const osg::Image& image)
+{
+    if (image.isCompressed()) return decodeS3TCImage(image);
+
+    unsigned int comps = osg::Image::computeNumComponents(image.getPixelFormat());
+    int w = image.s(), h = image.t();
+    if (!image.data() || image.getDataType() != GL_UNSIGNED_BYTE ||
+        w < 1 || h < 1 || comps < 3 || comps > 4) return NULL;
+
+    size_t srcTotal = (size_t)image.getTotalDataSize();
+    unsigned int numLevels = image.getNumMipmapLevels();
+    osg::Image::MipmapDataType offsets;
+    std::vector<int> levelW, levelH; std::vector<size_t> levelOffsets;
+    size_t total = 0;
+    for (unsigned int i = 0; i < numLevels; ++i)
+    {
+        int lw = std::max(1, w >> i), lh = std::max(1, h >> i);
+        size_t need = (size_t)lw * lh * comps;
+        size_t off = (i == 0) ? 0 : (size_t)image.getMipmapOffset(i);
+        if (off + need > srcTotal) break;
+        if (i > 0) offsets.push_back((unsigned int)total);
+        levelW.push_back(lw); levelH.push_back(lh); levelOffsets.push_back(off);
+        total += (size_t)lw * lh * 4;
+    }
+    if (levelW.empty()) return NULL;
+
+    osg::ref_ptr<osg::Image> dst = new osg::Image;
+    unsigned char* buffer = new unsigned char[total];
+    dst->setImage(w, h, 1, GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE, buffer,
+                  osg::Image::USE_NEW_DELETE, 1);
+    GLint internalFmt = image.getInternalTextureFormat();
+    bool srgb = (internalFmt == GL_SRGB8 || internalFmt == GL_SRGB8_ALPHA8);
+    dst->setInternalTextureFormat(srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8);
+    if (levelW.size() > 1) dst->setMipmapLevels(offsets);
+    for (size_t i = 0; i < levelW.size(); ++i)
+    {
+        const unsigned char* in = image.data() + levelOffsets[i];
+        unsigned char* out = dst->getMipmapData((unsigned int)i);
+        size_t count = (size_t)levelW[i] * levelH[i];
+        for (size_t p = 0; p < count; ++p)
+        {
+            out[p * 4 + 0] = in[p * comps + 0]; out[p * 4 + 1] = in[p * comps + 1];
+            out[p * 4 + 2] = in[p * comps + 2]; out[p * 4 + 3] = (comps == 4) ? in[p * comps + 3] : 255;
+        }
+    }
+    return dst.release();
+}
+
+/* Encode an image as KTX2 with UASTC Basis Universal data, which is what the glTF
+   KHR_texture_basisu extension requires (KTX1 payloads are not valid there). */
+static bool encodeImageAsKtx2Basis(const osg::Image& image, std::string& ktxData)
+{
+    osg::ref_ptr<osg::Image> source = convertToRGBAImage(image);
+    if (!source.valid()) return false;
+
+    osg::ref_ptr<osgDB::Options> options = new osgDB::Options;
+    options->setPluginStringData("UseBASISU", "1");
+    options->setPluginStringData("UseUASTC", "1");
+    options->setPluginStringData("ThreadCount", "4");
+    std::vector<osg::Image*> imageList(1, source.get());
+    std::stringstream ktxOut(std::ios::in | std::ios::out | std::ios::binary);
+    if (!osgVerse::saveKtx2(ktxOut, false, options.get(), imageList)) return false;
+    ktxData = ktxOut.str();
+    return !ktxData.empty();
+}
+
+static bool isKtx2Payload(const unsigned char* data, size_t size)
+{
+    static const unsigned char ktx2Id[12] =
+        { 0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n' };
+    return data != NULL && size >= 48 && memcmp(data, ktx2Id, 12) == 0;
+}
+
+static bool isBasisKtx2Payload(const unsigned char* data, size_t size)
+{
+    if (!isKtx2Payload(data, size)) return false;
+    unsigned int vkFormat = data[12] | (data[13] << 8) | (data[14] << 16) | ((unsigned int)data[15] << 24);
+    return vkFormat == 0;  // ETC1S / UASTC both leave vkFormat undefined
+}
 
 class GltfSceneWriter : public osgVerse::NodeVisitorEx
 {
@@ -55,7 +287,8 @@ public:
     GltfSceneWriter(tinygltf::Model* m, const std::string& dir, const std::string& imgHint, bool yUp,
                     bool useMeshOpt = false)
     :   osgVerse::NodeVisitorEx(), _model(m), _folder(dir), _imageHint(imgHint),
-        _withKTX(false), _withDDS(false), _withWEBP(false), _useMeshOpt(useMeshOpt)
+        _withKTX(false), _withDDS(false), _withWEBP(false), _useMeshOpt(useMeshOpt),
+        _currentStateSet(NULL)
     { if (yUp) pushMatrix(osg::Matrix::rotate(osg::Z_AXIS, osg::Y_AXIS)); }
 
     /** Replace one bufferView's payload with meshopt-compressed bytes and attach the EXT object */
@@ -279,19 +512,37 @@ public:
             if (uv0ID >= 0) primitive.attributes["TEXCOORD_0"] = uv0ID;
             if (uv1ID >= 0) primitive.attributes["TEXCOORD_1"] = uv1ID;
             if (indexID >= 0) primitive.indices = indexID;
-            if (!_model->materials.empty())
-                primitive.material = (int)_model->materials.size() - 1;
+            // Bind this primitive to the material of its own StateSet. Using the last
+            // created material breaks as soon as several geometries share a material
+            // (all following geometries would reference whichever material was created last).
+            int materialID = -1; osg::StateSet* materialSS = geometry.getStateSet();
+            if (materialSS && _statesets.find(materialSS) != _statesets.end())
+                materialID = _statesets[materialSS];
+            if (materialID < 0)
+            {
+                for (int i = (int)_stateSetStack.size() - 1; i >= 0; --i)
+                {
+                    osg::StateSet* ss2 = _stateSetStack[i];
+                    if (ss2 && _statesets.find(ss2) != _statesets.end())
+                    { materialID = _statesets[ss2]; break; }
+                }
+            }
+            if (materialID >= 0) primitive.material = materialID;
+            else if (!_model->materials.empty()) primitive.material = (int)_model->materials.size() - 1;
         }
     }
 
     virtual void apply(osg::Node* node, osg::Drawable* drawable, osg::StateSet& ss)
     {
+        osg::StateSet* prev = _currentStateSet; _currentStateSet = &ss;
         osgVerse::NodeVisitorEx::apply(node, drawable, ss);
+        _currentStateSet = prev;
     }
 
     virtual void apply(osg::Node* node, osg::Drawable* drawable, osg::Texture* tex, int unit)
     {
-        osg::StateSet* ss = (tex->getNumParents() > 0) ? tex->getParent(0) : NULL;
+        osg::StateSet* ss = _currentStateSet ? _currentStateSet
+                           : ((tex->getNumParents() > 0) ? tex->getParent(0) : NULL);
         unsigned int mtlIndex = 0; if (!ss || dynamic_cast<osg::Texture2D*>(tex) == NULL) return;
         if (_statesets.find(ss) == _statesets.end())
         {
@@ -464,6 +715,7 @@ protected:
 
                 if (hint == 1)
                 {
+                    std::string payload;
                     std::string fullPath = osgDB::findDataFile(image->getFileName());
                     if (fullPath.empty() == false)
                     {   // Find external file and write its content into GLTF image
@@ -472,10 +724,7 @@ protected:
                         {
                             infile.seekg(0, std::ios::end); fileSize = infile.tellg(); infile.seekg(0, std::ios::beg);
                             if (fileSize > 0)
-                            {
-                                std::string data; data.resize(fileSize); infile.read(&data[0], fileSize);
-                                NEW_BUFFER(bufferID, data, char, 0); gltfImage.bufferView = bufferID;
-                            }
+                            { payload.resize(fileSize); infile.read(&payload[0], fileSize); }
                             infile.close();
                         }
                     }
@@ -485,15 +734,33 @@ protected:
                         if (writer)
                         {
                             std::stringstream outputStream; writer->writeImage(*image, outputStream);
-                            std::string data(outputStream.str()); fileSize = data.size();
-                            NEW_BUFFER(bufferID, data, char, 0); gltfImage.bufferView = bufferID;
+                            payload = outputStream.str(); fileSize = payload.size();
                         }
                     }
 
                     gltfImage.mimeType = "image/" + ext; gltfImage.as_is = true;
-                    if (ext.find("ktx") != std::string::npos) { gltfImage.mimeType = "image/ktx2"; _withKTX = true; }
+                    if (ext.find("ktx") != std::string::npos)
+                    {
+                        gltfImage.mimeType = "image/ktx2"; _withKTX = true;
+                        if (!isBasisKtx2Payload((const unsigned char*)payload.data(), payload.size()))
+                        {   // KTX1 / non-Basis KTX2 is not valid for KHR_texture_basisu
+                            std::string converted;
+                            if (!payload.empty())
+                            {
+                                std::stringstream ktxIn(std::ios::in | std::ios::out | std::ios::binary);
+                                ktxIn.write(payload.data(), payload.size());
+                                std::vector<osg::ref_ptr<osg::Image>> imageList = osgVerse::loadKtx2(ktxIn, NULL);
+                                if (!imageList.empty() && imageList[0].valid())
+                                    encodeImageAsKtx2Basis(*imageList[0], converted);
+                            }
+                            if (converted.empty()) encodeImageAsKtx2Basis(*image, converted);
+                            if (!converted.empty()) payload.swap(converted);
+                        }
+                    }
                     else if (ext.find("webp") != std::string::npos) { gltfImage.mimeType = "image/webp"; _withWEBP = true; }
                     else if (ext.find("verse_") == 0) gltfImage.mimeType = "image/" + ext.substr(6);  // remove "verse_"
+                    if (!payload.empty())
+                    { NEW_BUFFER(bufferID, payload, char, 0); gltfImage.bufferView = bufferID; }
                 }
                 else if (hint == 0)
                 {   // Default to write image data directly
@@ -501,23 +768,41 @@ protected:
                                                   && rawKtxSize > 0 && image->data();
                     if (isRawKtx)
                     {   // Image loaded with osgVerse::ReadKtx_PassThrough: data() is the original KTX payload
-                        std::vector<unsigned char> data(image->data(), image->data() + rawKtxSize);
+                        const unsigned char* raw = image->data(); std::string data;
+                        if (isBasisKtx2Payload(raw, (size_t)rawKtxSize))
+                            data.assign((const char*)raw, (size_t)rawKtxSize);  // already standard KTX2
+                        else
+                        {
+                            // KTX1 (or non-Basis KTX2) is not valid for KHR_texture_basisu:
+                            // decode it and repack as KTX2 + Basis Universal.
+                            std::stringstream ktxIn(std::ios::in | std::ios::out | std::ios::binary);
+                            ktxIn.write((const char*)raw, rawKtxSize);
+                            std::vector<osg::ref_ptr<osg::Image>> imageList = osgVerse::loadKtx2(ktxIn, NULL);
+                            if (imageList.empty() || !imageList[0].valid() ||
+                                !encodeImageAsKtx2Basis(*imageList[0], data))
+                                data.assign((const char*)raw, (size_t)rawKtxSize);
+                        }
                         NEW_BUFFER(bufferID, data, char, 0); gltfImage.bufferView = bufferID;
                         gltfImage.mimeType = "image/ktx2"; gltfImage.as_is = true;
-                        newExt = ".ktx"; _withKTX = true;
+                        newExt = ".ktx2"; _withKTX = true;
                     }
                     else if (image->isCompressed())
-                    {   // Block-compressed pixels have no container header; wrap them as KTX so
-                        // the loader can decode them again (a raw payload marked as image/dds
-                        // has neither a DDS header nor a registered reader)
-                        std::stringstream ktxOut(std::ios::in | std::ios::out | std::ios::binary);
-                        std::vector<osg::Image*> imageList(1, image);
-                        if (osgVerse::saveKtx2(ktxOut, false, NULL, imageList))
+                    {   // KHR_texture_basisu requires a KTX2 container with Basis Universal data;
+                        // a block-compressed image has no header at all, so decode it and encode
+                        // as UASTC KTX2 for standard glTF viewers.
+                        std::string data; bool converted = encodeImageAsKtx2Basis(*image, data);
+                        if (!converted)
+                        {   // Fallback for formats without a CPU decoder: wrap as KTX1 for osgVerse
+                            std::stringstream ktxOut(std::ios::in | std::ios::out | std::ios::binary);
+                            std::vector<osg::Image*> imageList(1, image);
+                            if (osgVerse::saveKtx2(ktxOut, false, NULL, imageList))
+                            { data = ktxOut.str(); converted = !data.empty(); }
+                        }
+                        if (converted)
                         {
-                            std::string data = ktxOut.str();
                             NEW_BUFFER(bufferID, data, char, 0); gltfImage.bufferView = bufferID;
                             gltfImage.mimeType = "image/ktx2"; gltfImage.as_is = true;
-                            newExt = ".ktx"; _withKTX = true;
+                            newExt = ".ktx2"; _withKTX = true;
                         }
                         else
                             OSG_WARN << "[SaverGLTF] Failed to encode compressed image as KTX: "
@@ -578,6 +863,7 @@ protected:
     std::vector<std::string> _extraStringList;
     tinygltf::Model* _model;
     tinygltf::Scene _scene;
+    osg::StateSet* _currentStateSet;
     std::string _folder, _imageHint;
     bool _withKTX, _withDDS, _withWEBP, _useMeshOpt, _withMeshOpt;
 };
