@@ -60,6 +60,14 @@ if [ ! -d "../OpenSceneGraph" ]; then
     fi
 fi
 
+# Initialize osgVerse's own submodules (e.g. helpers/bim_reader and its nested
+# third_party/flatbuffers, glm, cdt). Without these the BIM plugins fail with
+# 'flatbuffers/flatbuffers.h: No such file or directory'.
+if [ -f .gitmodules ] && [ -d .git ]; then
+    echo "Initializing osgVerse submodules..."
+    git submodule update --init --recursive
+fi
+
 # Check for Emscripten/NDK location
 QuietModeString="$1"
 case "$QuietModeString" in

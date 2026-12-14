@@ -62,6 +62,16 @@ if not exist %OpenSceneGraphRoot%\ (
     )
 )
 
+:: Initialize osgVerse's own submodules (e.g. helpers/bim_reader and its nested
+:: third_party/flatbuffers, glm, cdt). Without these the BIM plugins fail with
+:: 'flatbuffers/flatbuffers.h: No such file or directory'.
+if exist "%CurrentDir%\.gitmodules" (
+    if exist "%CurrentDir%\.git" (
+        echo Initializing osgVerse submodules...
+        git submodule update --init --recursive
+    )
+)
+
 if "!QuietMode!"=="1" (goto postsel)
 echo How do you like to compile OSG and osgVerse?
 echo -----------------------------------
