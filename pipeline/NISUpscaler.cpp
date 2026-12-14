@@ -508,6 +508,7 @@ void main()
         osg::Geometry* quad = osg::createTexturedQuadGeometry(
             osg::Vec3(0.0f, 0.0f, 0.0f), osg::Vec3(1.0f, 0.0f, 0.0f), osg::Vec3(0.0f, 1.0f, 0.0f));
         quad->setName("osgVerse::NISOutputQuad");
+        osgVerse::promoteIndicesTo16Bit(quad);  // avoids a per-draw index readback on WebGPU
         osg::Vec4Array* colors = new osg::Vec4Array;
         colors->push_back(osg::Vec4(1.0f, 1.0f, 1.0f, 1.0f));
         quad->setColorArray(colors, osg::Array::BIND_OVERALL);

@@ -166,8 +166,8 @@ TARGET_LINK_OPTIONS(osgVerse_WebGPUPbr PRIVATE
     "--preload-file=${OSGVERSE_SRC}/assets/skyboxes/barcelona.ibl.rseq@assets/skyboxes/barcelona.ibl.rseq"
     "--use-port=emdawnwebgpu"
     "-sASYNCIFY"
-    # Shader compilation and pipeline creation wait on the browser from deep
-    # inside OSG's draw traversal, so the default 4KB asyncify stack is not
+    # A WebGPU wait (for example a buffer read-back) can still be reached from
+    # deep inside OSG's draw traversal, so the default 4KB asyncify stack is not
     # enough: it overflows and the wasm module traps with "unreachable".
     "-sASYNCIFY_STACK_SIZE=1048576"
     "-sALLOW_MEMORY_GROWTH"

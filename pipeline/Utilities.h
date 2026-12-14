@@ -269,6 +269,14 @@ namespace osgVerse
     extern void applyTextureAttributeAndModes(osg::StateSet* ss, int unit, osg::Texture* tex,
                                               int values = osg::StateAttribute::ON);
 
+    /** Replace every 8-bit index primitive set of a geometry with an equivalent 16-bit one.
+        OSG builds many primitives with 8-bit indices (osg::createTexturedQuadGeometry() does), and
+        WebGPU has no 8-bit index format: gles-on-webgpu widens such indices on the CPU after
+        reading them back from the GPU, and each readback suspends the Emscripten/Asyncify frame
+        that is drawing them. For a quad that is drawn every frame this round trip repeats forever,
+        so carrying the same indices as 16-bit removes it. Returns true if anything was changed. */
+    extern bool promoteIndicesTo16Bit(osg::Geometry* geom);
+
     /** Create a XOY quad, often for screen-rendering use */
     extern osg::Geode* createScreenQuad(const osg::Vec3& corner, float width, float height,
                                         const osg::Vec4& uvRange);

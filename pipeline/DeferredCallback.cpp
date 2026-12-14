@@ -507,6 +507,10 @@ namespace osgVerse
         geometry = osg::createTexturedQuadGeometry(
             osg::Vec3(), osg::Vec3(1.0f, 0.0f, 0.0f), osg::Vec3(0.0f, 1.0, 0.0f));
         geometry->setUseDisplayList(false); geometry->setUseVertexBufferObjects(true);
+        // This quad is drawn by every pipeline stage on every frame; carrying 16-bit indices keeps
+        // WebGPU from reading the 8-bit ones back from the GPU before each draw (see
+        // osgVerse::promoteIndicesTo16Bit)
+        osgVerse::promoteIndicesTo16Bit(geometry.get());
 
         if (texIn) osgVerse::applyTextureAttributeAndModes(geometry->getOrCreateStateSet(), unit, texIn);
 #if !defined(OSG_GLES2_AVAILABLE) && !defined(OSG_GLES3_AVAILABLE) && !defined(OSG_GL3_AVAILABLE)

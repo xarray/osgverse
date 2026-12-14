@@ -1105,12 +1105,31 @@ namespace osgVerse
 #endif
     }
 
+    bool promoteIndicesTo16Bit(osg::Geometry* geom)
+    {
+        bool changed = false;
+        if (geom == NULL) return changed;
+        for (unsigned int i = 0; i < geom->getNumPrimitiveSets(); ++i)
+        {
+            const osg::DrawElementsUByte* oldElems =
+                dynamic_cast<const osg::DrawElementsUByte*>(geom->getPrimitiveSet(i));
+            if (oldElems == NULL) continue;
+            osg::ref_ptr<osg::DrawElementsUShort> elems = new osg::DrawElementsUShort(
+                oldElems->getMode(), oldElems->begin(), oldElems->end());
+            geom->setPrimitiveSet(i, elems.get());
+            changed = true;
+        }
+        return changed;
+    }
+
     osg::Geode* createScreenQuad(const osg::Vec3& corner, float width, float height, const osg::Vec4& uvRange)
     {
         osg::Geometry* geom = osg::createTexturedQuadGeometry(
             corner, osg::Vec3(width, 0.0f, 0.0f), osg::Vec3(0.0f, height, 0.0f),
             uvRange[0], uvRange[1], uvRange[2], uvRange[3]);
         geom->setUseDisplayList(false); geom->setUseVertexBufferObjects(true);
+        promoteIndicesTo16Bit(geom);  // see the note above: avoids a per-draw readback on WebGPU
+
         osg::ref_ptr<osg::Geode> quad = new osg::Geode;
         quad->addDrawable(geom);
 
