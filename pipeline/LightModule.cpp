@@ -4,9 +4,49 @@
 #include <osgUtil/UpdateVisitor>
 #include <iostream>
 #include <cmath>
+#include <cstring>
 #include "LightModule.h"
 #include "ShadowModule.h"
 #include "Utilities.h"
+
+namespace
+{
+    // IEEE-754 binary32 -> binary16 (round to nearest even). The light table is uploaded as
+    // already-converted half floats on the WebGPU path, where the driver copies a GL_FLOAT image
+    // verbatim into the GL_RGBA16F texture instead of converting it (see LightModule::LightModule).
+    inline unsigned short floatToHalf(float value)
+    {
+        unsigned int bits = 0; memcpy(&bits, &value, sizeof(bits));
+        unsigned int sign = (bits >> 16) & 0x8000u;
+        int exponent = (int)((bits >> 23) & 0xFFu) - 127;
+        unsigned int mantissa = bits & 0x7FFFFFu;
+
+        if (exponent > 15) return (unsigned short)(sign | 0x7C00u);        // overflow -> Inf
+        if (exponent < -14)                                                // subnormal or zero
+        {
+            if (exponent < -24) return (unsigned short)sign;               // too small -> 0
+            mantissa |= 0x800000u;
+            unsigned int shift = (unsigned int)(-14 - exponent) + 13;
+            unsigned int half = mantissa >> shift;
+            unsigned int rest = mantissa & ((1u << shift) - 1u);
+            unsigned int midway = 1u << (shift - 1u);
+            if (rest > midway || (rest == midway && (half & 1u))) ++half;
+            return (unsigned short)(sign | half);
+        }
+        unsigned int half = mantissa >> 13;                                // 10-bit mantissa
+        unsigned int rest = mantissa & 0x1FFFu;
+        if (rest > 0x1000u || (rest == 0x1000u && (half & 1u)))
+        {
+            ++half;
+            if (half == 0x400u)
+            {
+                half = 0u; ++exponent;
+                if (exponent > 15) return (unsigned short)(sign | 0x7C00u);
+            }
+        }
+        return (unsigned short)(sign | ((unsigned int)(exponent + 15) << 10) | half);
+    }
+}
 
 namespace osgVerse
 {
@@ -29,21 +69,31 @@ namespace osgVerse
         _parameterImage->allocateImage(1024, 4, 1, GL_RGBA, GL_FLOAT);
 #if defined(VERSE_EMBEDDED_GLES2)
         _parameterImage->setInternalTextureFormat(GL_RGBA);
-#elif defined(__EMSCRIPTEN__)
-        // The WebGPU backend cannot sample rgba32float through an ordinary sampler2D (the format
-        // is not filterable in WebGPU, and the sampler2D path is the only one left there since
-        // samplerBuffer is unavailable), so the table has to be 16F. The values it carries are
-        // colours, positions and ranges, which fit in half precision.
-        _parameterImage->setInternalTextureFormat(
-            g_disableTextureBuffer ? GL_RGBA16F_ARB : GL_RGBA32F_ARB);
 #else
         _parameterImage->setInternalTextureFormat(GL_RGBA32F_ARB);
 #endif
         // Row 3 is reserved for future use, so keep it clean from the very beginning
         memset(_parameterImage->data(), 0, _parameterImage->getTotalSizeInBytes());
 
+        // The WebGPU backend cannot sample rgba32float through an ordinary sampler2D (the format
+        // is not filterable in WebGPU, and samplerBuffer / the TBO path is unavailable there), so
+        // the table has to be 16F. It also uploads a GL_FLOAT image with a raw byte copy instead
+        // of converting it to half (the Load32FTo16F step is not run), which would leave the 16F
+        // texture holding reinterpreted float bits: colours, positions and ranges would all be
+        // garbage. Convert to half on the CPU and upload the table as GL_HALF_FLOAT instead - the
+        // backend's byte copy is then exact, whatever it does
         _parameterTex = new osg::Texture2D;
-        _parameterTex->setImage(_parameterImage.get());
+#if defined(__EMSCRIPTEN__)
+        if (g_disableTextureBuffer)
+        {
+            _parameterImageHalf = new osg::Image;
+            _parameterImageHalf->allocateImage(1024, 4, 1, GL_RGBA, GL_HALF_FLOAT);
+            _parameterImageHalf->setInternalTextureFormat(GL_RGBA16F_ARB);
+            memset(_parameterImageHalf->data(), 0, _parameterImageHalf->getTotalSizeInBytes());
+        }
+#endif
+        _parameterTex->setImage(_parameterImageHalf.valid() ? _parameterImageHalf.get()
+                                                            : _parameterImage.get());
         _parameterTex->setFilter(osg::Texture::MIN_FILTER, osg::Texture::NEAREST);
         _parameterTex->setFilter(osg::Texture::MAG_FILTER, osg::Texture::NEAREST);
         _parameterTex->setWrap(osg::Texture::WRAP_S, osg::Texture::CLAMP_TO_BORDER);
@@ -203,7 +253,19 @@ namespace osgVerse
                 osg::Vec4f((float)vsmLayer, (float)vsmFlags, (float)vsmMaxLevel, vsmSoftness);
         }
         _lightNumber->set(osg::Vec2((float)numData, (float)_maxLightsInPass));
+
         _parameterImage->dirty();
+
+        // The half-precision copy uploaded on the WebGPU path is rebuilt from the table every
+        // frame (see LightModule::LightModule): the backend expects data already in half, because
+        // it copies a GL_FLOAT image into the GL_RGBA16F texture verbatim instead of converting it
+        if (_parameterImageHalf.valid())
+        {
+            const float* src = (const float*)_parameterImage->data();
+            unsigned short* dst = (unsigned short*)_parameterImageHalf->data();
+            for (int k = 0; k < 1024 * 4 * 4; ++k) dst[k] = floatToHalf(src[k]);
+            _parameterImageHalf->dirty();
+        }
 
         // Build the CPU-side light clusters and update the shader uniforms. The eye-space positions
         // used here are exactly the ones written to the parameter table above, so the cluster

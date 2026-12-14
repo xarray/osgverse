@@ -116,6 +116,7 @@ namespace osgVerse
         osg::ref_ptr<osg::Texture2D> _parameterTex;      // low-end fallback & forward PBR
         osg::ref_ptr<osg::TextureBuffer> _parameterBuffer;  // TBO mode (default)
         osg::ref_ptr<osg::Image> _parameterImage;        // shared source data of the two above
+        osg::ref_ptr<osg::Image> _parameterImageHalf;    // half-precision upload copy (WebGPU)
         osg::ref_ptr<osg::Uniform> _lightNumber;         // vec2
         osg::ref_ptr<LightCluster> _lightCluster;        // clustered light culling
         osg::ref_ptr<osg::Uniform> _clusterEnabled;      // int
