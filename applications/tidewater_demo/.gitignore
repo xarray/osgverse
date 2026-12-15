@@ -1,0 +1,12 @@
+# Scratch copies of the demo source ("*.cpp.good", "*.inc.bak", ...) are kept
+# locally while iterating; they are not part of the port.
+*.bak
+*.good
+*.orig
+*.rej
+*.log
+*.bmp
+*.png
+*.exe
+*.dll
+*.pdb
