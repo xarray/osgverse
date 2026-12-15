@@ -15,3 +15,14 @@ USE_MSVC_DEBUGGER(${EXE_NAME} "${THIRDPARTY_ROOT}/bin;${OSG_BUILD_INCLUDE_DIR}/.
 IF(MSVC AND VERSE_INSTALL_PDB_FILES)
     INSTALL(FILES $<TARGET_PDB_FILE:${EXE_NAME}> DESTINATION ${INSTALL_BINDIR} OPTIONAL)
 ENDIF()
+
+# Copy the asset downloader next to the executable; the program resolves its runtime assets at
+# <exe_dir>/../valdrada and invokes this script on first launch when they are missing.
+ADD_CUSTOM_COMMAND(TARGET ${EXE_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/download_valdrada_assets.py"
+            "$<TARGET_FILE_DIR:${EXE_NAME}>/download_valdrada_assets.py"
+)
+INSTALL(FILES "${CMAKE_CURRENT_SOURCE_DIR}/download_valdrada_assets.py" DESTINATION ${INSTALL_BINDIR})
+TARGET_COMPILE_DEFINITIONS(${EXE_NAME} PRIVATE
+    VALDRADA_ASSET_DOWNLOADER_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/download_valdrada_assets.py")

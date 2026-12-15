@@ -21,7 +21,10 @@ inline void printValdradaDataHint(const std::string& missing)
              << "  PowerShell: Move-Item .cache\\hf\\Content\\tiles,.cache\\hf\\Content\\models,"
                 ".cache\\hf\\Content\\textures client\\public\\" << std::endl
              << "[Valdrada] Windows binary releases (server + tiles): "
-                "https://github.com/mkturkcan/valdrada/releases" << std::endl;
+                "https://github.com/mkturkcan/valdrada/releases" << std::endl
+             << "[Valdrada] default runtime asset root: <exe_dir>/../valdrada "
+                "(tiles/, data/, models/, src/city/); first launch can fetch it with "
+                "download_valdrada_assets.py" << std::endl;
 }
 
 #endif

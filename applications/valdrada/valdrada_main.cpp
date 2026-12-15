@@ -50,6 +50,12 @@
 #include <iostream>
 #include <sstream>
 #include <ctype.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <process.h>
+#endif
+#include <cerrno>
+#include <vector>
 
 #ifdef OSG_LIBRARY_STATIC
 USE_OSG_PLUGINS()
@@ -66,6 +72,152 @@ USE_VERSE_WRAPPERS()
 // within range and expires it again when out of range, like the WebGL client's
 // streamer. --eager falls back to the synchronous whole-assembly path (with a
 // CPU-side far/near overlap filter) for debugging and A/B comparison.
+
+
+// Locate the runtime asset root relative to the executable. Default layout:
+// <exe_dir>/../valdrada/{tiles,data,models,src/city}. Missing assets are fetched
+// by download_valdrada_assets.py (installed beside the executable).
+static std::string valdradaExecutableDir()
+{
+#ifdef _WIN32
+    char buf[MAX_PATH] = { 0 };
+    DWORD n = ::GetModuleFileNameA(NULL, buf, MAX_PATH);
+    if (n > 0 && n < MAX_PATH)
+    {
+        std::string p(buf, n);
+        size_t pos = p.find_last_of("\\/");
+        if (pos != std::string::npos) return p.substr(0, pos);
+    }
+#endif
+    return ".";
+}
+
+static std::string valdradaParentDir(const std::string& path)
+{
+    std::string p = path;
+    while (p.size() > 1 && (p[p.size() - 1] == '/' || p[p.size() - 1] == '\\'))
+        p.erase(p.size() - 1);
+    size_t slash = p.find_last_of("/\\");
+    return slash == std::string::npos ? std::string() : p.substr(0, slash);
+}
+
+static std::string valdradaWithSlash(const std::string& path)
+{
+    if (path.empty()) return path;
+    char c = path[path.size() - 1];
+    return (c == '/' || c == '\\') ? path : (path + "/");
+}
+
+static bool valdradaFileNonEmpty(const std::string& path)
+{
+    FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    std::fseek(fp, 0, SEEK_END);
+    long sz = std::ftell(fp);
+    std::fclose(fp);
+    return sz > 0;
+}
+
+static bool valdradaAssetsReady(const std::string& root)
+{
+    static const char* kRequired[] = {
+        "tiles/t_1_5.bin", "tiles/bridges.json",
+        "data/elevated.json", "data/landmarks.json",
+        "models/fleet24/taxi.glb", "models/fleet24/suv.glb", "models/fleet24/van.glb",
+        "models/landmarks/liberty_statue_l0.glb",
+        "src/city/cpLandData.js", "src/city/cpFloraData.js", "src/city/cpDrivesData.js",
+        "src/city/cpReliefData.js", "src/city/cpRelief.js",
+        "src/city/bryantParkData.js", "src/city/w125cData.js"
+    };
+    for (size_t i = 0; i < sizeof(kRequired) / sizeof(kRequired[0]); ++i)
+        if (!valdradaFileNonEmpty(valdradaWithSlash(root) + kRequired[i])) return false;
+    return true;
+}
+
+static bool valdradaRunDownloader(const std::string& root)
+{
+#ifdef _WIN32
+    const std::string exeDir = valdradaExecutableDir();
+    std::vector<std::string> scripts;
+    if (const char* s = std::getenv("VALDRADA_ASSET_DOWNLOADER"))
+        if (s[0]) scripts.push_back(s);
+    scripts.push_back(exeDir + "/download_valdrada_assets.py");
+    scripts.push_back(exeDir + "/../download_valdrada_assets.py");
+#ifdef VALDRADA_ASSET_DOWNLOADER_SOURCE
+    scripts.push_back(VALDRADA_ASSET_DOWNLOADER_SOURCE);
+#endif
+    std::string script;
+    for (size_t i = 0; i < scripts.size(); ++i)
+        if (osgDB::fileExists(scripts[i])) { script = scripts[i]; break; }
+    if (script.empty())
+    {
+        OSG_FATAL << "[Valdrada] Assets are missing in " << root
+                  << " and download_valdrada_assets.py was not found beside the executable."
+                  << std::endl;
+        return false;
+    }
+    std::vector<std::string> pythons;
+    if (const char* p = std::getenv("VALDRADA_PYTHON"))
+        if (p[0]) pythons.push_back(p);
+    pythons.push_back("python");
+    pythons.push_back("python3");
+    OSG_NOTICE << "[Valdrada] Assets missing in " << root
+               << "; running " << script << " to download them..." << std::endl;
+    std::fflush(stdout);
+    for (size_t i = 0; i < pythons.size(); ++i)
+    {
+        std::vector<const char*> args;
+        args.push_back(pythons[i].c_str());
+        args.push_back(script.c_str());
+        args.push_back("--out");
+        args.push_back(root.c_str());
+        args.push_back(NULL);
+        errno = 0;
+        intptr_t rc = _spawnvp(_P_WAIT, pythons[i].c_str(), args.data());
+        if (rc == -1 && errno == ENOENT) continue;
+        if (rc == 9009) continue;
+        if (rc != 0)
+        {
+            OSG_FATAL << "[Valdrada] Asset download failed (exit code " << (long)rc
+                      << ", errno=" << errno << " " << std::strerror(errno)
+                      << "). See the error messages above." << std::endl;
+            return false;
+        }
+        if (!valdradaAssetsReady(root))
+        {
+            OSG_FATAL << "[Valdrada] Asset script finished but required files are still missing in "
+                      << root << std::endl;
+            return false;
+        }
+        return true;
+    }
+    {
+        std::vector<const char*> args;
+        args.push_back("py"); args.push_back("-3"); args.push_back(script.c_str());
+        args.push_back("--out"); args.push_back(root.c_str()); args.push_back(NULL);
+        errno = 0;
+        intptr_t rc = _spawnvp(_P_WAIT, "py", args.data());
+        if (!(rc == -1 && errno == ENOENT) && rc != 9009)
+        {
+            if (rc != 0)
+            {
+                OSG_FATAL << "[Valdrada] Asset download failed (exit code " << (long)rc
+                          << "). See the error messages above." << std::endl;
+                return false;
+            }
+            return valdradaAssetsReady(root);
+        }
+    }
+    OSG_FATAL << "[Valdrada] Python 3 was not found (tried python, python3, py -3). "
+              << "Install Python 3 or set VALDRADA_PYTHON to python.exe, then restart." << std::endl;
+    return false;
+#else
+    (void)root;
+    OSG_FATAL << "[Valdrada] Automatic asset download is only implemented on Windows."
+              << std::endl;
+    return false;
+#endif
+}
 
 class MyViewer : public osgViewer::Viewer
 {
@@ -648,16 +800,43 @@ static void filterFarGeode(osg::Geode* geode)
 int main(int argc, char** argv)
 {
     osg::ArgumentParser arguments(&argc, argv);
+
+    // Resolve/download the runtime assets before osgVerse::globalInitialize():
+    // globalInitialize switches the CRT to a UTF-8 locale, under which MSVC's
+    // _spawnvp() can fail with EILSEQ when spawning the Python downloader.
+    std::string dataDir, assetRoot;
+    bool customData = arguments.read("--data", dataDir) && !dataDir.empty();
+    if (!customData)
+    {
+        const char* envDir = getenv("VALDRADA_TILES");
+        if (envDir && envDir[0]) { dataDir = envDir; customData = true; }
+        else
+        {
+            const char* rootEnv = getenv("VALDRADA_ROOT");
+            assetRoot = (rootEnv && rootEnv[0]) ? std::string(rootEnv)
+                                                : (valdradaExecutableDir() + "/../valdrada");
+            dataDir = assetRoot + "/tiles";
+        }
+    }
+    if (!customData)
+    {
+        const char* nd = getenv("VALDRADA_NO_DOWNLOAD");
+        const bool noDownload = nd && nd[0] == '1';
+        if (!valdradaAssetsReady(assetRoot) && !noDownload)
+        {
+            if (!valdradaRunDownloader(assetRoot))
+            {
+                OSG_FATAL << "[Valdrada] Runtime assets are not available; cannot continue."
+                          << std::endl;
+                return 1;
+            }
+        }
+    }
+
     osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters(osgVerse::DefaultParameters));
     osg::setNotifyHandler(new osgVerse::ConsoleHandler);
     osgVerse::updateOsgBinaryWrappers();
 
-    std::string dataDir;
-    if (!arguments.read("--data", dataDir) || dataDir.empty())
-    {
-        const char* envDir = getenv("VALDRADA_TILES");
-        dataDir = envDir ? envDir : "D:/Projects/osgVerse/TODO/valdrada/client/public/tiles";
-    }
     if (!osgDB::fileExists(dataDir))
     {
         printValdradaDataHint(dataDir);
@@ -955,15 +1134,12 @@ int main(int argc, char** argv)
     std::string parkSrc; arguments.read("--park-src", parkSrc);
     if (parkSrc.empty())
     {
-        std::string baseDir = dataDir;
-        while (!baseDir.empty() &&
-               (baseDir[baseDir.size() - 1] == '/' || baseDir[baseDir.size() - 1] == '\\'))
-            baseDir.erase(baseDir.size() - 1);
-        size_t slash = baseDir.find_last_of("/\\");
-        if (slash != std::string::npos) baseDir = baseDir.substr(0, slash);
-        slash = baseDir.find_last_of("/\\");
-        if (slash != std::string::npos) baseDir = baseDir.substr(0, slash);
-        parkSrc = baseDir + "/src/city";
+        // New layout: <root>/tiles -> <root>/src/city. Old checkout layout:
+        // client/public/tiles -> client/src/city (one directory higher).
+        std::string rootDir = valdradaParentDir(dataDir);
+        std::string cand1 = rootDir + "/src/city";
+        std::string cand2 = valdradaParentDir(rootDir) + "/src/city";
+        parkSrc = osgDB::fileExists(cand1) ? cand1 : cand2;
     }
     if (!arguments.read("--no-cp-park"))
     {
@@ -1011,8 +1187,9 @@ int main(int argc, char** argv)
 
     // The car meshes are read once at startup (GLB loading is not safe from a
     // frame handler); the layer itself is placed when the road graph is ready.
+    const std::string modelsDir = valdradaParentDir(dataDir) + "/models";
     if (parkedCars > 0)
-        preloadValdradaCarPrototypes(dataDir + "/../../public/models");
+        preloadValdradaCarPrototypes(modelsDir);
 
     osg::ref_ptr<osgVerse::LightDrawable> light0 = new osgVerse::LightDrawable;
     // Unit vector towards the sun in the Z-up world (+X east, +Y north).
@@ -1110,7 +1287,7 @@ int main(int argc, char** argv)
         viewer.addEventHandler(new SkyFollowHandler(skyDome, viewer.getCamera()));
     if (parkedCars > 0)
         viewer.addEventHandler(new ParkedCarsHandler(root.get(), dataDir,
-            dataDir + "/../../public/models", cx, cy, parkedCars));
+            modelsDir, cx, cy, parkedCars));
     if (!noTimesSquare)
         viewer.addEventHandler(new TimesSquareHandler(root.get()));
     if (!noBillboards)
