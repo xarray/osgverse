@@ -5,8 +5,18 @@
 #include <osgDB/OutputStream>
 #include <readerwriter/DracoProcessor.h>
 #include "../Export.h"
+#include <algorithm>
+#include <cctype>
 #include <mutex>
 using namespace osgVerse;
+
+static bool getBoolOption(const osgDB::Options* options, const char* key)
+{
+    if (!options) return false;
+    std::string v = options->getPluginStringData(key);
+    for (size_t i = 0; i < v.size(); ++i) v[i] = (char)std::tolower((unsigned char)v[i]);
+    return (v == "1" || v == "true" || v == "yes" || v == "on");
+}
 
 struct GeometryFinishedObjectReadCallback : public osgDB::FinishedObjectReadCallback
 {
@@ -53,7 +63,8 @@ static bool readCompressedData(osgDB::InputStream& is, osgVerse::DracoGeometry& 
 
 static bool writeCompressedData(osgDB::OutputStream& os, const osgVerse::DracoGeometry& geom)
 {
-    DracoProcessor dp; g_dracoMutex.lock();
+    DracoProcessor dp; bool enableTangents = false;
+    g_dracoMutex.lock();
     for (std::map<int, int>::iterator itr = g_dracoParameters.begin();
          itr != g_dracoParameters.end(); ++itr)
     {
@@ -61,8 +72,16 @@ static bool writeCompressedData(osgDB::OutputStream& os, const osgVerse::DracoGe
         else if (itr->first == 1) dp.setPosQuantizationBits(itr->second);
         else if (itr->first == 2) dp.setNormalQuantizationBits(itr->second);
         else if (itr->first == 3) dp.setUvQuantizationBits(itr->second);
+        else if (itr->first == 4) enableTangents = (itr->second != 0);
     }
     g_dracoMutex.unlock();
+
+    const osgDB::Options* options = os.getOptions();
+    if (options && (!options->getPluginStringData("DracoTangents").empty() ||
+                    !options->getPluginStringData("EncodeTangents").empty()))
+        enableTangents = getBoolOption(options, "DracoTangents") ||
+                         getBoolOption(options, "EncodeTangents");
+    dp.setEncodeTangents(enableTangents);
 
     std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
     if (dp.encodeDracoData(ss, (osg::Geometry*)&geom))

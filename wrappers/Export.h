@@ -77,12 +77,13 @@ namespace osgVerse
     /** Setup draco encoding parameters */
     enum EncodingDracoFlag {
         COMPRESS_LEVEL = 0, POSITION_QUANTIZATION = 1,
-        UV_QUANTIZATION = 2, NORMAL_QUANTIZATION = 3
+        UV_QUANTIZATION = 2, NORMAL_QUANTIZATION = 3,
+        TANGENT__QUANTIZATION = 4
     };
     OSGVERSE_WRAPPERS_EXPORT void setEncodingDracoFlag(EncodingDracoFlag flag, int value);
 
     /** Setup meshopt encoding parameters */
-    enum EncodingMeshOptFlag { MESH_OPT_LEVEL = 0, MESH_OPT_VERSION = 1 };
+    enum EncodingMeshOptFlag { MESH_OPT_LEVEL = 0, MESH_OPT_VERSION = 1, MESH_OPT_TANGENTS = 2 };
     OSGVERSE_WRAPPERS_EXPORT void setEncodingMeshOptFlag(EncodingMeshOptFlag flag, int value);
 
 }

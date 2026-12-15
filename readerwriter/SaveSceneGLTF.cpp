@@ -285,10 +285,10 @@ class GltfSceneWriter : public osgVerse::NodeVisitorEx
 
 public:
     GltfSceneWriter(tinygltf::Model* m, const std::string& dir, const std::string& imgHint, bool yUp,
-                    bool useMeshOpt = false)
+                    bool useMeshOpt = false, bool includeTangents = false)
     :   osgVerse::NodeVisitorEx(), _model(m), _folder(dir), _imageHint(imgHint),
         _withKTX(false), _withDDS(false), _withWEBP(false), _useMeshOpt(useMeshOpt),
-        _currentStateSet(NULL)
+        _includeTangents(includeTangents), _currentStateSet(NULL)
     { if (yUp) pushMatrix(osg::Matrix::rotate(osg::Z_AXIS, osg::Y_AXIS)); }
 
     /** Replace one bufferView's payload with meshopt-compressed bytes and attach the EXT object */
@@ -380,12 +380,15 @@ public:
         const bool hasBatchId = geometry.getUserValue("BatchId", batchId);
 
         // Get vertex attribute buffers/accessors
-        int posID = -1, normID = -1, colID = -1, uv0ID = -1, uv1ID = -1; size_t vSize = 0;
+        int posID = -1, normID = -1, colID = -1, uv0ID = -1, uv1ID = -1, tangentID = -1;
+        size_t vSize = 0;
         osg::Vec3Array* va = dynamic_cast<osg::Vec3Array*>(geometry.getVertexArray());
         osg::Vec3Array* na = dynamic_cast<osg::Vec3Array*>(geometry.getNormalArray());
         osg::Vec4Array* ca = dynamic_cast<osg::Vec4Array*>(geometry.getColorArray());
         osg::Vec2Array* ta0 = dynamic_cast<osg::Vec2Array*>(geometry.getTexCoordArray(0));
         osg::Vec2Array* ta1 = dynamic_cast<osg::Vec2Array*>(geometry.getTexCoordArray(1));
+        osg::Vec4Array* tga = _includeTangents
+            ? dynamic_cast<osg::Vec4Array*>(geometry.getVertexAttribArray(6)) : NULL;
         if (va && !va->empty())
         {
 #if OSG_MIN_VERSION_REQUIRED(3, 3, 2)
@@ -410,6 +413,10 @@ public:
         if (ta1 && ta1->size() == vSize)
         { NEW_V_BUFFER(uv1ID, (*ta1), osg::Vec2, TINYGLTF_TYPE_VEC2, TINYGLTF_COMPONENT_TYPE_FLOAT);
           compressMeshoptView(uv1ID, "ATTRIBUTES", sizeof(osg::Vec2)); }
+        if (tga && vSize > 0 && tga->size() == vSize &&
+            geometry.getVertexAttribBinding(6) == osg::Geometry::BIND_PER_VERTEX)
+        { NEW_V_BUFFER(tangentID, (*tga), osg::Vec4, TINYGLTF_TYPE_VEC4, TINYGLTF_COMPONENT_TYPE_FLOAT);
+          compressMeshoptView(tangentID, "ATTRIBUTES", sizeof(osg::Vec4)); }
 
         // Create new node and mesh
         _scene.nodes.push_back(_model->nodes.size()); _model->nodes.push_back(tinygltf::Node());
@@ -511,6 +518,7 @@ public:
             if (colID >= 0) primitive.attributes["COLOR"] = colID;
             if (uv0ID >= 0) primitive.attributes["TEXCOORD_0"] = uv0ID;
             if (uv1ID >= 0) primitive.attributes["TEXCOORD_1"] = uv1ID;
+            if (tangentID >= 0) primitive.attributes["TANGENT"] = tangentID;
             if (indexID >= 0) primitive.indices = indexID;
             // Bind this primitive to the material of its own StateSet. Using the last
             // created material breaks as soon as several geometries share a material
@@ -865,17 +873,17 @@ protected:
     tinygltf::Scene _scene;
     osg::StateSet* _currentStateSet;
     std::string _folder, _imageHint;
-    bool _withKTX, _withDDS, _withWEBP, _useMeshOpt, _withMeshOpt;
+    bool _withKTX, _withDDS, _withWEBP, _useMeshOpt, _includeTangents, _withMeshOpt;
 };
 
 namespace osgVerse
 {
     SaverGLTF::SaverGLTF(const osg::Node& node, std::ostream& out, const std::string& dir,
                          const std::string& imgHint, bool isBinary, bool yAxisUp,
-                         bool useMeshOpt)
+                         bool useMeshOpt, bool includeTangents)
     {
         _modelDef = new tinygltf::Model;
-        GltfSceneWriter sceneWriter(_modelDef, dir, imgHint, yAxisUp, useMeshOpt);
+        GltfSceneWriter sceneWriter(_modelDef, dir, imgHint, yAxisUp, useMeshOpt, includeTangents);
         const_cast<osg::Node&>(node).accept(sceneWriter); _done = true;
 
         sceneWriter.scene().name = "Scene: " + node.getName();
@@ -903,7 +911,21 @@ namespace osgVerse
                 for (std::vector<tinygltf::BufferView>::iterator it = _modelDef->bufferViews.begin();
                      it != _modelDef->bufferViews.end(); ++it)
                 {
-                    if (it->buffer == (int)i) { it->buffer = 0; it->byteOffset = begin; }
+                    if (it->buffer == (int)i)
+                    {
+                        it->buffer = 0; it->byteOffset = begin;
+                        // EXT_meshopt_compression points at the buffer directly, so its
+                        // buffer index/offset must follow the merge as well.
+                        std::map<std::string, tinygltf::Value>::iterator eit =
+                            it->extensions.find("EXT_meshopt_compression");
+                        if (eit != it->extensions.end() && eit->second.IsObject())
+                        {
+                            tinygltf::Value::Object ext = eit->second.Get<tinygltf::Value::Object>();
+                            ext["buffer"] = tinygltf::Value(0);
+                            ext["byteOffset"] = tinygltf::Value((int)begin);
+                            eit->second = tinygltf::Value(ext);
+                        }
+                    }
                 }
             }
             _modelDef->buffers.resize(1);
@@ -947,7 +969,7 @@ namespace osgVerse
 
     bool saveGltf(const osg::Node& node, const std::string& file,
                   const std::string& imgHint, bool isBinary, bool yAxisUp,
-                  bool useMeshOpt)
+                  bool useMeshOpt, bool includeTangents)
     {
         std::string workDir = osgDB::getFilePath(file);
         std::ofstream out(file.c_str(), std::ios::out | std::ios::binary);
@@ -958,16 +980,16 @@ namespace osgVerse
         }
 
         osg::ref_ptr<SaverGLTF> saver =
-            new SaverGLTF(node, out, workDir, imgHint, isBinary, yAxisUp, useMeshOpt);
+            new SaverGLTF(node, out, workDir, imgHint, isBinary, yAxisUp, useMeshOpt, includeTangents);
         return saver->getResult();
     }
 
     bool saveGltf2(const osg::Node& node, std::ostream& out, const std::string& dir,
                    const std::string& imgHint, bool isBinary, bool yAxisUp,
-                   bool useMeshOpt)
+                   bool useMeshOpt, bool includeTangents)
     {
         osg::ref_ptr<SaverGLTF> saver =
-            new SaverGLTF(node, out, dir, imgHint, isBinary, yAxisUp, useMeshOpt);
+            new SaverGLTF(node, out, dir, imgHint, isBinary, yAxisUp, useMeshOpt, includeTangents);
         return saver->getResult();
     }
 }

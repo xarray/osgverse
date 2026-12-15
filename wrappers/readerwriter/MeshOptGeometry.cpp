@@ -5,8 +5,18 @@
 #include <osgDB/OutputStream>
 #include <readerwriter/DracoProcessor.h>
 #include "../Export.h"
+#include <algorithm>
+#include <cctype>
 #include <mutex>
 using namespace osgVerse;
+
+static bool getBoolOption(const osgDB::Options* options, const char* key)
+{
+    if (!options) return false;
+    std::string v = options->getPluginStringData(key);
+    for (size_t i = 0; i < v.size(); ++i) v[i] = (char)std::tolower((unsigned char)v[i]);
+    return (v == "1" || v == "true" || v == "yes" || v == "on");
+}
 
 struct GeometryFinishedObjectReadCallback : public osgDB::FinishedObjectReadCallback
 {
@@ -49,14 +59,23 @@ static bool readCompressedData(osgDB::InputStream& is, osgVerse::MeshOptGeometry
 
 static bool writeCompressedData(osgDB::OutputStream& os, const osgVerse::MeshOptGeometry& geom)
 {
-    MeshOptimizer mo; g_meshOptMutex.lock();
+    MeshOptimizer mo; bool enableTangents = false;
+    g_meshOptMutex.lock();
     for (std::map<int, int>::iterator itr = g_meshOptParameters.begin();
          itr != g_meshOptParameters.end(); ++itr)
     {
         if (itr->first == 0) mo.setEncodeLevel(itr->second);
         else if (itr->first == 1) mo.setEncodeVersion(itr->second);
+        else if (itr->first == 2) enableTangents = (itr->second != 0);
     }
     g_meshOptMutex.unlock();
+
+    const osgDB::Options* options = os.getOptions();
+    if (options && (!options->getPluginStringData("MeshOptTangents").empty() ||
+                    !options->getPluginStringData("EncodeTangents").empty()))
+        enableTangents = getBoolOption(options, "MeshOptTangents") ||
+                         getBoolOption(options, "EncodeTangents");
+    mo.setEncodeTangents(enableTangents);
 
     std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
     if (mo.encodeData(ss, (osg::Geometry*)&geom))

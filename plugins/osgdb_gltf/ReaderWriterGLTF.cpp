@@ -35,6 +35,9 @@ public:
                        "<IncludeData> writes Image::data() directly; "
                        "<IncludeFile> writes the image file itself to stream; "
                        "<UseExternal> writes only the filename.");
+        supportsOption("MeshOptCompression=<0/1>", "Export option: compress vertex/index buffers with EXT_meshopt_compression");
+        supportsOption("MeshOptTangents=<0/1>", "Export option: include vertex tangents (attribute 6) as TANGENT; disabled by default");
+        supportsOption("IncludeTangents=<0/1>", "Export option: alias of MeshOptTangents");
     }
 
     virtual const char* className() const
@@ -112,29 +115,37 @@ public:
     {
         std::string ext, imageHint; std::string fileName = getRealFileName(path, ext);
         if (fileName.empty()) return WriteResult::FILE_NOT_HANDLED;
-        bool useMeshOpt = false;
+        bool useMeshOpt = false, includeTangents = false;
         if (options)
         {
             imageHint = options->getPluginStringData("WriteImageHint");
             std::string opt = options->getPluginStringData("MeshOptCompression");
             std::transform(opt.begin(), opt.end(), opt.begin(), ::tolower);
             useMeshOpt = (opt == "1" || opt == "true" || opt == "yes");
+            std::string optT = options->getPluginStringData("MeshOptTangents");
+            if (optT.empty()) optT = options->getPluginStringData("IncludeTangents");
+            std::transform(optT.begin(), optT.end(), optT.begin(), ::tolower);
+            includeTangents = (optT == "1" || optT == "true" || optT == "yes" || optT == "on");
         }
 
         bool success = false;
-        if (ext == "glb") success = osgVerse::saveGltf(node, fileName, imageHint, true, true, useMeshOpt);
-        else success = osgVerse::saveGltf(node, fileName, imageHint, false, true, useMeshOpt);
+        if (ext == "glb") success = osgVerse::saveGltf(node, fileName, imageHint, true, true, useMeshOpt, includeTangents);
+        else success = osgVerse::saveGltf(node, fileName, imageHint, false, true, useMeshOpt, includeTangents);
         return success ? WriteResult::FILE_SAVED : WriteResult::ERROR_IN_WRITING_FILE;
     }
 
     virtual WriteResult writeNode(const osg::Node& node, std::ostream& fout, const osgDB::Options* options) const
     {
-        std::string dir = "", mode, imageHint; bool isBinary = false, useMeshOpt = false;
+        std::string dir = "", mode, imageHint; bool isBinary = false, useMeshOpt = false, includeTangents = false;
         if (options)
         {
             std::string opt = options->getPluginStringData("MeshOptCompression");
             std::transform(opt.begin(), opt.end(), opt.begin(), ::tolower);
             useMeshOpt = (opt == "1" || opt == "true" || opt == "yes");
+            std::string optT = options->getPluginStringData("MeshOptTangents");
+            if (optT.empty()) optT = options->getPluginStringData("IncludeTangents");
+            std::transform(optT.begin(), optT.end(), optT.begin(), ::tolower);
+            includeTangents = (optT == "1" || optT == "true" || optT == "yes" || optT == "on");
             dir = options->getPluginStringData("Directory");
             if (dir.empty()) dir = options->getPluginStringData("prefix");
 
@@ -146,7 +157,7 @@ public:
 
         if (dir.empty() && options && !options->getDatabasePathList().empty())
             dir = options->getDatabasePathList().front();
-        bool success = osgVerse::saveGltf2(node, fout, dir, imageHint, isBinary, true, useMeshOpt);
+        bool success = osgVerse::saveGltf2(node, fout, dir, imageHint, isBinary, true, useMeshOpt, includeTangents);
         return success ? WriteResult::FILE_SAVED : WriteResult::ERROR_IN_WRITING_FILE;
     }
 

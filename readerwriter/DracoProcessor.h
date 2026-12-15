@@ -17,7 +17,7 @@ namespace osgVerse
         enum Filter { FILTER_NONE = 0, FILTER_OCTAHEDRAL = 1, FILTER_QUATERNION = 2,
                       FILTER_EXPONENTIAL = 3, FILTER_COLOR = 4 };
 
-        MeshOptimizer() : _encodeLevel(2), _encodeVersion(-1)
+        MeshOptimizer() : _encodeLevel(2), _encodeVersion(-1), _encodeTangents(false)
         {}
 
         /** Encode a geometry into a self-contained meshopt container (attributes + triangle list) */
@@ -32,6 +32,12 @@ namespace osgVerse
         int getEncodeLevel() const { return _encodeLevel; }
         void setEncodeVersion(int v) { _encodeVersion = v; }
         int getEncodeVersion() const { return _encodeVersion; }
+
+        /** Include vertex attribute 6 (per-vertex Vec4 tangent) as an optional MOT1 trailer.
+            Disabled by default: output stays byte-compatible with older readers; when enabled,
+            old readers still decode the geometry and ignore the trailing tangent block. */
+        void setEncodeTangents(bool enabled) { _encodeTangents = enabled; }
+        bool getEncodeTangents() const { return _encodeTangents; }
 
         /** Low-level decode of one "attributes" block (length-prefixed), EXT_meshopt_compression style */
         static bool decodeVertexBuffer(std::istream& in, void* dst, size_t count, size_t stride, Filter filter);
@@ -48,6 +54,7 @@ namespace osgVerse
 
     protected:
         int _encodeLevel, _encodeVersion;
+        bool _encodeTangents;
 
         struct Cluster
         {
@@ -72,12 +79,19 @@ namespace osgVerse
             _uvQuantizationBits = 16;
             _normalQuantizationBits = 8;
             _compressionLevel = 7;
+            _encodeTangents = false;
         }
 
         void setPosQuantizationBits(int bits) { _posQuantizationBits = bits; }
         void setUvQuantizationBits(int bits) { _uvQuantizationBits = bits; }
         void setNormalQuantizationBits(int bits) { _normalQuantizationBits = bits; }
         void setCompressionLevel(int lv) { _compressionLevel = lv; }
+
+        /** Include vertex attribute 6 (per-vertex Vec4 tangent) as a Draco GENERIC attribute.
+            Disabled by default; lossless (no tangent quantization) and old decoders still
+            decode the mesh (they simply ignore the unnamed generic attribute). */
+        void setEncodeTangents(bool enabled) { _encodeTangents = enabled; }
+        bool getEncodeTangents() const { return _encodeTangents; }
 
         int getPosQuantizationBits() const { return _posQuantizationBits; }
         int getUvQuantizationBits() const { return _uvQuantizationBits; }
@@ -91,6 +105,7 @@ namespace osgVerse
     protected:
         int _posQuantizationBits, _uvQuantizationBits;
         int _normalQuantizationBits, _compressionLevel;
+        bool _encodeTangents;
     };
 
     class OSGVERSE_RW_EXPORT DracoGeometry : public osg::Geometry

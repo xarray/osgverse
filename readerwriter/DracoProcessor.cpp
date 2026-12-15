@@ -19,6 +19,9 @@ using namespace osgVerse;
 
 namespace
 {
+    static const unsigned int kMeshOptMagic = 0x4D4F5031;          // 'MOP1'
+    static const unsigned int kMeshOptTangentMagic = 0x4D4F5431;   // 'MOT1'
+
     struct CollectFaceOperator
     {
         void operator()(unsigned int i1, unsigned int i2, unsigned int i3)
@@ -35,7 +38,7 @@ bool MeshOptimizer::decodeData(std::istream& in, osg::Geometry* geom)
     if (!geom) return false;
     unsigned int magic = 0, vertexCount = 0, attrCount = 0;
     in.read((char*)&magic, 4);
-    if (!in || magic != 0x4D4F5031)  // 'MOP1'
+    if (!in || magic != kMeshOptMagic)  // 'MOP1'
     { OSG_WARN << "[MeshOptimizer] Invalid meshopt container\n"; return false; }
     in.read((char*)&vertexCount, 4);
     in.read((char*)&attrCount, 4);
@@ -99,6 +102,34 @@ bool MeshOptimizer::decodeData(std::istream& in, osg::Geometry* geom)
         memcpy(&(*de)[0], indices.data(), sizeof(unsigned int) * indexCount);
         geom->addPrimitiveSet(de);
     }
+
+    // Optional 'MOT1' tangent trailer appended after the index block. Older readers stop
+    // after the index block and ignore these bytes; new readers restore attribute 6 here.
+    std::streampos trailerPos = in.tellg();
+    unsigned int trailerMagic = 0;
+    in.read((char*)&trailerMagic, 4);
+    if (in && trailerMagic == kMeshOptTangentMagic)
+    {
+        unsigned int tangentStride = 0;
+        in.read((char*)&tangentStride, 4);
+        if (!in || tangentStride != sizeof(osg::Vec4))
+        {
+            OSG_WARN << "[MeshOptimizer] Invalid tangent block\n";
+            return false;
+        }
+        std::vector<unsigned char> tangentData(vertexCount * tangentStride);
+        if (!decodeVertexBuffer(in, &tangentData[0], vertexCount, tangentStride, FILTER_NONE))
+            return false;
+        osg::Vec4Array* ga = new osg::Vec4Array(vertexCount);
+        memcpy((void*)ga->getDataPointer(), &tangentData[0], vertexCount * tangentStride);
+        geom->setVertexAttribArray(6, ga);
+        geom->setVertexAttribBinding(6, osg::Geometry::BIND_PER_VERTEX);
+    }
+    else
+    {
+        if (trailerPos != std::streampos(-1)) { in.clear(); in.seekg(trailerPos); }
+        geom->setVertexAttribArray(6, NULL);
+    }
     return true;
 }
 
@@ -157,7 +188,29 @@ bool MeshOptimizer::encodeData(std::ostream& out, osg::Geometry* geom)
     std::vector<unsigned int> indices(indexCount);
     memcpy(&indices[0], &functor.triangles[0], indexCount * sizeof(unsigned int));
     out.write((const char*)&indexCount, 4);
-    return encodeIndexBuffer(out, &indices[0], indexCount);
+    if (!encodeIndexBuffer(out, &indices[0], indexCount)) return false;
+
+    if (_encodeTangents)
+    {
+        osg::Vec4Array* ga = dynamic_cast<osg::Vec4Array*>(geom->getVertexAttribArray(6));
+        if (ga && ga->size() == vertexCount &&
+            geom->getVertexAttribBinding(6) == osg::Geometry::BIND_PER_VERTEX)
+        {
+            unsigned int tangentMagic = kMeshOptTangentMagic;
+            unsigned int tangentStride = sizeof(osg::Vec4);
+            out.write((const char*)&tangentMagic, 4);
+            out.write((const char*)&tangentStride, 4);
+            if (!encodeVertexBuffer(out, ga->getDataPointer(), vertexCount, tangentStride,
+                                    _encodeLevel, _encodeVersion))
+            {
+                OSG_WARN << "[MeshOptimizer] Failed encoding tangent attribute\n";
+                return false;
+            }
+        }
+        else
+            OSG_INFO << "[MeshOptimizer] Tangent compression requested but no per-vertex Vec4 tangent (attribute 6) found\n";
+    }
+    return true;
 }
 
 bool MeshOptimizer::decodeVertexBuffer(std::istream& in, void* dst, size_t count, size_t stride, Filter filter)
@@ -287,11 +340,14 @@ bool MeshOptimizer::optimize(osg::Geometry* geom)
     osg::Vec3Array* na = dynamic_cast<osg::Vec3Array*>(geom->getNormalArray());
     osg::Vec4Array* ca = dynamic_cast<osg::Vec4Array*>(geom->getColorArray());
     osg::Vec2Array* ta = dynamic_cast<osg::Vec2Array*>(geom->getTexCoordArray(0));
+    osg::Vec4Array* ga = dynamic_cast<osg::Vec4Array*>(geom->getVertexAttribArray(6));
 
     std::vector<meshopt_Stream> streams;
     bool validN = (na && na->size() == va->size());
     bool validC = (ca && ca->size() == va->size());
     bool validT = (ta && ta->size() == va->size());
+    bool validG = (ga && va && ga->size() == va->size() &&
+                   geom->getVertexAttribBinding(6) == osg::Geometry::BIND_PER_VERTEX);
     if (va && !va->empty())
     {
         meshopt_Stream ms; ms.data = &(*va)[0];
@@ -316,6 +372,12 @@ bool MeshOptimizer::optimize(osg::Geometry* geom)
             ms.size = sizeof(float) * 2; ms.stride = ms.size;
             streams.push_back(ms);
         }
+        if (validG)
+        {
+            meshopt_Stream ms; ms.data = &(*ga)[0];
+            ms.size = sizeof(float) * 4; ms.stride = ms.size;
+            streams.push_back(ms);
+        }
     }
 
     if (streams.empty() || functor.triangles.empty())
@@ -329,7 +391,8 @@ bool MeshOptimizer::optimize(osg::Geometry* geom)
     size_t totalVertices = meshopt_generateVertexRemapMulti(
         &remap[0], &indices[0], totalIndices, va->size(), &streams[0], streams.size());
     std::vector<osg::Vec3> newP(totalVertices), newN(totalVertices);
-    std::vector<osg::Vec4> newC(totalVertices); std::vector<osg::Vec2> newT(totalVertices);
+    std::vector<osg::Vec4> newC(totalVertices), newG(totalVertices);
+    std::vector<osg::Vec2> newT(totalVertices);
 
     meshopt_remapIndexBuffer(&indices[0], &indices[0], totalIndices, remap.data());
     meshopt_remapVertexBuffer(&newP[0], &(*va)[0], va->size(), sizeof(osg::Vec3), remap.data());
@@ -339,6 +402,8 @@ bool MeshOptimizer::optimize(osg::Geometry* geom)
         meshopt_remapVertexBuffer(&newC[0], &(*ca)[0], va->size(), sizeof(osg::Vec4), remap.data());
     if (validT)
         meshopt_remapVertexBuffer(&newT[0], &(*ta)[0], va->size(), sizeof(osg::Vec2), remap.data());
+    if (validG)
+        meshopt_remapVertexBuffer(&newG[0], &(*ga)[0], va->size(), sizeof(osg::Vec4), remap.data());
 
     meshopt_optimizeVertexCache(&indices[0], &indices[0], totalIndices, totalIndices);
     meshopt_optimizeOverdraw(&indices[0], &indices[0], totalIndices, (float*)&newP[0],
@@ -354,6 +419,8 @@ bool MeshOptimizer::optimize(osg::Geometry* geom)
         meshopt_remapVertexBuffer(&newC[0], &newC[0], totalVertices, sizeof(osg::Vec4), remap.data());
     if (validT)
         meshopt_remapVertexBuffer(&newT[0], &newT[0], totalVertices, sizeof(osg::Vec2), remap.data());
+    if (validG)
+        meshopt_remapVertexBuffer(&newG[0], &newG[0], totalVertices, sizeof(osg::Vec4), remap.data());
 
     // Recreate the geometry
     geom->setVertexArray(new osg::Vec3Array(newP.begin(), newP.end()));
@@ -367,6 +434,11 @@ bool MeshOptimizer::optimize(osg::Geometry* geom)
     {
         geom->setColorArray(new osg::Vec4Array(newC.begin(), newC.end()));
         geom->setColorBinding(osg::Geometry::BIND_PER_VERTEX);
+    }
+    if (validG)
+    {
+        geom->setVertexAttribArray(6, new osg::Vec4Array(newG.begin(), newG.end()));
+        geom->setVertexAttribBinding(6, osg::Geometry::BIND_PER_VERTEX);
     }
 
     geom->removePrimitiveSet(0, geom->getNumPrimitiveSets());
@@ -702,6 +774,14 @@ bool DracoProcessor::decodeDracoData(std::istream& in, osg::Geometry* geom)
     const draco::PointAttribute* na = mesh->GetNamedAttribute(draco::GeometryAttribute::NORMAL);
     const draco::PointAttribute* ca = mesh->GetNamedAttribute(draco::GeometryAttribute::COLOR);
     const draco::PointAttribute* ta = mesh->GetNamedAttribute(draco::GeometryAttribute::TEX_COORD);
+    const draco::PointAttribute* ga = NULL;
+    for (int i = 0; i < mesh->num_attributes(); ++i)
+    {
+        const draco::PointAttribute* attr = mesh->attribute(i);
+        if (attr && attr->attribute_type() == draco::GeometryAttribute::GENERIC &&
+            attr->num_components() == 4 && attr->data_type() == draco::DT_FLOAT32)
+        { ga = attr; break; }
+    }
 
     if (va) geom->setVertexArray(createDataArray(mesh.get(), va));
     if (ta) geom->setTexCoordArray(0, createDataArray(mesh.get(), ta));
@@ -714,6 +794,15 @@ bool DracoProcessor::decodeDracoData(std::istream& in, osg::Geometry* geom)
     {
         geom->setColorArray(createDataArray(mesh.get(), ca));
         geom->setColorBinding(osg::Geometry::BIND_PER_VERTEX);
+    }
+    if (ga)
+    {
+        geom->setVertexAttribArray(6, createDataArray(mesh.get(), ga));
+        geom->setVertexAttribBinding(6, osg::Geometry::BIND_PER_VERTEX);
+    }
+    else
+    {
+        geom->setVertexAttribArray(6, NULL);
     }
 
     unsigned int index = 0;
@@ -761,16 +850,24 @@ bool DracoProcessor::encodeDracoData(std::ostream& out, osg::Geometry* geom)
     const osg::Array* na = geom->getNormalArray();
     const osg::Array* ca = geom->getColorArray();
     const osg::Array* ta = geom->getTexCoordArray(0);
+    const osg::Vec4Array* ga = NULL;
+    if (_encodeTangents && geom->getVertexAttribBinding(6) == osg::Geometry::BIND_PER_VERTEX)
+        ga = dynamic_cast<osg::Vec4Array*>(geom->getVertexAttribArray(6));
     if (!va) { OSG_WARN << "[DracoProcessor] No vertex array to encode\n"; return false; }
     else mesh->set_num_points(va->getNumElements());
+    if (ga && ga->size() != va->getNumElements()) ga = NULL;
 
-    int posAttrID = -1, uvAttrID = -1, normalAttrID = -1, colorAttrID = -1;
+    int posAttrID = -1, uvAttrID = -1, normalAttrID = -1, colorAttrID = -1, tangentAttrID = -1;
     posAttrID = addGeometryAttribute(mesh.get(), draco::GeometryAttribute::POSITION, va);
     if (ta) uvAttrID = addGeometryAttribute(mesh.get(), draco::GeometryAttribute::TEX_COORD, ta);
     if (na && geom->getNormalBinding() == osg::Geometry::BIND_PER_VERTEX)
         normalAttrID = addGeometryAttribute(mesh.get(), draco::GeometryAttribute::NORMAL, na);
     if (ca && geom->getColorBinding() == osg::Geometry::BIND_PER_VERTEX)
         colorAttrID = addGeometryAttribute(mesh.get(), draco::GeometryAttribute::COLOR, ca);
+    if (ga)
+        tangentAttrID = addGeometryAttribute(mesh.get(), draco::GeometryAttribute::GENERIC, ga);
+    else if (_encodeTangents)
+        OSG_INFO << "[DracoProcessor] Tangent compression requested but no per-vertex Vec4 tangent (attribute 6) found\n";
 
     if (posAttrID >= 0)
     {
@@ -812,6 +909,15 @@ bool DracoProcessor::encodeDracoData(std::ostream& out, osg::Geometry* geom)
         const char* dst = (const char*)(ta->getDataPointer());
         unsigned int elemSize = ta->getTotalDataSize() / ta->getNumElements();
         for (unsigned int i = 0; i < ta->getNumElements(); ++i)
+            attr->SetAttributeValue(draco::AttributeValueIndex(i), dst + i * elemSize);
+    }
+
+    if (tangentAttrID >= 0)
+    {
+        draco::GeometryAttribute* attr = mesh->attribute(tangentAttrID);
+        const char* dst = (const char*)(ga->getDataPointer());
+        unsigned int elemSize = ga->getTotalDataSize() / ga->getNumElements();
+        for (unsigned int i = 0; i < ga->getNumElements(); ++i)
             attr->SetAttributeValue(draco::AttributeValueIndex(i), dst + i * elemSize);
     }
 
