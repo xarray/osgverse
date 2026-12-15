@@ -1552,6 +1552,11 @@ osgviewer D:/data/sample.gpkg.verse_gpkg -O "Layer=cities DumpJson=D:/tmp/out.js
   设置 `VERSE_GPKG_TEST_FILE` 后再 configure，会把该用例以 `gpkg` 标签注册进 ctest。
 
 ## WebGPU（gles-on-webgpu）延迟管线光照排查记录（2026-12-14）
+> 2026-12-15 最终更新：青绿棋盘格已定位并修复。根因不是模型/材质/IBL，而是 `gles-on-webgpu`
+> 写入 FBO 时在顶点着色器镜像 `gl_Position.y`，导致三角形绕序翻转；管线仍按原 `frontFace`
+> 剔除，于是把正面剔除、渲染了模型背面（内表面法线朝内），在 PBR 天空 IBL 下表现为青绿棋盘格。
+> 详见本节末尾 **2026-12-15 最终根因与修复**；下面“当前状态与距离”“当前结论”等旧判断已被推翻。
+
 
 ### 背景与目标
 - 目标：让 `wasm/wgpu_pbr_demo`（WebGPU/Gles-on-WebGPU 版 Sponza PBR 延迟管线）的光照/阴影效果
@@ -1651,6 +1656,149 @@ node helpers/agent_tools/cdp_console.mjs --url http://127.0.0.1:8000/osgVerse_We
    抓到的 canvas 往往是空白——要拿渲染结果请走 **MEMFS 读取**（`cdp_grab.mjs --files ...`）。
 7. 若 `[log.*]` 里出现 WebGPU adapter/device 请求失败，通常是环境没有可用 GPU/Vulkan（CI、无显卡容器）；
    先解决适配器再谈渲染差异。
+
+### 2026-12-15 Windows 原生复验与根因收敛
+
+#### 已验证的 Windows 构建流程
+- 本机是 Windows 原生（非 WSL）。emsdk 在 `D:\Solutions\osgverse\emsdk`，
+  gles-on-webgpu 在 `D:\Solutions\osgverse\gles-on-webgpu`，WebGPU SDK 在
+  `D:\Solutions\osgverse\gles-on-webgpu\wasm-sdk`。
+- em++ 在 MSYS/Git Bash 下会误调用 Windows Store 的 `python` 执行别名，报
+  `Python was not found`。构建前必须显式把 emsdk Python 放到 PATH 最前：
+
+```bash
+export EMSDK=D:/Solutions/osgverse/emsdk
+export EMSDK_NODE=D:/Solutions/osgverse/emsdk/node/24.19.0_64bit/node.exe
+export EMSDK_PYTHON=D:/Solutions/osgverse/emsdk/python/3.13.3_64bit/python.exe
+export PATH="/d/Solutions/osgverse/emsdk/python/3.13.3_64bit:/d/Solutions/osgverse/emsdk:/d/Solutions/osgverse/emsdk/upstream/emscripten:$PATH"
+```
+
+- gles-on-webgpu 的 WASM SDK 用 `emcmake -GNinja` 配置到 `out-wasm`；源码改动后
+  `cmake --build out-wasm -j8`，再把 `out-wasm/libangle_wgpu_backend.a` 复制到
+  `wasm-sdk/lib/`。配置/构建日志见 `build/gles_wasm_build.log`。
+- `Setup.bat WEBGPU <wasm-sdk>` 已端到端跑通（日志 `build/webgpu_setup_final.log`）。
+  为让 WEBGPU 分支工作，本轮保留的 `Setup.bat` 修复包括：传 `!ThirdDepOptions!` 给 OSG 的
+  Emscripten cmake；临时放开 PNG 插件的 `OSG_CPP_EXCEPTIONS_AVAILABLE` 条件并在收尾恢复；
+  显式构建 `osgdb_verse_ktx`、`osgdb_verse_image`；清除 `LC_ALL/LANG` 并修正 delayed expansion。
+- `wasm/wgpu_simple_demo/CMakeLists.txt` 和 `wasm/wgpu_pbr_demo/CMakeLists.txt` 都加了
+  `-fopenmp=libomp`，否则 standalone demo 链接 osgVerse 静态库时会报
+  `__kmpc_serialized_parallel`、`omp_get_max_threads` 未定义。
+- `Setup.bat WEBGPU` 只会构建 simple demo；PBR demo 需单独构建，且改 shader 后必须删预载数据：
+
+```bash
+rm -f build/wgpu_pbr_wasm/out/osgVerse_WebGPUPbr.data build/wgpu_pbr_wasm/out/osgVerse_WebGPUPbr.html
+cmake --build build/wgpu_pbr_wasm -j8
+```
+
+- 验证时用 emsdk Node 24，不要用系统 Node（系统 `node` 是 v0.12.2）：
+
+```bash
+NODE=D:/Solutions/osgverse/emsdk/node/24.19.0_64bit/node.exe
+'$NODE' helpers/agent_tools/launch_chrome.mjs --port 9222 \
+  --chrome "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+cd build/wgpu_pbr_wasm/out
+D:/Solutions/osgverse/emsdk/python/3.13.3_64bit/python.exe ../../../wasm/run_webserver.py
+```
+
+  `run_webserver.py` 的第一个位置参数会被当作 HTTPS 证书路径，因此普通 HTTP 验证**不要传端口或任何参数**；
+  服务固定监听 `127.0.0.1:8000`。`launch_chrome.mjs` 在 Windows 下不会自动找到 Edge，必须显式给 `--chrome`。
+
+- 最终验证结果：simple demo 与 PBR demo 都能渲染（截图 `build/wgpu_shots/simple_final.png`、
+  `build/wgpu_shots/pbr_final.png`）。PBR 页初始化日志为 `EGL 1.5 - Google Inc. (WebGPU)`、
+  `ANGLE (WebGPU, WebGPU, )`、GLSL 320。
+
+#### 青绿棋盘格的运行时证据（推翻旧假设）
+在 gles-on-webgpu 纹理层加临时日志（验证后已全部撤销）得到：
+1. `PrefilterBuffer` 的 5 级确实上传：`setImage level=0..4 size=512x256..32x16`，
+   `syncState base=512x256 enabled=5 allocated=5 first=0 max=4 generate=0`。
+   因此“mip 链没上传、`textureQueryLod≈0`”的旧结论不成立，那次近黑截图不足以证明 LOD。
+2. RGB16F→RGBA16F 的 3→4 通道重排正确：输入前 6 字节 `BF 2C 1C 2D 89 2D` 输出为
+   `BF 2C 1C 2D 89 2D 00 3C`，alpha 写成 half-float 1.0。
+3. 1024×1024 材质纹理的 `enabled=11 allocated=11`，材质贴图并非缺少 mipmap。
+4. 深度纹理采样镜像曾只把深度写 `.r`，而 osgVerse PCF 读 `.z`；实验性改成 `.rgb` 后画面不变，
+   该改动已撤销，说明它不是当前棋盘格的来源。
+
+隔离实验（均临时改 shader 并在验证后撤销）：
+- 旁路级联阴影、接触阴影、SSAO 和后处理后，原始 `prefilteredColor` 与原始 `irradiance`
+  仍带同样条纹；因此它不是阴影或后处理产物。
+- 对同一张 IBL 纹理用固定 UV `(0.5, 0.5)` 采样，画面完全均匀；纹理采样路径本身正常。
+- 把解码后的 `eyeNormal*0.5+0.5` 直接输出，庭院区域出现密集彩虹棋盘；把 G-Buffer 里的
+  八面体 `.rg`、甚至未经矩阵变换的 `osg_Normal.xy` 输出，也都有相同高频结构。
+  法线贴图的 `.rg` 是平坦的 `(0.5,0.5)`，旁路法线贴图也不改变图案。
+- `assets/models/Sponza/Sponza.gltf` 的 primitive 101 有 11890 个顶点、837 种不同法线：
+  庭院/水面网格本身就带高频顶点法线。
+- 试过把 IBL 粗糙度下限抬到 0.4，并对 NormalBuffer 做 4 邻域空间滤波，图案仅略微减弱、未消除；
+  这些无效缓解已从工作树撤销。
+
+**当时的错误结论（已被 2026-12-15 最终定位推翻）**：曾把青绿棋盘格归因于 Sponza 庭院/水面
+高频几何法线在天空 IBL 下的镜面反射，并认为应改模型/材质。实际是背面剔除绕序错误导致的
+模型背面渲染：看到的“反向/高频法线”是屋面板底面和墙体内表面，不是模型本身的问题；
+模型、材质、IBL 均无需修改。
+
+#### 2026-12-15 追加：更换 IBL 与 gles-on-webgpu 状态
+- 按建议把 demo 临时切到 `sunset.png` + `sunset.ibl.rseq`（同步改 `webgpu_pbr.cpp` 和
+  `wasm/wgpu_pbr_demo/CMakeLists.txt` 的预载项，删 `.data/.html` 后重建）。截图
+  `build/wgpu_shots/pbr_sunset.png` 明显更亮、更暖，说明 `sunset.ibl.rseq` 已实际加载；但庭院水面的
+  棋盘状反射仍然存在。随后已把默认资源恢复为 `barcelona.hdr` / `barcelona.ibl.rseq`。
+- 另试过把 IBL 方向改为从深度重建的几何法线（`dFdx/dFdy(eyePosition)`），棋盘仍存在；该实验已撤销。
+- 纹理上传、mipmap 和 RGB16F→RGBA16F 重排均已用运行时日志证实正常；诊断期的纹理/缓冲临时日志
+  已全部撤销。`gles-on-webgpu` 现在只保留最终的 `frontFace` 绕序修复（见下），另多出未跟踪的
+  构建产物目录 `wasm-sdk/`。
+
+#### 2026-12-15 最终根因与修复：FBO Y 镜像导致正反面剔除翻转
+
+**现象与定位过程**
+- 桌面 GL3 core 与 WebGPU 用同一相机、同一 Sponza.osgb 和同一诊断 shader：
+  `std_gbuffer.vert.glsl` 把 `normalize(osg_Normal)*0.5+0.5` 写入 `texCoord0`，G-Buffer 写
+  NormalBuffer，Lighting 原样输出。桌面原始法线为：前墙青绿 `(0,177,177)`、屋顶绿 `(167,250,182)`；
+  修复前 WebGPU 为前墙粉红 `(243,177,177)`、屋顶洋红 `(182,19,182)`，且 `G/B` 与桌面一致，
+  只有法线的轴向符号相反。
+- 单独用常量 `texCoord0=(0.2,0.4,0.6)` 测试，桌面与 WebGPU 输出像素级一致 ⇒ G-Buffer/
+  NormalBuffer/光照/色调映射/显示链路本身相同，差异只在顶点法线属性读取的值。
+- 浏览器侧通过 CDP 拦截确认：传给 `device.createShaderModule` 的 WGSL 正确
+  （`@location(1) _uosg_Normal: vec3<f32>`），`createRenderPipeline` 的顶点布局正确
+  （slot1 stride=12 float32x3 offset=0），`setVertexBuffer(1, buf, 38100)` 正确；从 GPU 缓冲
+  `copyBufferToBuffer` 读回偏移 38100 的字节等于 Sponza glTF 法线（如 `-0.6519,0.0427,0.7571`），
+  大网格 p101 屋面缓冲法线统计也与 glTF 完全一致（`+Y=3878/-Y=2280`）。因此**不是顶点数据、
+  顶点布局、偏移或 buffering 问题**。
+- 将浏览器侧 `createRenderPipeline` 中 `cullMode !== 'none'` 的 `primitive.frontFace` 翻转后，
+  WebGPU 诊断画面立刻与桌面一致 ⇒ 修复前 WebGPU 实际绘制的是**模型背面**：Sponza 屋面板/墙体是
+  有厚度的双层几何，正面被剔除后看到的是内表面（法线朝内），所以原始法线看起来“整体反向”。
+
+**根因**
+- `gles-on-webgpu/src/libANGLE/renderer/wgpu/ContextWgpu.cpp` 的
+  `handleDirtyDriverUniforms()` 中，`flipXY.w` 在“FBO (`flipY()==false`) + 默认
+  `LowerLeft` clip origin”时为 `-1`，WGSL 顶点着色器会执行
+  `gl_Position.y *= flipXY.w`，把 FBO 渲染内容上下镜像以匹配 GL 纹理坐标原点。
+- 这个镜像会同时**翻转三角形绕序**。但 `RenderPipelineDesc::createPipeline()` 仍直接使用
+  `gl_wgpu::GetFrontFace(glState.frontFace)`（GL 默认 `CCW`）作为 WebGPU `primitive.frontFace`，
+  没有补偿镜像；于是 `GL_CULL_FACE ON + GL_BACK`（`LoadSceneGLTF` 对非 double-sided 材质开启）
+  实际剔除了 GL 正面、保留背面。桌面 GL 渲染到 FBO 没有该镜像，因此两边画面不同。
+- 之前怀疑的 IBL 通道重排、mipmap、材质法线贴图、阴影、法线缓冲都不是原因；模型/材质无需修改。
+
+**修复（仅改 `D:/Solutions/osgverse/gles-on-webgpu`）**
+- `src/libANGLE/renderer/wgpu/wgpu_pipeline_state.h`：在 `PackedPrimitiveState` 中用原本空闲的
+  `pad0` 位新增 `flipFrontFace : 1`；增加 `RenderPipelineDesc::setFlipFrontFace(bool)` 声明。
+- `src/libANGLE/renderer/wgpu/wgpu_pipeline_state.cpp`：实现 `setFlipFrontFace()`（变化时返回
+  true，使管线缓存键/当前管线失效）；`createPipeline()` 中若 `flipFrontFace` 为真，则把
+  `pipelineDesc.primitive.frontFace` 在 `CCW/CW` 间互换。
+- `src/libANGLE/renderer/wgpu/ContextWgpu.cpp`：
+  - `DIRTY_BIT_DRAW_FRAMEBUFFER_BINDING` 分支：按
+    `framebufferWgpu->flipY() != (glState.getClipOrigin() == gl::ClipOrigin::LowerLeft)`
+    计算顶点着色器是否镜像 Y，并调用 `setFlipFrontFace()`，变化时 `invalidateCurrentRenderPipeline()`。
+  - `DIRTY_BIT_CLIP_CONTROL` 分支同样重算该位（clip origin 改变也会影响是否镜像）。
+  - `ContextWgpu.cpp` 是 `cmake/angle.cmake` 生成到 `out-wasm/patched_sources` 的受补丁文件；
+    本次改动位于未被现有补丁匹配的区域，重新执行 `emcmake cmake -S . -B out-wasm -GNinja` 后
+    已自动进入 patched_sources；修改后必须重新 configure，再 `cmake --build out-wasm -j8`，
+    并把 `out-wasm/libangle_wgpu_backend.a` 复制到 `wasm-sdk/lib/`。
+  - 验证：重新链接 `build/wgpu_pbr_wasm` 后，原始法线诊断页面在干净浏览器（无任何 CDP 注入）
+    输出与桌面一致：前墙 `(0,177,177)/(0,182,182)`、屋顶绿 `(167,250,182)`；
+    恢复干净着色器重建后，WebGPU PBR 截图 `build/wgpu_shots/web_clean_final.png` 青绿棋盘格消失，
+    墙面/屋顶恢复正常石材外观；simple demo 重新链接后截图
+    `build/wgpu_shots/simple_frontface_final.png` 也正常。页面日志仍为 `EGL 1.5 - Google Inc. (WebGPU)`、
+    `ANGLE (WebGPU, WebGPU, )`；旧的 `invalid enumerant` 警告是既有噪声。
+  - 未运行 gles-on-webgpu 原生单测（本机为 Windows 原生，无该仓库的 Linux 原生测试环境）。
+
 
 ## Contributing
 

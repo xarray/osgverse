@@ -379,6 +379,7 @@ if not "!SkipOsgBuild!"=="1" (
     %SedEXE% -i.bak "s/ADD_PLUGIN_DIRECTORY(obj)/#ADD_PLUGIN_DIRECTORY(#obj)/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/ADD_PLUGIN_DIRECTORY(ffmpeg)/#ADD_PLUGIN_DIRECTORY(#ffmpeg)/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/TIFF_FOUND AND OSG_CPP_EXCEPTIONS_AVAILABLE/TIFF_FOUND/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
+    %SedEXE% -i.bak "s/PNG_FOUND AND OSG_CPP_EXCEPTIONS_AVAILABLE/PNG_FOUND/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/IF(WIN32 AND NOT ANDROID)/IF(${OSG_WINDOWING_SYSTEM} STREQUAL \"Win32\" AND WIN32 AND NOT ANDROID)/g" "%OpenSceneGraphRoot%\src\osgViewer\CMakeLists.txt"
     %SedEXE% -i.bak "s/ANDROID_3RD_PARTY()/#ANDROID_3RD_PARTY(#)/g" "%OpenSceneGraphRoot%\CMakeLists.txt"
 
@@ -503,7 +504,7 @@ if "!BuildMode!"=="7" (
         -DEGL_LIBRARY=!AngleWasmRoot!/lib/libGLESv2_EGL.a
     if not "!SkipOsgBuild!"=="1" (
         cd %CurrentDir%\build\osg_webgpu
-        cmake !BasicCmakeOptions! !ExtraOptions! %CurrentDir%\helpers\osg_builder\webgpu
+        cmake !ThirdDepOptions! !ExtraOptions! %CurrentDir%\helpers\osg_builder\webgpu
         cmake --build . -j8 --target install
         if not !errorlevel! == 0 (goto exit)
     )
@@ -624,7 +625,8 @@ if "!BuildMode!"=="7" (
         -DCMAKE_CXX_FLAGS="-I!AngleWasmRoot!/include" ^
         -DOSG_ROOT="%CurrentDir%\build\sdk_wasm_webgpu" %CurrentDir%
     cmake --build . -j8 --config Release --target osgVerseDependency osgVerseAnimation osgVerseModeling ^
-        osgVerseReaderWriter osgVersePipeline osgVerseScript osgVerseWrappers osgVerseUI osgVerseAI
+        osgVerseReaderWriter osgVersePipeline osgVerseScript osgVerseWrappers osgVerseUI osgVerseAI ^
+        osgdb_verse_ktx osgdb_verse_image
     if not !errorlevel! == 0 (goto exit)
 
     rem The WebGPU demo is configured as its own project because a WebGPU build
@@ -755,6 +757,8 @@ if "!SourceCodePatched!"=="1" (
     %SedEXE% -i.bak "s/ADD_PLUGIN_DIRECTORY(#cfg)/#ADD_PLUGIN_DIRECTORY(cfg)/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/ADD_PLUGIN_DIRECTORY(#obj)/#ADD_PLUGIN_DIRECTORY(obj)/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/ADD_PLUGIN_DIRECTORY(#ffmpeg)/#ADD_PLUGIN_DIRECTORY(ffmpeg)/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
+    %SedEXE% -i.bak "s/TIFF_FOUND/TIFF_FOUND AND OSG_CPP_EXCEPTIONS_AVAILABLE/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
+    %SedEXE% -i.bak "s/PNG_FOUND/PNG_FOUND AND OSG_CPP_EXCEPTIONS_AVAILABLE/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/IF(${OSG_WINDOWING_SYSTEM} STREQUAL \"Win32\" AND WIN32 AND NOT ANDROID)/IF(WIN32 AND NOT ANDROID)/g" "%OpenSceneGraphRoot%\src\osgViewer\CMakeLists.txt"
     %SedEXE% -i.bak "s/#ANDROID_3RD_PARTY(#)/ANDROID_3RD_PARTY()/g" "%OpenSceneGraphRoot%\CMakeLists.txt"
     %SedEXE% -i.bak "s#NULL;\/\/dlopen\/\/(#dlopen(#g" "%OpenSceneGraphRoot%\src\osgDB\DynamicLibrary.cpp"

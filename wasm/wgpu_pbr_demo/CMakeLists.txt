@@ -177,6 +177,8 @@ TARGET_LINK_OPTIONS(osgVerse_WebGPUPbr PRIVATE
     "-sWASM_BIGINT"
     "-sUSE_SDL=2"
     "-pthread"
+    # osgVerse's libraries are compiled with OpenMP; link its runtime explicitly.
+    "-fopenmp=libomp"
     # The offscreen build reads frame.png back through Module.FS.
     "-sEXPORTED_RUNTIME_METHODS=FS"
     # The standard pipeline enables the Gaussian splatting sorter, which starts

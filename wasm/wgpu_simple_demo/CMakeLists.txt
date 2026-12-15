@@ -167,6 +167,8 @@ TARGET_LINK_OPTIONS(osgVerse_WebGPUSimple PRIVATE
     "-sWASM_BIGINT"
     "-sUSE_SDL=2"
     "-pthread"
+    # osgVerse's libraries are compiled with OpenMP; link its runtime explicitly.
+    "-fopenmp=libomp"
     "-sPTHREAD_POOL_SIZE=0")
 
 SET_PROPERTY(TARGET osgVerse_WebGPUSimple APPEND PROPERTY LINK_DEPENDS

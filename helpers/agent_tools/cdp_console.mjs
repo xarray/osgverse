@@ -42,6 +42,8 @@ const onEvent = (msg) => {
 
 async function main() {
   const { send, close } = await openSession({ port, onEvent });
+  await send('Network.enable');
+  await send('Network.setCacheDisabled', { cacheDisabled: true });
   await send('Log.enable');
   console.log(`navigating to ${url}`);
   await send('Page.navigate', { url });
