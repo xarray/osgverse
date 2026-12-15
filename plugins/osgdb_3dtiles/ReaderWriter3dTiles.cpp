@@ -13,6 +13,7 @@
 
 #include "3rdparty/rapidxml/rapidxml.hpp"
 #include "3rdparty/picojson.h"
+#include "MetadataXml.h"
 #include "pipeline/Global.h"
 #include "readerwriter/Utilities.h"
 #include <modeling/GaussianGeometry.h>
@@ -20,10 +21,67 @@
 #include <fstream>
 #include <sstream>
 #include <limits.h>
+#ifdef _WIN32
+#   ifndef NOMINMAX
+#      define NOMINMAX
+#   endif
+#   include <windows.h>
+#endif
 #define WRITE_TO_OSG 0
 
 namespace
 {
+    static osgDB::DirectoryContents getDirectoryContentsEx(const std::string& dirName)
+    {
+#ifdef _WIN32
+        // OSG's getDirectoryContents uses ANSI Win32 APIs in some builds; enumerate with the
+        // wide API and return UTF-8 names so non-ASCII folder paths work consistently.
+        std::wstring wide;
+        int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, dirName.c_str(), -1, NULL, 0);
+        if (len > 0)
+        {
+            wide.resize(len);
+            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, dirName.c_str(), -1, &wide[0], len);
+        }
+        else
+        {
+            len = MultiByteToWideChar(CP_ACP, 0, dirName.c_str(), -1, NULL, 0);
+            if (len <= 0) return osgDB::DirectoryContents();
+            wide.resize(len);
+            MultiByteToWideChar(CP_ACP, 0, dirName.c_str(), -1, &wide[0], len);
+        }
+        while (!wide.empty() && wide[wide.size() - 1] == L'\0') wide.erase(wide.size() - 1);
+        if (wide.empty()) return osgDB::DirectoryContents();
+
+        std::wstring search = wide;
+        wchar_t last = search[search.size() - 1];
+        if (last != L'\\' && last != L'/') search += L'\\';
+        search += L'*';
+
+        osgDB::DirectoryContents contents;
+        WIN32_FIND_DATAW data;
+        HANDLE handle = FindFirstFileW(search.c_str(), &data);
+        if (handle != INVALID_HANDLE_VALUE)
+        {
+            do
+            {
+                int u8len = WideCharToMultiByte(CP_UTF8, 0, data.cFileName, -1, NULL, 0, NULL, NULL);
+                if (u8len > 1)
+                {
+                    std::string name(u8len, '\0');
+                    WideCharToMultiByte(CP_UTF8, 0, data.cFileName, -1, &name[0], u8len, NULL, NULL);
+                    name.resize(u8len - 1);
+                    contents.push_back(name);
+                }
+            } while (FindNextFileW(handle, &data) != 0);
+            FindClose(handle);
+        }
+        return contents;
+#else
+        return osgDB::getDirectoryContents(dirName);
+#endif
+    }
+
     static std::vector<std::string> split(const std::string& src, const char* seperator, bool ignoreEmpty)
     {
         std::vector<std::string> slist;
@@ -282,17 +340,9 @@ public:
         {
             std::string xml_contents((std::istreambuf_iterator<char>(fin)),
                                      std::istreambuf_iterator<char>());
-            rapidxml::xml_document<> doc;
-            doc.parse<rapidxml::parse_default>((char*)xml_contents.data());
-
-            rapidxml::xml_node<>* root = doc.first_node("ModelMetadata");
-            if (root != NULL)
-            {
-                rapidxml::xml_node<>* srs = root->first_node("SRS");
-                rapidxml::xml_node<>* origin = root->first_node("SRSOrigin");
-                return createFromMetadata(
-                    prefix, srs ? srs->value() : NULL, origin ? origin->value() : NULL);
-            }
+            osgVerse::TilesMetadata::Metadata metadata;
+            if (osgVerse::TilesMetadata::parseMetadata(xml_contents, metadata))
+                return createFromMetadata(prefix, metadata);
             else
                 return ReadResult::ERROR_IN_READING_FILE;
         }
@@ -354,28 +404,49 @@ protected:
         return fileName;
     }
 
-    osg::Node* createFromMetadata(const std::string& prefix, char* srs, char* origin) const
+    osg::Node* createFromMetadata(const std::string& prefix,
+                                  const osgVerse::TilesMetadata::Metadata& metadata) const
     {
         std::string dataFolder = prefix + "/Data/";
         osg::ref_ptr<osg::Node> tileGroup = createFromFolder(dataFolder);
-        if (origin != NULL)
+        if (metadata.hasOrigin) tileGroup->setUserValue("SRSOrigin", metadata.origin);
+        if (metadata.hasSRS) tileGroup->setUserValue("SRS", metadata.srs);
+
+        if (!metadata.hasSRS || !metadata.hasOrigin)
         {
-            std::vector<std::string> coords; osgDB::split(origin, coords, ',');
-            if (coords.size() > 2)
-            {
-                osg::Vec3d center(std::atof(coords[0].data()), std::atof(coords[1].data()),
-                                  std::atof(coords[2].data()));
-                tileGroup->setUserValue("SRSOrigin", center);
-            }
+            OSG_INFO << "[ReaderWriter3dtiles] metadata.xml lacks SRS or SRSOrigin, using local coordinates"
+                     << std::endl;
+            return tileGroup.release();
         }
-        if (srs != NULL) tileGroup->setUserValue("SRS", std::string(srs));
-        return tileGroup.release();
+
+        osgVerse::TilesMetadata::CoordinateResult placement;
+        if (!osgVerse::TilesMetadata::convertOrigin(metadata.srs, metadata.origin, placement))
+        {
+            OSG_WARN << "[ReaderWriter3dtiles] " << placement.message
+                     << " (SRSOrigin=" << metadata.originText << "), metadata transform skipped"
+                     << std::endl;
+            return tileGroup.release();
+        }
+
+        osg::ref_ptr<osg::MatrixTransform> transformNode = new osg::MatrixTransform;
+        transformNode->setName("MetadataECEFTransform");
+        transformNode->setMatrix(placement.localToECEF);
+        transformNode->setUserValue("SRS", metadata.srs);
+        transformNode->setUserValue("SRSOrigin", metadata.origin);
+        transformNode->addChild(tileGroup.get());
+        OSG_INFO << "[ReaderWriter3dtiles] Placed metadata " << metadata.srs << " origin "
+                 << metadata.origin << " at ECEF " << placement.localToECEF.getTrans()
+                 << ", geodetic (lat, lon, alt) = ("
+                 << osg::RadiansToDegrees(placement.lla[0]) << ", "
+                 << osg::RadiansToDegrees(placement.lla[1]) << ", " << placement.lla[2] << ")"
+                 << std::endl;
+        return transformNode.release();
     }
 
     osg::Node* createFromFolder(const std::string& prefix) const
     {
         osg::ref_ptr<osg::Group> group = new osg::Group;
-        osgDB::DirectoryContents tiles = osgDB::getDirectoryContents(prefix);
+        osgDB::DirectoryContents tiles = getDirectoryContentsEx(prefix);
         for (size_t i = 0; i < tiles.size(); ++i)
         {
             const std::string& tName = tiles[i];

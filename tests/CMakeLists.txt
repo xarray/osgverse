@@ -141,6 +141,8 @@ NEW_EXAMPLE(osgVerse_Test_OGC ogc_service_example.cpp)  # OGC web services (WMS 
 NEW_TEST(osgVerse_Test_Node_Selector misc/node_selector_test.cpp)  # NodeSelector overlay state and selection bookkeeping
 NEW_TEST(osgVerse_Test_IO_roundtrip misc/io_roundtrip_test.cpp)  # osgb/osgt/osg scene round trip (label: io)
 NEW_TEST(osgVerse_Test_Tangent_Compression misc/tangent_compression_test.cpp)  # optional lossless tangent compression round trips
+NEW_TEST(osgVerse_Test_Tiles_Metadata misc/tiles_metadata_test.cpp)  # ContextCapture metadata.xml SRS conversion checks
+TARGET_INCLUDE_DIRECTORIES(osgVerse_Test_Tiles_Metadata PRIVATE ${CMAKE_SOURCE_DIR}/plugins/osgdb_3dtiles)
 NEW_TEST(osgVerse_Test_Agent_Utilities misc/agent_utilities_test.cpp)  # AgentUtilities option/state/report checks
 NEW_TEST(osgVerse_Test_GPKG misc/gpkg_test.cpp)  # GeoPackage reader smoke check (needs VERSE_GPKG_TEST_FILE)
 NEW_TEST(osgVerse_Test_PBR_Layout misc/pbr_layout_test.cpp)  # pbrlayout pseudo-loader ORM packing check
@@ -252,6 +254,7 @@ ADD_VERSE_TEST(osgVerse_Test_PBR_Layout osgVerse_Test_PBR_Layout smoke)
 ADD_VERSE_TEST(osgVerse_Test_Modeling_Helpers osgVerse_Test_Modeling_Helpers smoke)
 ADD_VERSE_TEST(osgVerse_Test_IO_roundtrip osgVerse_Test_IO_roundtrip "smoke;io")
 ADD_VERSE_TEST(osgVerse_Test_Tangent_Compression osgVerse_Test_Tangent_Compression "smoke;io")
+ADD_VERSE_TEST(osgVerse_Test_Tiles_Metadata osgVerse_Test_Tiles_Metadata "smoke;io")
 ADD_VERSE_TEST(osgVerse_Test_KTX osgVerse_Test_KTX "smoke;io")
 ADD_VERSE_TEST(osgVerse_Test_Agent_Utilities osgVerse_Test_Agent_Utilities smoke)
 ADD_VERSE_TEST(osgVerse_Test_OGC osgVerse_Test_OGC net --service wms --dump-only)

@@ -291,7 +291,15 @@ namespace osgVerse
         {
             // https://github.com/isce-framework/isce3/blob/develop/cxx/isce3/core/Projections.cpp
             double cgb[6], cbg[6], utg[6], gtu[6], lon0, Qn, Zb;
-            int zone; bool isNorth; UTM(int code, const WGS84& wgs84 = WGS84());
+            double falseEasting, falseNorthing;
+            int zone; bool isNorth;
+            UTM(int code, const WGS84& wgs84 = WGS84());
+            /** General Transverse Mercator / Gauss-Kruger: lon0Rad is the central meridian in
+                radians, k0 the scale factor at the central meridian, and false easting/northing
+                are given in metres. */
+            UTM(double lon0Rad, double k0, bool north, double fe, double fn,
+                const WGS84& wgs84 = WGS84());
+            void initialize(double k0, bool north, double fe, double fn, const WGS84& wgs84);
             static double clenshaw(const double* a, int size, double real);
             static double clenshaw2(const double* a, int size, double real, double imag, double& R, double& I);
         };

@@ -474,10 +474,22 @@ Coordinate::UTM::UTM(int code, const WGS84& wgs84)
     else if ((code > 32700) && (code <= 32760)) { zone = code - 32700; isNorth = false; }
     else throw std::invalid_argument("Invalid EPSG Code for UTM Projection");
     lon0 = ((zone - 0.5) * (osg::PI / 30.)) - osg::PI;
+    initialize(0.9996, isNorth, 500000.0, isNorth ? 0.0 : 10000000.0, wgs84);
+}
 
-    // We have fixed k0 = 0.9996 here. This is standard for WGS84 zones.
+Coordinate::UTM::UTM(double lon0Rad, double k0, bool north, double fe, double fn,
+                     const WGS84& wgs84)
+{
+    zone = 0; isNorth = north; lon0 = lon0Rad;
+    initialize(k0, north, fe, fn, wgs84);
+}
+
+void Coordinate::UTM::initialize(double k0, bool north, double fe, double fn,
+                                 const WGS84& wgs84)
+{
+    falseEasting = fe; falseNorthing = fn; isNorth = north;
     double f = wgs84.eccentricitySq / (1.0 + std::sqrt(1.0 - wgs84.eccentricitySq)); double n = f / (2.0 - f);
-    Qn = (0.9996 / (1. + n)) * (1. + n * n * ((1. / 4.) + n * n * ((1. / 64.) + ((n * n) / 256.))));
+    Qn = (k0 / (1. + n)) * (1. + n * n * ((1. / 4.) + n * n * ((1. / 64.) + ((n * n) / 256.))));
 
     // Gaussian -> Geodetic == cgb; Geodetic -> Gaussian == cbg
     cgb[0] = n * (2 + n * ((-2. / 3.) + n * (-2 + n * ((116. / 45.) +
@@ -633,9 +645,10 @@ osg::Vec3d Coordinate::convertWebMercatorToLLA(const osg::Vec3d& yxz, const WGS8
 
 osg::Vec3d Coordinate::convertLLAtoUTM(const osg::Vec3d& lla, const UTM& utm, const WGS84& wgs84)
 {
+    // lla = (latitude, longitude, altitude), matching convertLLAtoECEF.
     // Elliptical Lat, Lon -> Gaussian Lat, Lon
-    double gauss = UTM::clenshaw(utm.cbg, 6, 2. * lla[1]) + lla[1];
-    double lam = lla[0] - utm.lon0;  // Adjust longitude for zone offset
+    double gauss = UTM::clenshaw(utm.cbg, 6, 2. * lla[0]) + lla[0];
+    double lam = lla[1] - utm.lon0;  // Adjust longitude for zone offset
 
     // Account for longitude and get Spherical N,E
     double Cn = std::atan2(std::sin(gauss), std::cos(lam) * std::cos(gauss));
@@ -646,16 +659,16 @@ osg::Vec3d Coordinate::convertLLAtoUTM(const osg::Vec3d& lla, const UTM& utm, co
     double dCn = 0.0, dCe = 0.0; Ce = asinh(tan(Ce));
     Cn += UTM::clenshaw2(utm.gtu, 6, 2 * Cn, 2 * Ce, dCn, dCe); Ce += dCe;
     if (std::fabs(Ce) <= 2.623395162778)
-        return osg::Vec3d((utm.Qn * Ce * wgs84.radiusEquator) + 500000.0,
+        return osg::Vec3d((utm.Qn * Ce * wgs84.radiusEquator) + utm.falseEasting,
                           (((utm.Qn * Cn) + utm.Zb) * wgs84.radiusEquator) +
-                          (utm.isNorth ? 0. : 10000000.), lla[2]);
+                          utm.falseNorthing, lla[2]);
     return osg::Vec3d();
 }
 
 osg::Vec3d Coordinate::convertUTMtoLLA(const osg::Vec3d& coord, const UTM& utm, const WGS84& wgs84)
 {
-    double Cn = (coord[1] - (utm.isNorth ? 0. : 10000000.0)) / wgs84.radiusEquator;
-    double Ce = (coord[0] - 500000.0) / wgs84.radiusEquator;
+    double Cn = (coord[1] - utm.falseNorthing) / wgs84.radiusEquator;
+    double Ce = (coord[0] - utm.falseEasting) / wgs84.radiusEquator;
     Cn = (Cn - utm.Zb) / utm.Qn; Ce /= utm.Qn;  // Normalize N,E to Spherical N,E
     if (std::fabs(Ce) <= 2.623395162778)
     {   // N,E to Spherical Lat, Lon
@@ -664,9 +677,9 @@ osg::Vec3d Coordinate::convertUTMtoLLA(const osg::Vec3d& coord, const UTM& utm, 
 
         // Spherical Lat, Lon to Gaussian Lat, Lon
         double sinCe = std::sin(Ce), cosCe = std::cos(Ce);
-        Ce = std::atan2(sinCe, cosCe * std::cos(Cn));
-        Cn = std::atan2(std::sin(Cn) * cosCe, std::hypot(sinCe, cosCe * std::cos(Cn)));
-        return osg::Vec3d(Ce + utm.lon0, UTM::clenshaw(utm.cgb, 6, 2 * Cn) + Cn, coord[2]);
+        double lon = std::atan2(sinCe, cosCe * std::cos(Cn));
+        double lat = std::atan2(std::sin(Cn) * cosCe, std::hypot(sinCe, cosCe * std::cos(Cn)));
+        return osg::Vec3d(UTM::clenshaw(utm.cgb, 6, 2 * lat) + lat, lon + utm.lon0, coord[2]);
     }
     return osg::Vec3d();
 }
