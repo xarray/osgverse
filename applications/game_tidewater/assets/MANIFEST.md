@@ -19,7 +19,7 @@
 
 ## 路径约定
 
-- 运行时通过环境变量 **`TW_ASSET_DIR`** 指向 `osgverse/applications/tidewater_demo/assets/`
+- 运行时通过环境变量 **`TW_ASSET_DIR`** 指向 `applications/game_tidewater/assets/`
   （`tools/shot.ps1`、`run_tidewater.ps1` 已设置）。源码仍保留**旧开发机的绝对路径 fallback 常量**（未改），
   所以**直接跑 exe 时请设 `TW_ASSET_DIR`**。
 - `props_scene.inc` 的 `twScan::DIR` 已改为跟随 `g_assetDir`；鲸鱼/音频/云等也都从 `TW_ASSET_DIR`
@@ -134,7 +134,7 @@ ffmpeg；PNG 用纯 JS zlib）。
 注：`cloudshape64.raw` 是唯一一个“既随包（参考原件）又有生成兜底”的条目，因此 20 个缓存文件里含它；
 若只算“必须生成”的则是其余 19 个。生成器/工具的一致性回归（`gen_check`、`veg_check`、`cloud_check`、
 `reef_check`、`fish_check`、`canopy_check`、`boat_check`、`village_check`）源码在
-`osgverse/applications/tidewater_demo/tools/`（仓库不提供 CMake target，`fish_check` 等由手工 `cl` 编译，
+`applications/game_tidewater/tools/`（仓库不提供 CMake target，`fish_check` 等由手工 `cl` 编译，
 见 `docs/fidelity/m0/fish.md`）。
 
 ## 6. 已退役 / 待 M2 的资产

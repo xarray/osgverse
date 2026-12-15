@@ -16,7 +16,7 @@
 // Node >= 22 (imports the reference ES modules directly). A WebGPU-capable GPU/driver is needed
 // for --check too? No: --check is pure file I/O + SHA-256 and does not touch WebGPU.
 //
-// Output (default): osgverse/applications/tidewater_demo/assets/village/vlg_<map>_<w>x<h>.raw
+// Output (default): applications/game_tidewater/assets/village/vlg_<map>_<w>x<h>.raw
 //   e.g. vlg_woodA_1024x1024.raw, vlg_roofA_512x1024.raw
 // Manifest: tools/assets/village_maps.manifest.json (tracked, small) + a copy next to the raws.
 //
@@ -41,7 +41,7 @@ import { deflateSync } from 'node:zlib';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '../..');
 const REF = join(ROOT, 'reference');
-const DEFAULT_OUT = join(ROOT, 'osgverse/applications/tidewater_demo/assets/village');
+const DEFAULT_OUT = join(ROOT, 'applications/game_tidewater/assets/village');
 const DEFAULT_MANIFEST = join(ROOT, 'tools/assets/village_maps.manifest.json');
 const DEFAULT_PREVIEW = join(ROOT, 'tmp/m1/village/previews');
 
@@ -599,7 +599,7 @@ if ( o.help ) {
 
 	console.log( `usage: node tools/assets/bake_village_maps.mjs [options]
   --check             verify raw files against the manifest (size + sha256), no WebGPU needed
-  --out <dir>         raw output dir (default osgverse/applications/tidewater_demo/assets/village)
+  --out <dir>         raw output dir (default applications/game_tidewater/assets/village)
   --manifest <path>   manifest path (default tools/assets/village_maps.manifest.json)
   --only a,b          bake only these maps (manifest entries for the others are kept)
   --preview <dir>     preview dir (default tmp/m1/village/previews)

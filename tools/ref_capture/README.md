@@ -17,7 +17,7 @@
 | GPU | 参考抓帧与移植端渲染都需要 GPU；远程桌面/无 GPU 环境会失败。 |
 | `reference/` | Tidewater 参考源码（MIT，`git clone` 上游后放到 `reference/`，或 `--root <dir>` / `TW_REF_ROOT`）。需要 `reference/src/main.js` 存在。 |
 | ffmpeg（可选但推荐） | `make_refshots.mjs` 必需；`compare.mjs --out` 优先用它拼并排图（缺失时退回纯 JS PNG，文件更大）。默认找 `C:\Program Files\nodejs\ffmpeg.exe`，可用 `--ffmpeg` / `FFMPEG` / PATH。本机实测 ffmpeg 6.1.1。 |
-| 移植端构建（仅 port 侧） | `build/verse/bin/osgVerse_Tidewater.exe` + `tools/shot.ps1`（`tools/build.ps1` 构建）。 |
+| 移植端构建（仅 port 侧） | `build/verse/bin/osgVerse_Game_TideWater.exe` + `tools/shot.ps1`（`tools/build.ps1` 构建）。 |
 
 工具只在 Windows 上验证过（`taskkill`、`C:\...` 默认路径）；Linux/macOS 理论可用，但需改 `--chrome`、`--ffmpeg`，
 且进程清理不会用 `taskkill`。

@@ -8,7 +8,7 @@
 // Why this script exists
 // ----------------------
 // The reference ships 43 Ogg Vorbis recordings under public/audio (CC0, see CREDITS.md). The port's
-// ambience (osgverse/applications/tidewater_demo/audio.inc) plays three of them through the Windows
+// ambience (applications/game_tidewater/audio.inc) plays three of them through the Windows
 // MCI "waveaudio" device, which only accepts PCM WAV. This script copies the reference payload
 // verbatim (so the rest of the recordings are available for the M2 event-sound work), transcodes the
 // three beds the port currently plays, and records exactly what it did.
@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const REF_REL = 'reference/public/audio';
-const OUT_REL = 'osgverse/applications/tidewater_demo/assets/audio';
+const OUT_REL = 'applications/game_tidewater/assets/audio';
 const REF_DIR = path.join(ROOT, REF_REL);
 const OUT_DIR = path.join(ROOT, OUT_REL);
 const MANIFEST_NAME = 'conversion-manifest.json';

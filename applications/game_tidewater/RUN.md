@@ -27,7 +27,7 @@
 > 另：B9 文档/清单同步（本次）：`docs/fidelity/` 入库、`README.md`/`assets/MANIFEST.md`/`RUN.md`/`tools/README.md` 更新、
 `CMakeLists.txt` 注释 MCI→waveOut。
 
-### 验收数字（同一个 exe：`build/verse/bin/osgVerse_Tidewater.exe`，2026-12-14 19:01:00，2,748,416 B，SHA256 `7caa43bd…`）
+### 验收数字（同一个 exe：`build/verse/bin/osgVerse_Game_TideWater.exe`，2026-12-14 19:01:00，2,748,416 B，SHA256 `7caa43bd…`）
 
 - **确定性**：beach 960×540 的 `*.bmp_0.bmp` 两次/三次运行 SHA256 相同 **`6FA357B8…F15630`**（跨 18:57 与 19:01 两版 exe）；
   `TW_SEQ=3` 两次运行逐帧 hash 相同且帧间不同。命令：`tools/shot.ps1 -Out tmp/m0/det-beach-c -Res 960x540 -View beach`，再 `Get-FileHash … -Algorithm SHA256`。
@@ -36,7 +36,7 @@
   全资产位只剩预期中的 `title overlay missing`（M2 用 keyart 替代）。
 - **对拍**：`tools/shot.ps1 -Out tmp/m0/port-beach -Res 2560x1267 -View beach` + `node tools/ref_capture/compare.mjs --view beach --ref tmp/refstills/ref-beach.bgra --port tmp/m0/port-beach.bmp_0.bmp` → beach 27.63 / 0.5997；pier 35.11 / 0.4471；sunFlare 51.82 / 0.7401（仅确认 lookSun 指向，不作阈值）。
   参考基线用 `node tools/ref_capture/capture_ref.mjs --tag ref --timeout 900` 重抓；安静环境重复抓取逐像素一致，GPU 繁忙时会得到 ~0.66 RMSE 的均匀小变体（约 0.7 的噪声地板）。
-- **鱼**：`node tools/oracle/tools_gen_fish.mjs` → `build/ref/twfish.bin`（3,870,004 B）；`osgverse/applications/tidewater_demo/tools/fish_check.exe build/ref/twfish.bin build/ref/twfish_groups.txt tmp/m0/fish_cpp_bake` → `BYTE IDENTICAL`、`PASS`。
+- **鱼**：`node tools/oracle/tools_gen_fish.mjs` → `build/ref/twfish.bin`（3,870,004 B）；`applications/game_tidewater/tools/fish_check.exe build/ref/twfish.bin build/ref/twfish_groups.txt tmp/m0/fish_cpp_bake` → `BYTE IDENTICAL`、`PASS`。
 - **音频**：`node tools/assets/convert_audio.mjs --check` → PASS；`TW_NOAUDIO=1` 负向验证 `0/3 layers started`、exit 0。
 - **鲸鱼**：`node tools/assets/make_whale_assets.mjs --check` → CHECK OK；`TW_WHALECAM=20,200,3.0;TW_WHALE_SKIP=22.8` 抓喷气、`TW_WHALE_SKIP=143.6` 抓尾鳍。
 - **道具**：`node tools/assets/repack_props.mjs`（结果确定）；日志无 `props_catalog.txt missing` / `missing texture` / OBJ `reversed`。
@@ -48,7 +48,7 @@
 - **生成类 20 文件 163.3 MiB**（`build/verse/bin/gen_cache/`，首次运行自动生成，`--bake-assets <dir>` 可导出）：
   地形/植被/叶簇/冠层/云/泡沫/礁石/鱼群(含 30 字段群表)/村落/船。`assets/terrain/`、`vegetation/`、`reef/`、`boat/`、`village/`、`ocean/` 已不再需要。
 - **旧的 226.7 MiB / 77 文件资产包已作废**；`title overlay`（旧 12.4 MiB 静态叠图）**退役**，代码仍打印 `title overlay missing` 但默认 `titleAmount=0`，M2 用 `reference/public/ui/keyart*.jpg` 做 loader/start UI。
-- Bootstrap 脚本：`tools/assets/convert_audio.mjs`、`make_whale_assets.mjs`、`repack_props.mjs`（cloud shape 取上游 `baseShape64.bin` 的 mip0 或 `tools_gen_clouds`；keyart 待 M2）。详见 [`assets/MANIFEST.md`](osgverse/applications/tidewater_demo/assets/MANIFEST.md) 与 [`tools/README.md`](tools/README.md)。
+- Bootstrap 脚本：`tools/assets/convert_audio.mjs`、`make_whale_assets.mjs`、`repack_props.mjs`（cloud shape 取上游 `baseShape64.bin` 的 mip0 或 `tools_gen_clouds`；keyart 待 M2）。详见 [`assets/MANIFEST.md`](applications/game_tidewater/assets/MANIFEST.md) 与 [`tools/README.md`](tools/README.md)。
 
 ### 对旧结论的更正（以 M0 为准）
 
@@ -98,7 +98,7 @@
 ## 2. 地形：已经从"读文件"变成"算出来"
 
 - 移植源：参考项目 `src/world/TerrainData.js` + `terrain/TerrainNoise.js` + `terrain/IslandShape.js` + `util/Noise.js`
-- 产出：`applications/tidewater_demo/gen/tw_gen_math.h`（484 行）、`gen/tw_gen_terrain.h`（839 行），header-only、无外部依赖、C++17
+- 产出：`applications/game_tidewater/gen/tw_gen_math.h`（484 行）、`gen/tw_gen_terrain.h`（839 行），header-only、无外部依赖、C++17
 - 入口：`twTerrain::generate(seed)`，填的还是原来的 `g_height` / `g_mask[7]`，**渲染/物理/水查询代码一行没改**
 - 自动回退：资产文件不存在时自动生成；也可 `TW_GEN=1` 强制生成，`TW_SEED=n` 换岛
 - 数值验收（`tools/gen_check.cpp`）：
@@ -130,7 +130,7 @@
 cmake -S osgverse -B build/verse -G "Visual Studio 18 2026" -A x64 `
       -DCMAKE_INSTALL_PREFIX=$PWD/build/verse/sdk -DOSG_ROOT=$PWD/build/sdk `
       -DVERSE_BUILD_WITH_QT=OFF -DVERSE_BUILD_WITH_CUDA=OFF
-cmake --build build/verse --config Release --target osgVerse_Tidewater
+cmake --build build/verse --config Release --target osgVerse_Game_TideWater
 
 # 跑（不需要地形资产，会自动生成）
 .\run_tidewater.ps1 -Res 1600x900 --shot D:\tmp\frame.bmp

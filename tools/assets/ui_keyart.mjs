@@ -7,14 +7,14 @@
 //
 // What this is for
 // ----------------
-// The M2 app shell (osgverse/applications/tidewater_demo/shell.inc) draws the reference's keyart
+// The M2 app shell (applications/game_tidewater/shell.inc) draws the reference's keyart
 // behind the start screen and the "Building world…" splash, exactly like reference/index.html
 // (#loader .loader-art + ui.css .tw-start). The keyart is upstream artwork from the reference
 // project (reference/public/ui/keyart.jpg, 2560x1440; keyart-720.jpg is the 1280x720 srcset
 // variant), so it is copied verbatim rather than re-encoded: both files are the reference's own
 // JPEG bytes.
 //
-// The runtime asset drop (osgverse/applications/tidewater_demo/assets/) is out-of-band and
+// The runtime asset drop (applications/game_tidewater/assets/) is out-of-band and
 // git-ignored (assets/.gitignore keeps only .gitignore + MANIFEST.md), so this script is the
 // reproducible way to provision the two UI files; rerunning it is a no-op once they match.
 // Like every other asset script it records what it copied in a manifest next to the files
@@ -30,7 +30,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const REF_REL = 'reference/public/ui';
-const OUT_REL = 'osgverse/applications/tidewater_demo/assets/ui';
+const OUT_REL = 'applications/game_tidewater/assets/ui';
 const REF_DIR = path.join(ROOT, REF_REL);
 const OUT_DIR = path.join(ROOT, OUT_REL);
 const MANIFEST_NAME = 'manifest.json';
@@ -133,9 +133,9 @@ function main() {
             reference: {
                 source: 'reference/public/ui/keyart.jpg + keyart-720.jpg',
                 usedBy: 'reference/index.html #loader .loader-art (srcset) and src/ui/UI.js _buildStart; port: shell.inc paintStart()/paintSplash()',
-                consumers: 'osgverse/applications/tidewater_demo/shell.inc (paintStart, paintSplash, drawKeyart)',
+                consumers: 'applications/game_tidewater/shell.inc (paintStart, paintSplash, drawKeyart)',
             },
-            runtimePath: 'osgverse/applications/tidewater_demo/assets/ui/ (TW_ASSET_DIR/ui/), git-ignored like the rest of the asset drop',
+            runtimePath: 'applications/game_tidewater/assets/ui/ (TW_ASSET_DIR/ui/), git-ignored like the rest of the asset drop',
             files: entries,
         };
         fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');

@@ -19,7 +19,7 @@ function opt(name, def) { const i = args.indexOf(name); return i >= 0 && args[i 
 const check = args.includes('--check');
 const root = process.cwd();
 const inFile = path.resolve(opt('--in', path.join(root, 'reference/public/clouds/baseShape64.bin')));
-const outFile = path.resolve(opt('--out', path.join(root, 'osgverse/applications/tidewater_demo/assets/clouds/cloudshape64.raw')));
+const outFile = path.resolve(opt('--out', path.join(root, 'applications/game_tidewater/assets/clouds/cloudshape64.raw')));
 
 if (!fs.existsSync(inFile)) { console.error(`[cloudshape] missing input: ${inFile}\n  clone the MIT reference project to reference/ first (see README)`); process.exit(1); }
 let buf = fs.readFileSync(inFile);

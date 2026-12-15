@@ -40,7 +40,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const REF_REL = 'reference/public/audio';
 const BANK_REL = 'reference/src/audio/soundBank.js';
-const OUT_REL = 'osgverse/applications/tidewater_demo/assets/audio/events';
+const OUT_REL = 'applications/game_tidewater/assets/audio/events';
 const REF_DIR = path.join(ROOT, REF_REL);
 const BANK_FILE = path.join(ROOT, BANK_REL);
 const OUT_DIR = path.join(ROOT, OUT_REL);
@@ -374,7 +374,7 @@ function main() {
         `catalogue in \`${BANK_REL}\` (43 field recordings, CC0; see reference/public/audio/CREDITS.md).`,
         '',
         `Format: PCM s16le, ${FORMAT.channels} channel, ${FORMAT.sampleRate} Hz — mono point sources for the`,
-        'software mixer in osgverse/applications/tidewater_demo/audio.inc, which linear-resamples to',
+        'software mixer in applications/game_tidewater/audio.inc, which linear-resamples to',
         '44.1 kHz at load. The 3 ambience beds (surf/wind/gulls) are still 44.1 kHz stereo WAVs made by',
         'tools/assets/convert_audio.mjs and live one directory up.',
         '',

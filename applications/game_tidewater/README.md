@@ -8,8 +8,8 @@ dgreenheck), running as a native `osgVerse` application.
 are in scope — M2 includes the app shell (loader/start/FPS/controls), player interaction
 (collision, boarding, helm), audio, and night/local lights. The **M3 game layer is explicitly
 out of scope**: no fishing loop, shop/trading, inventory, save game, minimap or full HUD.
-See [`TIDEWATER_FIDELITY_PLAN.md`](../../../TIDEWATER_FIDELITY_PLAN.md) and
-[`docs/fidelity/`](../../../docs/fidelity/README.md).
+See [`TIDEWATER_FIDELITY_PLAN.md`](TIDEWATER_FIDELITY_PLAN.md) and
+[`docs/fidelity/`](../../helpers/docs/fidelity/README.md).
 
 ﻿﻿**Status: 2026-12-15 — M0 complete; M1 Wave 10 complete; M2 Wave 10 complete — full QA acceptance PASS
 (deliverable, 0 regressions on 20/20 reference views, 37/37 assertions, no crash/GL errors; 12/20
@@ -89,9 +89,9 @@ system gaps are still open (see [Current state](#current-state-2026-12-14-m0) an
 | **Reference parity** | `tools/ref_capture/` + tracked `refshots/` (26 JPEG, 19.83 MiB). Quiet baseline: **beach RMSE 27.63 / SSIM 0.5997**, **pier 35.11 / SSIM 0.4471** (2560×1267). Reference noise floor ≈ 0.7 RMSE. | everything below. |
 | **Visuals** | Same scene content and geometry as before; M0 left the big visual work to M1/M2. | sky/clouds/bloom/exposure/AO, ocean foam/refraction/wake, sand/terrain material, vegetation, village PBR materials, indirect light/shadows, night/local lights, TAAU/GTAO/AirHaze, etc. See the plan. |
 
-M0 evidence: [`docs/fidelity/m0/`](../../../docs/fidelity/m0/commit.md) (6 reports + commit record) and
-[`docs/fidelity/audit/`](../../../docs/fidelity/audit/) (8 audits). The numbers are bound to the
-validated build `build/verse/bin/osgVerse_Tidewater.exe` (2026-12-14 19:01:00, 2,748,416 B,
+M0 evidence: [`docs/fidelity/m0/`](../../helpers/docs/fidelity/m0/commit.md) (6 reports + commit record) and
+[`docs/fidelity/audit/`](../../helpers/docs/fidelity/audit/) (8 audits). The numbers are bound to the
+validated build `build/verse/bin/osgVerse_Game_TideWater.exe` (2026-12-14 19:01:00, 2,748,416 B,
 SHA256 `7caa43bd…`) and the assets at that time; re-shoot after any rebuild or asset change.
 
 ## What it renders
@@ -140,7 +140,7 @@ SHA256 `7caa43bd…`) and the assets at that time; re-shoot after any rebuild or
 | Code | TypeScript + WGSL, WebGPU, own small engine | C++17 + OpenSceneGraph + osgVerse, desktop GL |
 | Licence | MIT, © 2026 DRG Software Solutions LLC | MIT, same data, new code |
 | Geometry | generated procedurally at load time | some baked out of the reference page, most regenerated in C++ at runtime (`gen/tw_gen_*.h`) |
-| Shading | WGSL | GLSL under `osgverse/assets/shaders/tidewater/` (61 files) |
+| Shading | WGSL | GLSL under `assets/shaders/tidewater/` (61 files) |
 | Audio | WebAudio mix of the reference's Freesound CC0 recordings (43 ogg), HRTF, limiter | 3-loop Win32 `waveOut` mixer from 3 of the same files (43 ogg + 3 wav shipped) |
 | Cloud target | `SkyProClouds` by default; `?oldClouds` for the old `Clouds.js` | reduced `SkyProClouds` 3D march + own cirrus; old 2-D path is dead code |
 | Parity | — | reference `.bgra` vs port BMP metrics via `tools/ref_capture/compare.mjs`; not bit-exact |
@@ -156,7 +156,7 @@ audited against it. See [`assets/MANIFEST.md`](assets/MANIFEST.md) for asset-lev
 ## Layout
 
 ```
-applications/tidewater_demo/
+applications/game_tidewater/
 ├── README.md, CMakeLists.txt
 ├── tidewater_main.cpp     entry, scene assembly, frame loop, uniforms, shot capture, TW_DBGVIEW
 ├── tunables.inc           TW_* / panel value set, readEnv(), 28-view table, time/sea/sky logic
@@ -178,7 +178,7 @@ applications/tidewater_demo/
 tools/                     build.ps1, shot.ps1, assets/ (bootstrap), oracle/, ref_capture/
 refshots/                  reference JPEG baseline (26 files, 19.83 MiB) — tracked
 docs/fidelity/             audit reports + M0 reports + index — tracked
-osgverse/assets/shaders/tidewater/   the GLSL this demo compiles (61 files)
+assets/shaders/tidewater/   the GLSL this demo compiles (61 files)
 ```
 
 The GLSL lives in the repository-wide shader tree because that is where `SHADER_DIR` points;
@@ -207,7 +207,7 @@ cmake -S osgverse -B build/verse -G "Visual Studio 18 2026" -A x64 `
 ```
 
 Then build + sync shaders with the M0 tool (serialized with a `tmp/build.lock` directory lock so
-parallel builds do not race MSBuild; it copies `osgverse/assets/shaders/tidewater/*` into
+parallel builds do not race MSBuild; it copies `assets/shaders/tidewater/*` into
 `build/verse/shaders/tidewater/` and reports `BUILD OK exe=…`):
 
 ```powershell
@@ -215,7 +215,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/build.ps1 -SyncOnly   # shaders only
 ```
 
-The executable lands in `build/verse/bin/osgVerse_Tidewater[.exe]`. Validated build flags are
+The executable lands in `build/verse/bin/osgVerse_Game_TideWater[.exe]`. Validated build flags are
 `Release` with the project defaults (`-O3 -mavx -mavx2 -mfma -fopenmp`); nothing else is required
 for the reference comparison frames.
 
@@ -235,6 +235,31 @@ Build details worth knowing:
   `LNK1104` when a previous demo process still held the exe. After building, check the exe
   timestamp; if an `.inc` change seems ignored, remove the target exe/obj and rebuild. Details in
   `docs/fidelity/m0/props.md` §7 and `tools/README.md`.
+
+## Runtime assets & first-launch download
+
+Runtime data lives beside the executable: shaders are copied by CMake to
+`<exe_dir>/../shaders/tidewater/`, and non-generated assets are stored in
+`<exe_dir>/../tidewater/` (override with `TW_ASSET_DIR`). On the first launch, if the
+required assets are missing, the game runs `download_assets.py` (installed next to the
+executable) through Python 3. The script downloads the upstream
+[dgreenheck/tidewater](https://github.com/dgreenheck/tidewater) source archive, converts
+its public assets with the same rules as `tools/assets/` (cloud shape volume, whale
+model/textures, scanned props atlas/meshes, audio beds/events, UI keyart), and writes them
+to `<exe_dir>/../tidewater/`. If Python 3 or FFmpeg is missing, or the download/conversion
+fails, the game prints the error and exits with a non-zero status.
+
+Environment overrides:
+* `TW_ASSET_DIR` — read/download assets from a custom directory instead.
+* `TW_NO_DOWNLOAD=1` — skip the automatic download (run with degraded assets).
+* `TW_PYTHON` — explicit path to `python.exe`.
+* `TW_TIDEWATER_SOURCE` — local upstream Tidewater checkout (skips the network download).
+* `TW_TIDEWATER_URL` — custom zip URL for the upstream archive or a prebuilt asset pack.
+* `FFMPEG` — explicit path to `ffmpeg.exe` (needed for Ogg/Opus -> WAV and JPEG decode).
+
+Note: the WebGPU-baked village PBR maps (`assets/village/vlg_*.raw`, produced by
+`tools/assets/bake_village_maps.mjs`) are not part of the upstream public download; when
+absent the village uses its procedural fallback (the demo still runs).
 
 ## Running
 
@@ -260,7 +285,7 @@ Notes:
 * `osgVerse::globalInitialize()` chdirs to the executable's directory and sets `SHADER_DIR` to
   `../shaders/`, so `build/verse/shaders/tidewater/` must exist next to `build/verse/bin/`
   (`tools/build.ps1` syncs it; if you build manually, mirror the shader tree).
-* `TW_ASSET_DIR` must point at `osgverse/applications/tidewater_demo/assets/`; `shot.ps1` /
+* `TW_ASSET_DIR` must point at `applications/game_tidewater/assets/`; `shot.ps1` /
   `run_tidewater.ps1` do this. `assets/` is not in git — bootstrap it first (see
   [Assets](#assets--bootstrap) and [`assets/MANIFEST.md`](assets/MANIFEST.md)).
 * `--shot <file>` renders a still and exits. In M0 a single still uses fixed `dt=1/60`,
@@ -365,7 +390,7 @@ yet (change via the panel or a preset); this is a known M0 gap (`docs/fidelity/m
 
 The parity harness is in [`tools/ref_capture/`](../../../tools/ref_capture/README.md); reference
 JPEGs are in [`refshots/`](../../../refshots/README.md); 6 M0 reports are in
-[`docs/fidelity/m0/`](../../../docs/fidelity/m0/commit.md).
+[`docs/fidelity/m0/`](../../helpers/docs/fidelity/m0/commit.md).
 
 ```powershell
 # 1) reference stills: 23 standard views + 3 oldClouds views (2560x1267 .bgra -> tmp/refstills/)

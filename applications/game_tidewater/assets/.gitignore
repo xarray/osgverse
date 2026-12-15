@@ -1,0 +1,7 @@
+# Runtime assets for the Tidewater demo are provisioned out of band (download_assets.py or the
+# tools/assets scripts). They are NOT versioned: only the manifest and this ignore file are kept.
+*
+!.gitignore
+!MANIFEST.md
+!clouds/
+!clouds/README.md

@@ -12,7 +12,7 @@
 //   humpback_albedo.png   4096x2048 RGBA8 sRGB albedo
 //   humpback_height.png   4096x2048 RGBA8 height, 16-bit packed in R (hi) / G (lo)
 //
-// Outputs (default osgverse/applications/tidewater_demo/assets/whale/):
+// Outputs (default applications/game_tidewater/assets/whale/):
 //   humpback.bin                geometry, unchanged
 //   twwhale_rig.txt             flattened manifest, parsed by whale.inc readRigFile():
 //                                 snoutZ / notchZ / blowhole x y z / pecL x y z / pecR x y z / c z y
@@ -37,8 +37,8 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
 const DEFAULT_IN = path.join(ROOT, 'reference', 'public', 'models', 'whale');
-const DEFAULT_OUT = path.join(ROOT, 'osgverse', 'applications', 'tidewater_demo', 'assets', 'whale');
-const WHALE_INC = path.join(ROOT, 'osgverse', 'applications', 'tidewater_demo', 'whale.inc');
+const DEFAULT_OUT = path.join(ROOT, 'applications', 'game_tidewater', 'assets', 'whale');
+const WHALE_INC = path.join(ROOT, 'applications', 'game_tidewater', 'whale.inc');
 
 // ---- target format constants (must match whale.inc and the reference manifest) -----------------
 const TEX_W = 1024, TEX_H = 512;          // raw texture size expected by whale.inc twLoadRawRGBA
@@ -78,7 +78,7 @@ const USAGE = `usage: node tools/assets/make_whale_assets.mjs [--check] [--in DI
 
   --check     verify the output files without writing (sizes, bytes, whale.inc LOD table)
   --in DIR    reference whale asset dir (default reference/public/models/whale)
-  --out DIR   output whale asset dir (default osgverse/applications/tidewater_demo/assets/whale)
+  --out DIR   output whale asset dir (default applications/game_tidewater/assets/whale)
   --help      this text`;
 
 // ---- PNG: 8-bit RGBA, non-interlaced (the only format the upstream albedo/height use) ----------

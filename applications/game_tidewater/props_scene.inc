@@ -759,7 +759,9 @@ namespace twScan
             char name[64] = { 0 };
             int cell = 0, vc = 0, ic = 0;
             if (std::sscanf(line.c_str(), "%63s %d %d %d", name, &cell, &vc, &ic) != 4) continue;
-            osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(dir + "meshes/" + name + ".obj");
+            // osgVerse loads OBJ through the verse_mesh plugin; use the pseudo extension so the
+            // registry resolves it without a registered osgdb_obj plugin / extension alias.
+            osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(dir + "meshes/" + name + ".obj.verse_mesh");
             if (!node) { OSG_WARN << "[Tidewater] scanned prop missing: " << name << std::endl; continue; }
             PropMesh pm;
             collect(node.get(), pm);

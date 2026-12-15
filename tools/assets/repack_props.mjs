@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Repack the reference's photo-scanned stall props into the layout the port's prop path expects.
 //
-//   reference/public/models/props  ->  osgverse/applications/tidewater_demo/assets/props
+//   reference/public/models/props  ->  applications/game_tidewater/assets/props
 //
 // The reference ships the Poly Haven CC0 prop set as one vertex/index buffer (`props.bin` +
 // `props.json`), 15 512x512 albedo JPEGs (`p_<layer>_a.jpg`), one `signs.png` and the tiling
@@ -51,7 +51,7 @@
 // Usage:
 //   node tools/assets/repack_props.mjs
 //   node tools/assets/repack_props.mjs --preview tmp/m0
-//   node tools/assets/repack_props.mjs --src reference/public/models/props --out osgverse/applications/tidewater_demo/assets/props
+//   node tools/assets/repack_props.mjs --src reference/public/models/props --out applications/game_tidewater/assets/props
 //
 // Deterministic and self-contained: rerunning overwrites the same bytes.
 
@@ -65,7 +65,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
 const DEFAULT_SRC = path.join(ROOT, 'reference/public/models/props');
-const DEFAULT_OUT = path.join(ROOT, 'osgverse/applications/tidewater_demo/assets/props');
+const DEFAULT_OUT = path.join(ROOT, 'applications/game_tidewater/assets/props');
 
 const ATLAS_SIZE = 2048, CELL = 512, GRID = 4;
 const SIGN_W = 2048, SIGN_H = 1024;
@@ -78,7 +78,7 @@ function usage(exitCode) {
     const text = `repack_props.mjs -- repack the reference photo-scanned props for the port
 
   --src <dir>      reference props directory (default: reference/public/models/props)
-  --out <dir>      output directory (default: osgverse/applications/tidewater_demo/assets/props)
+  --out <dir>      output directory (default: applications/game_tidewater/assets/props)
   --ffmpeg <path>  ffmpeg executable used to decode the albedo JPEGs
   --preview <dir>  also write props-atlas-preview.png / props-signs-preview.png there
   --help           this text

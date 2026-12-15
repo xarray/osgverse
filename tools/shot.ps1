@@ -28,9 +28,9 @@ if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
 $exeDir = Split-Path -Parent $lay.Exe
 $osgBin = if ($lay.OsgDir) { Join-Path $lay.OsgDir 'bin' } else { '' }
 $env:PATH = "$exeDir;$osgBin;" + $env:PATH
-$plug = if ($lay.OsgDir) { Join-Path $lay.OsgDir 'bin\osgPlugins-3.6.5' } else { '' }
+$plug = if ($lay.OsgDir) { Join-Path $lay.OsgDir 'bin\osgPlugins-3.7.0' } else { '' }
 if ($plug -and (Test-Path $plug)) { $env:OSG_LIBRARY_PATH = $plug } else { Remove-Item Env:OSG_LIBRARY_PATH -ErrorAction SilentlyContinue }
-$env:TW_ASSET_DIR = Join-Path $lay.App 'assets'
+# TW_ASSET_DIR is unset by default: the exe uses <exe_dir>/../tidewater (auto-downloaded on first run).
 if (-not (Test-Path $lay.Exe)) { Write-Output "EXE NOT FOUND: $($lay.Exe) -- build first (tools/build.ps1)"; exit 3 }
 $env:TW_RES = $Res
 $env:TW_ADAPT = '2'
@@ -76,7 +76,7 @@ while ($true) {
             }
         } elseif (Test-Path $lock) {
             $age = ((Get-Date) - (Get-Item $lock).LastWriteTime).TotalSeconds
-            $busy = Get-Process msbuild,cl,link,osgVerse_Tidewater -ErrorAction SilentlyContinue
+            $busy = Get-Process msbuild,cl,link,osgVerse_Game_TideWater -ErrorAction SilentlyContinue
             if ($age -gt 240 -and -not $busy) { $stale = $true }
         }
         if ($stale) {

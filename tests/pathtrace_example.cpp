@@ -183,7 +183,7 @@ int main(int argc, char** argv)
         osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
 
     bool useCornell = arguments.read("--cornell");
-    std::string sceneFile = "assets/models/pathtrace/teapot.gltf";
+    std::string sceneFile = "assets/models/PathTrace/teapot.gltf";
     arguments.read("--scene", sceneFile);
     osg::ref_ptr<osg::Node> scene;
     if (useCornell)
