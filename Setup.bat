@@ -1,6 +1,10 @@
 @echo off
 setlocal enabledelayedexpansion
 chcp 65001
+rem The bundled GNU sed rejects POSIX locale names that MSYS/Git-Bash exports.
+rem Clear them in this batch scope so the automatic OSG patch/unpatch works.
+set "LC_ALL="
+set "LANG="
 
 :: BuildSystemMode: 0 = MSVC, 1 = WASM, 2 = Harmony
 :: BuildMode: 0 = compat, 1 = core, 2 = gles, 3 = webgl1, 4 = webgl2, 5 = android, 6 = harmony,
@@ -153,6 +157,20 @@ goto exit
 
 :: Check if CMake is already configured, or OSG is already built
 :precheck
+rem Source emsdk before any large compound block: %EMSDK% inside those blocks
+rem is expanded when the block is parsed, before a late 'call' could define it.
+if "!BuildSystemMode!"=="1" (
+    if not defined EMSDK (
+        set "EmsdkEnv=!CurrentDir!\..\emsdk\emsdk_env.bat"
+        if exist "!EmsdkEnv!" (
+            echo Loading Emscripten environment: !EmsdkEnv!
+            call "!EmsdkEnv!"
+        )
+    )
+    if defined EMSDK_PYTHON (
+        set "PATH=!EMSDK_PYTHON!\..\Scripts;!PATH!"
+    )
+)
 set SkipOsgBuild=0
 set UseWasmOption=1
 if exist %CurrentDir%\%BuildResultChecker% (
@@ -230,7 +248,7 @@ if "!BuildSystemMode!"=="0" (
 )
 if "!BuildSystemMode!"=="1" (
     where ninja --version >nul 2>&1
-    if not %errorlevel%==0 (
+    if not !errorlevel!==0 (
         echo Ninja not found. Please make sure it can be found in PATH variable.
         goto exit
     )
@@ -240,7 +258,7 @@ if "!BuildSystemMode!"=="1" (
         echo EMSDK variable not found. Please download Emscripten and run 'emsdk_env.bat' before current work.
         goto exit
     )
-    if not exist %EMSDK%\ (
+    if not exist "!EMSDK!\" (
         echo EMSDK folder not found. Please download Emscripten and run 'emsdk_env.bat' before current work.
         goto exit
     )
@@ -251,7 +269,7 @@ if "!BuildSystemMode!"=="1" (
             if /i "!Wasm64Flag!"=="y" set UseWasmOption=2
         )
     )
-    set EmsdkToolchain="%EMSDK%\upstream\emscripten\cmake\Modules\Platform\Emscripten.cmake"
+    set EmsdkToolchain="!EMSDK!\upstream\emscripten\cmake\Modules\Platform\Emscripten.cmake"
     set ThirdPartyBuildDir=%CurrentDir%\build\3rdparty_wasm
     set BasicCmakeOptions=-GNinja -DCMAKE_BUILD_TYPE=Release
 )
@@ -724,9 +742,9 @@ gradle assemble%AndroidBuildType% -Pabi=%AndroidAbi%
 :: adb logcat -s osgVerse SDL
 
 :exit
-if not %errorlevel%==0 (
-    echo Last error = %errorlevel%
-    pause
+if not !errorlevel!==0 (
+    echo Last error = !errorlevel!
+    if not defined OSGVERSE_NO_PAUSE pause
 )
 cd %CurrentDir%
 

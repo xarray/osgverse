@@ -117,6 +117,12 @@ ELSEIF(USE_WASM_OPTIONS)
     # https://emscripten.org/docs/porting/simd.html
     SET(VERSE_SIMD_FEATURES sse sse2 sse3 avx)
     MESSAGE(STATUS "[osgVerse] WebAssembly Porting. Features: ${VERSE_SIMD_FEATURES}")
+    # Bundled 3rd-party sources were written for MSVC, which implicitly includes
+    # many standard headers that libc++ (Emscripten) requires explicitly. Force
+    # include the common ones for every C++ translation unit in this build.
+    FOREACH(WASM_STD_HEADER exception functional iterator memory cstdlib cstddef cstring cmath algorithm vector string utility type_traits limits)
+        SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -include ${WASM_STD_HEADER}")
+    ENDFOREACH()
 ELSE()
     CMAKE_HOST_SYSTEM_INFORMATION_EXTRA(RESULT VERSE_CPU_ARCHITECT QUERY PROCESSOR_MICRO_ARCHITECTURE)
     IF(VERSE_CPU_ARCHITECT)
