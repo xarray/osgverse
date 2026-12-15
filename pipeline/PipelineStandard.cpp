@@ -268,11 +268,14 @@ public:
         glGetIntegerv(GL_MAX_MESH_TOTAL_MEMORY_SIZE_NV, &maxMeshMemTS);
         glGetIntegerv(GL_MAX_TASK_TOTAL_MEMORY_SIZE_NV, &maxTaskMemTS);
 
-#ifdef _WIN32
-        totalMemMB = totalMemMB / 1024;
-#endif
+        // GL_GPU_MEMORY_INFO_TOTAL_AVAILABLE_MEMORY_NVX reports kilobytes. Normalize to MB on
+        // every platform: the old Windows-only division left Linux values in KB, which made
+        // the memory term saturate unconditionally there. Drivers without the NVX extension
+        // leave the value at zero; score() treats that as "unknown" instead of penalizing
+        // every non-NVIDIA card.
+        totalMemMB /= 1024;
         while (glGetError() != GL_NO_ERROR) {}  // clear all errors
-        d->capabilities["total_memory"] = totalMemMB;                     // Low => [1024, 4096] => High
+        d->capabilities["total_memory"] = totalMemMB;                     // MB, 0 = NVX unavailable
         d->capabilities["max_fbo_size"] =
             osg::minimum(maxFboDim[0], maxFboDim[1]);                     // Low => [4096, 16384] => High
         d->capabilities["max_texture_size"] = maxTexSize;                 // Low => [8192, 16384] => High
@@ -433,22 +436,97 @@ namespace osgVerse
         depthStencilSupported = data->depthStencilSupported;
     }
 
-    int GLVersionData::score()
+    int GLVersionData::score() const
     {
-        float score = 0.0f;
-#define GET_SCORE(v, m0, m1) ((v < m1) ? ((float)(v - m0) / (float)(m1 - m0)) : 1.0f);
-        if (glslSupported) score += 0.5f; if (fboSupported) score += 0.5f;
-        if (drawBuffersSupported) score += 0.5f; if (glslSupported) score += 0.5f;
+        // All inputs are the limits already read by GLExtensionTester at startup: this is a
+        // classification heuristic, not a benchmark (no extra GL calls, no rendering test).
+        // The weights are tuned so the four documented bands line up with the cards listed
+        // in README.md; see GLVersionData::score() in Pipeline.h for the band descriptions.
+        struct Capability
+        {
+            const char* name;
+            float low, high;
+            float weight, unknown;  // value used when the driver did not report the limit
+        };
+        static const Capability caps[] = {
+            { "total_memory",            1024.0f,  8192.0f, 12.0f, 1.0f },  // MB, 0 => unknown
+            { "max_texture_size",        4096.0f, 16384.0f,  7.0f, 0.0f },
+            { "max_fbo_size",            4096.0f, 16384.0f,  6.0f, 0.0f },
+            { "max_attachments",            4.0f,     8.0f,  4.0f, 0.0f },
+            { "max_uniform_locations",   1024.0f,  4096.0f,  4.0f, 0.0f },
+            { "max_uniform_floats",      1024.0f, 16384.0f,  4.0f, 0.0f },
+            { "max_ubo_bindings",          36.0f,    96.0f,  4.0f, 0.0f },
+            { "max_ssbo_bindings",          0.0f,    16.0f,  6.0f, 0.0f },
+            { "max_texture_buffer_size",    0.0f, 65536.0f,  6.0f, 0.0f },  // needed by path tracing
+            { "compute_shader",             0.0f, 16384.0f,  4.0f, 0.0f },
+        };
+        const int numCaps = (int)(sizeof(caps) / sizeof(caps[0]));
 
-        score += GET_SCORE(capabilities["total_memory"], 1024, 4096);
-        score += GET_SCORE(capabilities["max_fbo_size"], 4096, 15384);
-        score += GET_SCORE(capabilities["max_texture_size"], 8192, 16384);
-        score += GET_SCORE(capabilities["max_attachments"], 4, 8);
-        score += GET_SCORE(capabilities["max_uniform_locations"], 1024, 4096);
-        score += GET_SCORE(capabilities["max_uniform_floats"], 1024, 16384);
-        score += GET_SCORE(capabilities["max_ubo_bindings"], 36, 96);
-        score += GET_SCORE(capabilities["max_ssbo_bindings"], 0, 16);
-        return (int)(score * 10.0f);
+        float result = 0.0f;
+        for (int i = 0; i < numCaps; ++i)
+        {
+            const Capability& c = caps[i];
+            std::map<std::string, int>::const_iterator itr = capabilities.find(c.name);
+            float v = (itr == capabilities.end()) ? c.unknown : (float)itr->second;
+            if (v <= 0.0f) v = c.unknown;  // query failed / extension not present
+            float normalized = (v <= c.low) ? 0.0f :
+                               (v >= c.high) ? 1.0f : (v - c.low) / (c.high - c.low);
+            result += normalized * c.weight;
+        }
+
+        // Shader model: GL 4.1 / GLSL 4.1 already runs the full deferred chain on the
+        // VirtualBox entry of the README table, while 3.0 / 1.30 is the bare minimum
+        result += osg::minimum(osg::maximum(((float)glVersion - 300.0f) / 110.0f, 0.0f), 1.0f) * 18.0f;
+        result += osg::minimum(osg::maximum(((float)glslVersion - 130.0f) / 280.0f, 0.0f), 1.0f) * 10.0f;
+
+        // Feature gates (15 points): these are what make the deferred pipeline run at all
+        if (glslSupported) result += 3.75f;
+        if (fboSupported) result += 3.75f;
+        if (drawBuffersSupported) result += 3.75f;
+        if (depthStencilSupported) result += 3.75f;
+
+        // Cards with identical GL limits can differ wildly in real throughput (the README
+        // table lists GL 4.6 cards from 60 fps down to < 12 fps). The renderer string is
+        // already collected at startup, so apply a modest correction for the known software
+        // rasterizers and low-end/integrated families. Unlisted devices keep their score.
+        static const struct { const char* token; float penalty; } rendererPenalties[] = {
+            { "SwiftShader", 55.0f }, { "llvmpipe", 55.0f }, { "softpipe", 55.0f },
+            { "Software Rasterizer", 55.0f }, { "Microsoft Basic Render", 55.0f },
+            { "Mesa OffScreen", 45.0f },
+            { "UHD Graphics", 12.0f }, { "HD Graphics", 30.0f }, { "Iris", 10.0f },
+            { "GT720", 42.0f }, { "GT 720", 42.0f }, { "GT610", 45.0f }, { "GT 610", 45.0f },
+            { "GeForce GT", 28.0f }, { "GTS", 32.0f },
+            { "Radeon (TM) Graphics", 45.0f }, { "Nouveau", 10.0f },
+            { "S80", 15.0f }, { "S1000", 15.0f }, { "LISUAN", 15.0f }, { "FUXI", 18.0f },
+            { "Phytium", 30.0f }, { "JM7201", 40.0f }, { "LJmicro", 30.0f }, { "Zhaoxin", 45.0f },
+        };
+        for (size_t i = 0; i < sizeof(rendererPenalties) / sizeof(rendererPenalties[0]); ++i)
+        {
+            if (renderer.find(rendererPenalties[i].token) != std::string::npos)
+            { result -= rendererPenalties[i].penalty; break; }
+        }
+
+        return (int)osg::minimum(osg::maximum(result, 0.0f), 100.0f);
+    }
+
+    int GLVersionData::performanceTier() const
+    {
+        int s = score();
+        if (s >= 90) return 3;
+        if (s >= 75) return 2;
+        if (s >= 60) return 1;
+        return 0;
+    }
+
+    const char* GLVersionData::performanceTierName(int tier)
+    {
+        static const char* names[] = {
+            "low (degraded effects required)",
+            "minimum (Viewer only, degraded)",
+            "good (Viewer 30fps, PathTrace marginal)",
+            "high (Viewer 60fps, PathTrace 30fps)"
+        };
+        return (tier >= 0 && tier < 4) ? names[tier] : "unknown";
     }
 
     ExposureController::ExposureController(Pipeline::Stage* stage0, Pipeline::Stage* stage1,
@@ -554,7 +632,9 @@ namespace osgVerse
             tester->check(state); _glVersionData->copy(tester->getVersionData());
             OSG_NOTICE << "[RealizeOperation] OpenGL Driver: " << _glVersionData->version << "; GLSL: "
                        << _glVersionData->glslVersion << "; Renderer: " << _glVersionData->renderer << std::endl
-                       << "Performance score: " << _glVersionData->score() << " / 100" << std::endl;
+                       << "Performance score: " << _glVersionData->score() << " / 100 (tier "
+                       << _glVersionData->performanceTier() << ": "
+                       << GLVersionData::performanceTierName(_glVersionData->performanceTier()) << ")" << std::endl;
         }
 
 #if defined(OSG_GLES2_AVAILABLE) || defined(OSG_GLES3_AVAILABLE)
@@ -930,14 +1010,16 @@ namespace osgVerse
         }
 
         // Temporal anti-aliasing replaces the FXAA stage and requires the G-Buffer to be
-        // rendered with a jittered projection. It is skipped on low-performance devices, so
-        // that low-end platforms simply keep FXAA without any user interaction
+        // rendered with a jittered projection. It is skipped below the "good" tier (score
+        // < 75): those devices are the ones where the full-effect Viewer is already down
+        // to 30 fps or less, and the extra history pass would not be affordable
         bool useTAA = spp.enableTAA && spp.enablePostEffects && spp.shaders.taaFS.valid();
-        if (useTAA && data != NULL && data->score() < 40)
+        if (useTAA && data != NULL && data->performanceTier() < 2)
         {
             useTAA = false;
             OSG_NOTICE << "[StandardPipeline] Temporal anti-aliasing is switched off because of "
-                       << "the low performance score of this device" << std::endl;
+                       << "the low performance score of this device (" << data->score()
+                       << ", tier " << data->performanceTier() << ")" << std::endl;
         }
 
         // GBuffer should always be first because it also computes the scene near/far planes

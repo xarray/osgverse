@@ -96,7 +96,19 @@ namespace osgVerse
         GLVersionData() : glVersion(0), glslVersion(0), glslSupported(false), fboSupported(false),
                           drawBuffersSupported(false), depthStencilSupported(false) {}
         void copy(GLVersionData* data);  // copy from another version checker
-        int score();  // compute a score of current graphics card for checking performance
+
+        /** Lightweight capability-only score in [0, 100]. No rendering benchmark is run; the
+            value is derived from the GL limits already queried at startup. It is calibrated
+            against the hardware table in README.md and maps to four tiers:
+              >= 90  high     : Viewer with all effects at 60 fps, path tracing at ~30 fps
+              >= 75  good     : Viewer with all effects at 30 fps, path tracing barely usable
+              >= 60  minimum  : Viewer only with degraded effects, path tracing unlikely
+              <  60  low      : degraded effects mandatory, possibly below 5 fps
+            Frame rates also depend on the scene and the driver, so the tiers are guidance,
+            not a guarantee. */
+        int score() const;
+        int performanceTier() const;  // 3: >=90, 2: >=75, 1: >=60, 0: <60
+        static const char* performanceTierName(int tier);
     };
 
     inline bool isTextureBufferSupported(int glVersion, int glslVersion)

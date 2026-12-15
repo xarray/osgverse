@@ -416,6 +416,12 @@ int main(int argc, char** argv)
 
     // Setup the pipeline
 #if true
+    // Query the hardware capability limits once, before the effect set is chosen. The result is
+    // cached on the pipeline, so setupStandardPipeline() below reuses it: this adds no extra GL
+    // query (and runs no rendering stress test) compared with the normal startup path.
+    osgVerse::GLVersionData* glData = pipeline->getVersionData();
+    if (!glData) glData = osgVerse::queryOpenGLVersion(pipeline.get(), false, NULL);
+
     if (arguments.read("--msaa-4x")) params.coverageSamples = osgVerse::Pipeline::COVERAGE_SAMPLES_4X;
     else if (arguments.read("--msaa-16x")) params.coverageSamples = osgVerse::Pipeline::COVERAGE_SAMPLES_16X;
     params.enablePostEffects = true; params.enableAO = true; params.enableUserInput = true;
@@ -445,6 +451,45 @@ int main(int argc, char** argv)
     if (arguments.read("--no-taa")) params.enableTAA = false;
     if (noSky) params.useDeferredSky = false;  // --no-sky: no deferred sky either
     params.upscaling = upscaling;
+
+    // Automatic effect degradation for low-end hardware. The score comes from the capability
+    // limits queried above (no benchmark, no startup delay). Devices below 60 (tier 0) cannot
+    // sustain the full deferred chain, so start with the expensive screen-space GI/AO and the
+    // bloom chain disabled and a single low-resolution shadow cascade. --force-all-fx opts out
+    // and keeps every effect exactly as requested by the switches above.
+    bool forceAllFx = arguments.read("--force-all-fx");
+    int perfScore = glData ? glData->score() : -1;
+    int perfTier = glData ? glData->performanceTier() : 0;
+    if (forceAllFx)
+    {
+        OSG_NOTICE << "[Viewer] --force-all-fx: automatic effect degradation disabled";
+        if (glData) OSG_NOTICE << " (hardware score " << perfScore << "/100)";
+        OSG_NOTICE << std::endl;
+    }
+    else if (glData && perfScore < 60)
+    {
+        bool hadAO = params.enableAO, hadGI = params.enableGI, hadBloom = params.enableBloom;
+        int oldShadows = params.shadowNumber, oldShadowRes = params.shadowResolution;
+        params.enableAO = false; params.enableGI = false; params.enableBloom = false;
+        if (params.shadowNumber > 1) params.shadowNumber = 1;
+        if (params.shadowResolution > 2048) params.shadowResolution = 2048;
+
+        OSG_WARN << "[Viewer] Hardware score " << perfScore << "/100 (tier " << perfTier
+                 << ": " << osgVerse::GLVersionData::performanceTierName(perfTier)
+                 << ") is below 60: auto-degrading effects at startup -- SSAO "
+                 << (hadAO ? "on->off" : "already off") << ", SSGI "
+                 << (hadGI ? "on->off" : "already off") << ", bloom "
+                 << (hadBloom ? "on->off" : "already off") << ", shadow cascades "
+                 << oldShadows << "->" << params.shadowNumber << ", shadow resolution "
+                 << oldShadowRes << "->" << params.shadowResolution << ". "
+                 << "Pass --force-all-fx to keep all effects." << std::endl;
+    }
+    else if (glData)
+    {
+        OSG_NOTICE << "[Viewer] Hardware score " << perfScore << "/100 (tier " << perfTier
+                   << "): no automatic effect degradation applied" << std::endl;
+    }
+
     setupStandardPipeline(pipeline.get(), &viewer, params);
 
     // --no-sky removes the explicitly drawn skybox camera (the deferred sky, used by
