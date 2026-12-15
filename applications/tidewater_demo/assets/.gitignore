@@ -1,0 +1,6 @@
+# Runtime assets for the Tidewater demo are provisioned out of band (227 MB of
+# baked binaries, texture atlases and field recordings). They are NOT versioned:
+# only the manifest that lists them is kept here.
+*
+!.gitignore
+!MANIFEST.md

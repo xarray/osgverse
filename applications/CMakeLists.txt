@@ -53,6 +53,7 @@ ENDIF()
 ADD_SUBDIRECTORY(scene_editor)
 ADD_SUBDIRECTORY(earth_explorer)
 ADD_SUBDIRECTORY(valdrada)
+ADD_SUBDIRECTORY(tidewater_demo)
 # EnTT-based sample game: C++17 only
 IF(VERSE_SUPPORT_CPP17)
     ADD_SUBDIRECTORY(game_tetris)

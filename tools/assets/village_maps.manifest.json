@@ -1,0 +1,956 @@
+{
+	"format": "tidewater-village-maps/1",
+	"description": "Reference Tidewater village PBR texture sets (TextureBaker.js) baked to raw RGBA8 via Node Dawn WebGPU.",
+	"generatedBy": "tools/assets/bake_village_maps.mjs",
+	"generatedAt": "2026-12-14T11:17:47.106Z",
+	"reference": {
+		"baker": "reference/src/world/village/TextureBaker.js (VillageTextures, SETS:574-584)",
+		"consumers": "reference/src/world/village/VillageMaterials.js",
+		"headless": "reference/test/headless.mjs -> npm webgpu ^0.6.1 (Dawn)"
+	},
+	"gpu": {
+		"vendor": "nvidia",
+		"architecture": "ampere",
+		"device": "nvidia-geforce-rtx-3080-ti",
+		"description": "D3D12 driver version 32.0.16.1656"
+	},
+	"layout": {
+		"format": "RGBA8 unorm, 4 bytes/texel, tightly packed, row-major, mip 0 only",
+		"texel": "texel (px,py) = tile X=(px+0.5)/w, Y=(py+0.5)/h; raw row index = py; raw row 0 is tile Y~0",
+		"upload": "GL: upload rows as-is (row 0 -> v=0) and sample uv=(X,Y); do NOT flip vertically",
+		"colorSpace": "linear values in unorm8 (no sRGB encoding); use GL_RGBA8, not GL_SRGB8_ALPHA8",
+		"mipChain": "reference bakes a box-filtered full chain (mip levels 1.. = exact 2x2 box of previous). Raw files carry mip 0 only; call glGenerateMipmap at load to reproduce it (verified per map: see mipChain.boxFilterMaxAbsDiff).",
+		"sampler": "repeat wrap, linear mag/min, linear mipmap, 8x anisotropy (reference smpAnisoRepeat)",
+		"rowOrderNote": "readTexture returns texture y=0 first = reference tile Y~0; GL v=0 is the first uploaded row, so uv.y maps directly to tile Y"
+	},
+	"maps": [
+		{
+			"name": "woodA",
+			"width": 1024,
+			"height": 1024,
+			"kind": "albedo",
+			"channels": "R,G,B = linear albedo (weathered timber); A = paint-chip field (thresholded in shader)",
+			"tileMetres": [
+				2,
+				1
+			]
+		},
+		{
+			"name": "woodN",
+			"width": 1024,
+			"height": 1024,
+			"kind": "nra",
+			"channels": "RG = tangent normal xy (z reconstructed); B = roughness; A = AO",
+			"tileMetres": [
+				2,
+				1
+			]
+		},
+		{
+			"name": "paintN",
+			"width": 512,
+			"height": 512,
+			"kind": "nra",
+			"channels": "RG = normal xy (brush strokes, crazing); B = roughness; A = AO",
+			"tileMetres": [
+				1,
+				0.5
+			]
+		},
+		{
+			"name": "roofA",
+			"width": 512,
+			"height": 1024,
+			"kind": "mask",
+			"channels": "R = rust field; G = rust hue; B = fade; A = grime (all 0..1 masks; no albedo)",
+			"tileMetres": [
+				0.84,
+				1.68
+			]
+		},
+		{
+			"name": "roofN",
+			"width": 512,
+			"height": 1024,
+			"kind": "nra",
+			"channels": "RG = normal xy (ribs, screws, dents); B = roughness; A = AO",
+			"tileMetres": [
+				0.84,
+				1.68
+			]
+		},
+		{
+			"name": "thatchA",
+			"width": 1024,
+			"height": 1024,
+			"kind": "albedo",
+			"channels": "R,G,B = linear albedo (palm fronds); A = tip mask",
+			"tileMetres": [
+				1,
+				1
+			]
+		},
+		{
+			"name": "thatchN",
+			"width": 1024,
+			"height": 1024,
+			"kind": "nra",
+			"channels": "RG = normal xy; B = roughness; A = AO",
+			"tileMetres": [
+				1,
+				1
+			]
+		},
+		{
+			"name": "stoneA",
+			"width": 1024,
+			"height": 1024,
+			"kind": "albedo",
+			"channels": "R,G,B = linear albedo (rubble/limestone); A = plaster-survival field",
+			"tileMetres": [
+				2,
+				2
+			]
+		},
+		{
+			"name": "stoneN",
+			"width": 1024,
+			"height": 1024,
+			"kind": "nra",
+			"channels": "RG = normal xy; B = roughness; A = AO",
+			"tileMetres": [
+				2,
+				2
+			]
+		},
+		{
+			"name": "hardA",
+			"width": 512,
+			"height": 512,
+			"kind": "mask",
+			"channels": "R = rust field; G = scratch mask; B = grime; A = 0 (no albedo; tint comes from vertex)",
+			"tileMetres": [
+				1,
+				1
+			]
+		},
+		{
+			"name": "hardN",
+			"width": 512,
+			"height": 512,
+			"kind": "nra",
+			"channels": "RG = normal xy (pits, scratches, rust bump); B = roughness; A = AO",
+			"tileMetres": [
+				1,
+				1
+			]
+		},
+		{
+			"name": "grime",
+			"width": 512,
+			"height": 512,
+			"kind": "mask",
+			"channels": "R = streaks; G = salt; B = spots/barnacles/mildew; A = macro variation",
+			"tileMetres": [
+				2,
+				2
+			]
+		},
+		{
+			"name": "rope",
+			"width": 256,
+			"height": 256,
+			"kind": "rope",
+			"channels": "R = shade/luminance; G = AO; B,A = normal xy*0.5+0.5 (strand twist; z reconstructed)",
+			"tileMetres": null
+		},
+		{
+			"name": "net",
+			"width": 256,
+			"height": 256,
+			"kind": "net",
+			"channels": "R = alpha/coverage; G = shade; B,A = normal xy*0.5+0.5 (knots/strands; z reconstructed)",
+			"tileMetres": null
+		}
+	],
+	"files": [
+		{
+			"name": "woodA",
+			"file": "vlg_woodA_1024x1024.raw",
+			"width": 1024,
+			"height": 1024,
+			"bytes": 4194304,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "8a58aec35cec958cb91470c6a2f420b4413fdd0011084b67e6a190c7a7625d20",
+			"kind": "albedo",
+			"channels": "R,G,B = linear albedo (weathered timber); A = paint-chip field (thresholded in shader)",
+			"tileMetres": [
+				2,
+				1
+			],
+			"referenceSet": "wood",
+			"mipChain": {
+				"levels": 10,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.5
+			},
+			"stats": {
+				"channelMin": [
+					12,
+					10,
+					8,
+					0
+				],
+				"channelMax": [
+					140,
+					138,
+					133,
+					211
+				],
+				"channelMean": [
+					0.285,
+					0.274,
+					0.256,
+					0.443
+				]
+			},
+			"seamRatio": {
+				"h": [
+					0.702,
+					0.714,
+					0.709,
+					1.031
+				],
+				"v": [
+					1.072,
+					1.079,
+					1.09,
+					1.305
+				]
+			}
+		},
+		{
+			"name": "woodN",
+			"file": "vlg_woodN_1024x1024.raw",
+			"width": 1024,
+			"height": 1024,
+			"bytes": 4194304,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "638b04962fa51a0f51f6019a931193715bef33fb71894d09f64bb403d0ff41ab",
+			"kind": "nra",
+			"channels": "RG = tangent normal xy (z reconstructed); B = roughness; A = AO",
+			"tileMetres": [
+				2,
+				1
+			],
+			"referenceSet": "wood",
+			"mipChain": {
+				"levels": 10,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.5
+			},
+			"stats": {
+				"channelMin": [
+					92,
+					49,
+					173,
+					0
+				],
+				"channelMax": [
+					167,
+					206,
+					255,
+					255
+				],
+				"channelMean": [
+					0.499,
+					0.5,
+					0.898,
+					0.921
+				]
+			},
+			"seamRatio": {
+				"h": [
+					0.599,
+					0.848,
+					0.685,
+					0.58
+				],
+				"v": [
+					0.765,
+					1.257,
+					1.443,
+					0.986
+				]
+			}
+		},
+		{
+			"name": "paintN",
+			"file": "vlg_paintN_512x512.raw",
+			"width": 512,
+			"height": 512,
+			"bytes": 1048576,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "b51786809ee054166f96f86ec5c1c48d820da00f7f5a1ec947c1383d4487d73c",
+			"kind": "nra",
+			"channels": "RG = normal xy (brush strokes, crazing); B = roughness; A = AO",
+			"tileMetres": [
+				1,
+				0.5
+			],
+			"referenceSet": "paint",
+			"mipChain": {
+				"levels": 9,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.2914
+			},
+			"stats": {
+				"channelMin": [
+					126,
+					101,
+					97,
+					231
+				],
+				"channelMax": [
+					130,
+					153,
+					159,
+					255
+				],
+				"channelMean": [
+					0.5,
+					0.5,
+					0.5,
+					0.993
+				]
+			},
+			"seamRatio": {
+				"h": [
+					0.327,
+					0.806,
+					0.956,
+					0.855
+				],
+				"v": [
+					0.807,
+					0.681,
+					1.337,
+					1.102
+				]
+			}
+		},
+		{
+			"name": "roofA",
+			"file": "vlg_roofA_512x1024.raw",
+			"width": 512,
+			"height": 1024,
+			"bytes": 2097152,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "ec1e3397f797acbb0d9503b2f894814af5c36794293fd7b5c745ba97eb284d8f",
+			"kind": "mask",
+			"channels": "R = rust field; G = rust hue; B = fade; A = grime (all 0..1 masks; no albedo)",
+			"tileMetres": [
+				0.84,
+				1.68
+			],
+			"referenceSet": "roof",
+			"mipChain": {
+				"levels": 10,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.5
+			},
+			"stats": {
+				"channelMin": [
+					11,
+					39,
+					56,
+					11
+				],
+				"channelMax": [
+					255,
+					217,
+					225,
+					211
+				],
+				"channelMean": [
+					0.277,
+					0.5,
+					0.525,
+					0.302
+				]
+			},
+			"seamRatio": {
+				"h": [
+					0.777,
+					0.992,
+					0.13,
+					0.576
+				],
+				"v": [
+					1.262,
+					0.494,
+					0.518,
+					0.44
+				]
+			}
+		},
+		{
+			"name": "roofN",
+			"file": "vlg_roofN_512x1024.raw",
+			"width": 512,
+			"height": 1024,
+			"bytes": 2097152,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "a58433cdb5145b71c6ebadaa394900832593f49eecd7483567266cad8c33ed90",
+			"kind": "nra",
+			"channels": "RG = normal xy (ribs, screws, dents); B = roughness; A = AO",
+			"tileMetres": [
+				0.84,
+				1.68
+			],
+			"referenceSet": "roof",
+			"mipChain": {
+				"levels": 10,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.4459
+			},
+			"stats": {
+				"channelMin": [
+					44,
+					67,
+					99,
+					57
+				],
+				"channelMax": [
+					203,
+					164,
+					178,
+					255
+				],
+				"channelMean": [
+					0.5,
+					0.498,
+					0.552,
+					0.818
+				]
+			},
+			"seamRatio": {
+				"h": [
+					1.78,
+					7.051,
+					1.199,
+					2.543
+				],
+				"v": [
+					0.334,
+					0.222,
+					0.58,
+					0.109
+				]
+			}
+		},
+		{
+			"name": "thatchA",
+			"file": "vlg_thatchA_1024x1024.raw",
+			"width": 1024,
+			"height": 1024,
+			"bytes": 4194304,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "dee2ebd67c7ea78f3dd4ea111098c8e038ff24e4689688c17da4f4cfba96d79c",
+			"kind": "albedo",
+			"channels": "R,G,B = linear albedo (palm fronds); A = tip mask",
+			"tileMetres": [
+				1,
+				1
+			],
+			"referenceSet": "thatch",
+			"mipChain": {
+				"levels": 10,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.272
+			},
+			"stats": {
+				"channelMin": [
+					22,
+					17,
+					11,
+					0
+				],
+				"channelMax": [
+					150,
+					129,
+					81,
+					255
+				],
+				"channelMean": [
+					0.335,
+					0.27,
+					0.166,
+					0.08
+				]
+			},
+			"seamRatio": {
+				"h": [
+					1.365,
+					1.444,
+					1.548,
+					5.55
+				],
+				"v": [
+					0.613,
+					0.613,
+					0.583,
+					0.464
+				]
+			}
+		},
+		{
+			"name": "thatchN",
+			"file": "vlg_thatchN_1024x1024.raw",
+			"width": 1024,
+			"height": 1024,
+			"bytes": 4194304,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "a09f6c24424780678f3438af3e28084538156682ec7fc2ea407b82c07f1684a5",
+			"kind": "nra",
+			"channels": "RG = normal xy; B = roughness; A = AO",
+			"tileMetres": [
+				1,
+				1
+			],
+			"referenceSet": "thatch",
+			"mipChain": {
+				"levels": 10,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.75
+			},
+			"stats": {
+				"channelMin": [
+					0,
+					0,
+					209,
+					0
+				],
+				"channelMax": [
+					255,
+					248,
+					239,
+					255
+				],
+				"channelMean": [
+					0.5,
+					0.517,
+					0.88,
+					0.559
+				]
+			},
+			"seamRatio": {
+				"h": [
+					2.008,
+					0.926,
+					1.008,
+					1.133
+				],
+				"v": [
+					0.709,
+					0.34,
+					1.022,
+					0.49
+				]
+			}
+		},
+		{
+			"name": "stoneA",
+			"file": "vlg_stoneA_1024x1024.raw",
+			"width": 1024,
+			"height": 1024,
+			"bytes": 4194304,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "a41792c4a898230a27b4858ba0a24e8a2a217631e33d795a31dceaeea5ecc49c",
+			"kind": "albedo",
+			"channels": "R,G,B = linear albedo (rubble/limestone); A = plaster-survival field",
+			"tileMetres": [
+				2,
+				2
+			],
+			"referenceSet": "stone",
+			"mipChain": {
+				"levels": 10,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.2534
+			},
+			"stats": {
+				"channelMin": [
+					18,
+					17,
+					15,
+					56
+				],
+				"channelMax": [
+					218,
+					204,
+					177,
+					189
+				],
+				"channelMean": [
+					0.426,
+					0.393,
+					0.335,
+					0.489
+				]
+			},
+			"seamRatio": {
+				"h": [
+					1.165,
+					1.168,
+					1.176,
+					1.661
+				],
+				"v": [
+					0.997,
+					0.997,
+					0.995,
+					0.964
+				]
+			}
+		},
+		{
+			"name": "stoneN",
+			"file": "vlg_stoneN_1024x1024.raw",
+			"width": 1024,
+			"height": 1024,
+			"bytes": 4194304,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "3275ed6ea17e7fca04423ed140055f467d443111c968aa358fbf0011f1090b16",
+			"kind": "nra",
+			"channels": "RG = normal xy; B = roughness; A = AO",
+			"tileMetres": [
+				2,
+				2
+			],
+			"referenceSet": "stone",
+			"mipChain": {
+				"levels": 10,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.375
+			},
+			"stats": {
+				"channelMin": [
+					23,
+					20,
+					197,
+					0
+				],
+				"channelMax": [
+					232,
+					237,
+					250,
+					255
+				],
+				"channelMean": [
+					0.5,
+					0.5,
+					0.853,
+					0.859
+				]
+			},
+			"seamRatio": {
+				"h": [
+					1.135,
+					1.114,
+					1.606,
+					1.232
+				],
+				"v": [
+					0.793,
+					0.986,
+					0.953,
+					0.872
+				]
+			}
+		},
+		{
+			"name": "hardA",
+			"file": "vlg_hardA_512x512.raw",
+			"width": 512,
+			"height": 512,
+			"bytes": 1048576,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "87ecd36a879db50e58458eaa762be890c80d2c26fa725db0f75bff9a6985540a",
+			"kind": "mask",
+			"channels": "R = rust field; G = scratch mask; B = grime; A = 0 (no albedo; tint comes from vertex)",
+			"tileMetres": [
+				1,
+				1
+			],
+			"referenceSet": "hard",
+			"mipChain": {
+				"levels": 9,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.25
+			},
+			"stats": {
+				"channelMin": [
+					33,
+					0,
+					31,
+					0
+				],
+				"channelMax": [
+					213,
+					255,
+					192,
+					0
+				],
+				"channelMean": [
+					0.353,
+					0.079,
+					0.5,
+					0
+				]
+			},
+			"seamRatio": {
+				"h": [
+					0.803,
+					1.453,
+					1.398,
+					null
+				],
+				"v": [
+					0.881,
+					1.164,
+					1.036,
+					null
+				]
+			}
+		},
+		{
+			"name": "hardN",
+			"file": "vlg_hardN_512x512.raw",
+			"width": 512,
+			"height": 512,
+			"bytes": 1048576,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "59c6a7ea3ce2d67d773d6cf60a3e738f0bedbe3eb1773309d66f3cea979ada55",
+			"kind": "nra",
+			"channels": "RG = normal xy (pits, scratches, rust bump); B = roughness; A = AO",
+			"tileMetres": [
+				1,
+				1
+			],
+			"referenceSet": "hard",
+			"mipChain": {
+				"levels": 9,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.25
+			},
+			"stats": {
+				"channelMin": [
+					114,
+					115,
+					84,
+					120
+				],
+				"channelMax": [
+					141,
+					141,
+					202,
+					255
+				],
+				"channelMean": [
+					0.499,
+					0.499,
+					0.626,
+					0.995
+				]
+			},
+			"seamRatio": {
+				"h": [
+					0.911,
+					0.838,
+					1.406,
+					0.502
+				],
+				"v": [
+					0.935,
+					0.919,
+					1.148,
+					0.526
+				]
+			}
+		},
+		{
+			"name": "grime",
+			"file": "vlg_grime_512x512.raw",
+			"width": 512,
+			"height": 512,
+			"bytes": 1048576,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "5ad04a5009e9836ade58d33f21f2f6feac3afcef2749f95beeae5cebc81b035d",
+			"kind": "mask",
+			"channels": "R = streaks; G = salt; B = spots/barnacles/mildew; A = macro variation",
+			"tileMetres": [
+				2,
+				2
+			],
+			"referenceSet": "grime",
+			"mipChain": {
+				"levels": 9,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.25
+			},
+			"stats": {
+				"channelMin": [
+					0,
+					0,
+					0,
+					46
+				],
+				"channelMax": [
+					255,
+					239,
+					255,
+					196
+				],
+				"channelMean": [
+					0.07,
+					0.063,
+					0.01,
+					0.5
+				]
+			},
+			"seamRatio": {
+				"h": [
+					0.206,
+					0.836,
+					1.818,
+					1.154
+				],
+				"v": [
+					0.596,
+					0.328,
+					0,
+					0.879
+				]
+			}
+		},
+		{
+			"name": "rope",
+			"file": "vlg_rope_256x256.raw",
+			"width": 256,
+			"height": 256,
+			"bytes": 262144,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "eb27e639782651bdd4cd0a1b1b152426c2ddf92542aa59ee31cd38c97673170d",
+			"kind": "rope",
+			"channels": "R = shade/luminance; G = AO; B,A = normal xy*0.5+0.5 (strand twist; z reconstructed)",
+			"tileMetres": null,
+			"referenceSet": "rope",
+			"mipChain": {
+				"levels": 8,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.5
+			},
+			"stats": {
+				"channelMin": [
+					121,
+					76,
+					16,
+					31
+				],
+				"channelMax": [
+					255,
+					255,
+					239,
+					225
+				],
+				"channelMean": [
+					0.825,
+					0.939,
+					0.5,
+					0.5
+				]
+			},
+			"seamRatio": {
+				"h": [
+					1.06,
+					1.365,
+					0.505,
+					0.694
+				],
+				"v": [
+					1.027,
+					0.931,
+					0.846,
+					0.843
+				]
+			}
+		},
+		{
+			"name": "net",
+			"file": "vlg_net_256x256.raw",
+			"width": 256,
+			"height": 256,
+			"bytes": 262144,
+			"format": "rgba8unorm",
+			"bytesPerTexel": 4,
+			"sha256": "bdbcf9d05e5952b896a5f6e9904dc1a2ff991f7f110cc0785398c22083130ae7",
+			"kind": "net",
+			"channels": "R = alpha/coverage; G = shade; B,A = normal xy*0.5+0.5 (knots/strands; z reconstructed)",
+			"tileMetres": null,
+			"referenceSet": "net",
+			"mipChain": {
+				"levels": 8,
+				"boxFilterMaxAbsDiff": 1,
+				"boxFilterMaxMeanAbsDiff": 0.5
+			},
+			"stats": {
+				"channelMin": [
+					0,
+					115,
+					18,
+					18
+				],
+				"channelMax": [
+					255,
+					255,
+					237,
+					237
+				],
+				"channelMean": [
+					0.207,
+					0.533,
+					0.499,
+					0.499
+				]
+			},
+			"seamRatio": {
+				"h": [
+					0,
+					0,
+					0.722,
+					0
+				],
+				"v": [
+					0,
+					0,
+					0,
+					0.722
+				]
+			}
+		}
+	]
+}
