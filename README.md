@@ -1,5 +1,6 @@
 ![Image](https://gitee.com/xarray/osgverse/raw/master/assets/misc/logo.jpg)
 # osgVerse
+[![Gitee Go CI](https://img.shields.io/badge/Gitee%20Go-CI-blue?logo=gitee)](https://gitee.com/xarray/osgverse/gitee_go/pipelines)
 
 #### Introduction
 osgVerse, a complete 3D engine solution based on OpenSceneGraph.

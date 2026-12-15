@@ -1,0 +1,37 @@
+version: '1.0'
+name: osgverse-ci
+displayName: osgVerse CI
+# Push to master (and PR merges) triggers a headless Linux build + smoke tests.
+triggers:
+  trigger: auto
+  push:
+    branches:
+      include:
+        - master
+# A full OSG + osgVerse build is heavy; run one build at a time and allow up to 4h.
+strategy:
+  blocking: true
+  stepTimeout: 240
+stages:
+  - name: build
+    displayName: Build and smoke test
+    strategy: naturally
+    trigger: auto
+    steps:
+      # build@gcc runs on Ubuntu 20.04; gcc 9.4 is within the supported range.
+      - step: build@gcc
+        name: build_and_test
+        displayName: GCC build + CTest smoke tests
+        gccVersion: '9.4'
+        commands:
+          - apt-get update
+          - DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake python3-pip libgl1-mesa-dev libglu1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxmu-dev libfontconfig1-dev
+          # ADD_VERSE_TEST uses ENVIRONMENT_MODIFICATION (CMake >= 3.22); the
+          # Ubuntu 20.04 system cmake is older, so install a newer one via pip.
+          - python3 -m pip install --upgrade cmake
+          - cmake --version
+          # Quiet mode: the mode token "DEFAULT" sets QuietMode=1, so no prompts.
+          # This also initializes submodules and clones OpenSceneGraph if missing.
+          - ./Setup.sh DEFAULT
+          # Tests are built into build/verse_def/bin (VERSE_BUILD_EXAMPLES=ON).
+          - cd build/verse_def && ctest -C Release -L smoke --output-on-failure
