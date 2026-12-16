@@ -577,6 +577,13 @@ namespace osgVerse
 
     int ShadowModule::applyTextureAndUniforms(Pipeline::Stage* stage, const std::string& prefix, int startU)
     {
+        if (!stage) return startU;
+        return applyTextureAndUniforms(stage->getOrCreateStateSet(), prefix, startU);
+    }
+
+    int ShadowModule::applyTextureAndUniforms(osg::StateSet* ss, const std::string& prefix, int startU)
+    {
+        if (!ss) return startU;
         int unit = startU;
         // Bind the filterable texture when the blur chain is active, otherwise the cast output.
         // The names are "ShadowMap{0..3}" on both sides, so the combine shader never has to know
@@ -586,35 +593,53 @@ namespace osgVerse
             std::string name = prefix + std::to_string(i);
             osg::Texture2D* sampled = (_filterableShadowMaps[i].valid())
                                       ? _filterableShadowMaps[i].get() : _shadowMaps[i].get();
-            stage->applyTexture(sampled, name, unit++);
+            applyTextureAttributeAndModes(ss, unit, sampled, osg::StateAttribute::ON);
+            ss->addUniform(new osg::Uniform(name.c_str(), unit));
+            ++unit;
         }
-        stage->applyUniform(getLightMatrices());
-        stage->applyUniform(_invTextureSize.get());
-        stage->applyUniform(_cascadeInfo.get());
-        stage->applyUniform(_cascadeDepths.get());
-        stage->applyUniform(_cascadeZNear.get());
-        stage->applyUniform(_cascadeZRanges.get());
-        stage->applyUniform(_biasParams.get());
-        stage->applyUniform(_biasScales.get());
-        stage->applyUniform(_texelSizes.get());
-        stage->applyUniform(_planeBiasParams.get());
-        stage->applyUniform(_mainLightDir.get());
-        stage->applyUniform(_poissonRadius.get());
-        stage->applyUniform(_contactShadow.get());
-        stage->applyUniform(_esmExponents.get());
-        stage->applyUniform(_evsmExponents.get());
+
+        osg::Uniform* uniforms[] = {
+            getLightMatrices(), _invTextureSize.get(), _cascadeInfo.get(), _cascadeDepths.get(),
+            _cascadeZNear.get(), _cascadeZRanges.get(), _biasParams.get(), _biasScales.get(),
+            _texelSizes.get(), _planeBiasParams.get(), _mainLightDir.get(), _poissonRadius.get(),
+            _contactShadow.get(), _esmExponents.get(), _evsmExponents.get()
+        };
+        for (size_t i = 0; i < sizeof(uniforms) / sizeof(uniforms[0]); ++i)
+        {
+            osg::Uniform* u = uniforms[i]; if (!u) continue;
+            osg::Uniform* old = ss->getUniform(u->getName());
+            if (old) ss->removeUniform(old);
+            ss->addUniform(u);
+        }
         return unit;
     }
 
     void ShadowModule::updateInDraw(osg::RenderInfo& renderInfo)
     {
+        // Prefer the camera explicitly recorded by the update callback (pipeline stages do so);
+        // standalone users such as the forward path can also render without that update pass, in
+        // which case the camera currently being drawn is the receiver we have to fit the cascades
         osg::Camera* cam = _updatedCamera.get();
+        if (!cam) cam = renderInfo.getCurrentCamera();
         osg::State* state = renderInfo.getState();
         if (!cam || !state) return;
 
-        osg::Matrix viewMat = cam->getViewMatrix(), proj = state->getProjectionMatrix(),
-                    viewInv = cam->getInverseViewMatrix();
-        double fov, ratio, zn, zf; proj.getPerspective(fov, ratio, zn, zf);
+        osg::Matrix viewMat = cam->getViewMatrix(), proj = state->getProjectionMatrix();
+        double fov, ratio, zn, zf;
+        if (!proj.getPerspective(fov, ratio, zn, zf) || !(zf > zn) || zf <= 0.0)
+        {   // State matrices may not be prepared yet for plain viewers: use the camera's own one
+            proj = cam->getProjectionMatrix();
+            proj.getPerspective(fov, ratio, zn, zf);
+        }
+        updateShadowData(viewMat, proj, cam->getViewport());
+    }
+
+    void ShadowModule::updateShadowData(const osg::Matrix& viewMat, const osg::Matrix& proj,
+                                        osg::Viewport* viewport)
+    {
+        osg::Matrix viewInv = osg::Matrix::inverse(viewMat);
+        double fov, ratio, zn, zf;
+        if (!proj.getPerspective(fov, ratio, zn, zf) || !(zf > zn) || zf <= 0.0) return;
         if (_shadowMaxDistance > 0.0 && (zn + _shadowMaxDistance) < zf) zf = zn + _shadowMaxDistance;
 
         // The camera near/far are usually much wider than the scene, and every unit of empty
@@ -763,7 +788,7 @@ namespace osgVerse
             if (sData != NULL)
             {
                 sData->viewMatrix = viewMat; sData->projMatrix = proj;
-                sData->_viewport = cam->getViewport(); sData->bound = shadowBB;
+                sData->_viewport = viewport; sData->bound = shadowBB;
             }
 
             // How much the light-space depth of one shadow-map texel changes, expressed in the
@@ -878,7 +903,7 @@ namespace osgVerse
             }
         }
 
-        osg::Camera* cameraMV = static_cast<osg::Camera*>(node);
+        osg::Camera* cameraMV = node->asCamera();
         if (cameraMV) _updatedCamera = cameraMV;
         for (size_t i = 0; i < _shadowCameras.size(); ++i)
         {

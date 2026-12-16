@@ -151,6 +151,85 @@ namespace
         return osg::Vec3(-std::cos(el) * std::cos(az), -std::cos(el) * std::sin(az),
                          -std::sin(el));
     }
+
+    // Shadow parameters shared by the deferred pipeline and the standalone forward path. The
+    // defaults mirror StandardPipelineParameters so "--forward" can be compared with the deferred
+    // pipeline using the same options
+    struct ShadowSettings
+    {
+        int number, resolution, technique;
+        double maxDistance;
+        float constantBias, slopeScale, normalOffset, planeFixedBias, planeBiasClamp;
+        float filterSize, vsmEpsilon, esmOverDarkening, esmDepthScale;
+        float evsmPositiveExponent, evsmNegativeExponent;
+
+        ShadowSettings()
+        :   number(3), resolution(4096), technique(osgVerse::ShadowModule::PossionPCF),
+            maxDistance(-1.0), constantBias(0.0f), slopeScale(0.0f), normalOffset(0.0f),
+            planeFixedBias(5e-4f), planeBiasClamp(10.0f), filterSize(0.0f),
+            vsmEpsilon(8e-4f), esmOverDarkening(0.33f), esmDepthScale(15.0f),
+            evsmPositiveExponent(5.54f), evsmNegativeExponent(5.54f) {}
+    };
+
+    class ForwardShadowUniformCallback : public osgVerse::CameraDrawCallback
+    {
+    public:
+        ForwardShadowUniformCallback(osg::Uniform* u) : _uniform(u) {}
+        virtual void operator()(osg::RenderInfo& renderInfo) const
+        {
+            osg::Camera* cam = renderInfo.getCurrentCamera();
+            if (cam && _uniform.valid()) _uniform->set(osg::Matrixf(cam->getViewMatrix()));
+        }
+
+    protected:
+        osg::observer_ptr<osg::Uniform> _uniform;
+    };
+
+    // Plain osgViewer computes near/far during cull and stores the clamped projection only in the
+    // cull traversal; the multi-stage pipeline synchronizes this through DeferredRenderCallback.
+    // For the standalone forward path we fix the projection once per frame in the update
+    // traversal and update ShadowModule from the same matrices, so the shadow cameras are culled
+    // with this frame's light/cascade setup and the forward shader uses an identical projection
+    class ForwardShadowUpdateCallback : public osg::NodeCallback
+    {
+    public:
+        ForwardShadowUpdateCallback(osg::Camera* cam, osg::Node* scene,
+                                    osgVerse::ShadowModule* module, double fov)
+        :   _camera(cam), _scene(scene), _module(module), _fov(fov) {}
+
+        virtual void operator()(osg::Node* node, osg::NodeVisitor* nv)
+        {
+            osg::Camera* cam = _camera.get();
+            osgVerse::ShadowModule* shadow = _module.get();
+            if (cam && shadow)
+            {
+                osg::Matrix view = cam->getViewMatrix();
+                osg::Viewport* vp = cam->getViewport();
+                double aspect = (vp && vp->height() > 0.0) ? vp->width() / vp->height() : 1.0;
+                double zn = 0.1, zf = 10000.0;
+                if (_scene.valid() && _scene->getBound().valid())
+                {
+                    const osg::BoundingSphere& bs = _scene->getBound();
+                    osg::Vec3d eye = osg::Matrix::inverse(view).getTrans();
+                    double dist = (bs.center() - eye).length();
+                    zn = osg::maximum(dist - bs.radius(), 0.1);
+                    zf = osg::maximum(dist + bs.radius(), zn + 1.0);
+                }
+
+                osg::Matrix proj;
+                proj.makePerspective(_fov, aspect, zn, zf);
+                cam->setProjectionMatrix(proj);
+                shadow->updateShadowData(view, proj, vp);
+            }
+            traverse(node, nv);
+        }
+
+    protected:
+        osg::observer_ptr<osg::Camera> _camera;
+        osg::observer_ptr<osg::Node> _scene;
+        osg::observer_ptr<osgVerse::ShadowModule> _module;
+        double _fov;
+    };
 }
 
 int main(int argc, char** argv)
@@ -186,78 +265,97 @@ int main(int argc, char** argv)
     root->addChild(sceneRoot.get());
     root->addChild(postCamera.get());
 
+    // Shadow options shared by both renderers, so the forward path accepts exactly the same
+    // flags as the deferred pipeline
+    ShadowSettings shadowSettings;
+    // Match the setup of the vsg issue when its scene is used: 4 cascades of 2048x2048
+    // texels covering 60 m in front of the camera (the issue's camera is ~45 m away, so all
+    // the interesting slopes are inside the cascades)
+    if (vsgScene)
+    {
+        shadowSettings.number = 4;
+        shadowSettings.resolution = 2048;
+        shadowSettings.maxDistance = 60.0;
+    }
+    float argF = 0.0f;
+    if (arguments.read("--shadow-number", argF)) shadowSettings.number = (int)argF;
+    if (arguments.read("--shadow-resolution", argF)) shadowSettings.resolution = (int)argF;
+    if (arguments.read("--shadow-distance", argF)) shadowSettings.maxDistance = argF;
+    // Receiver-side bias, in multiples of one shadow-map texel (see
+    // ShadowModule::setShadowBias()). --normal-offset is the normal-offset bias of the vsg
+    // issue: the lookup position is moved along the surface normal, so steep slopes stop
+    // shadowing themselves without the peter-panning a constant bias would add. A/B the
+    // same view with "--normal-offset 0" and e.g. "--normal-offset 2"
+    if (arguments.read("--const-bias", argF)) shadowSettings.constantBias = argF;
+    if (arguments.read("--slope-scale", argF)) shadowSettings.slopeScale = argF;
+    if (arguments.read("--normal-offset", argF)) shadowSettings.normalOffset = argF;
+    if (arguments.read("--vsm"))
+        shadowSettings.technique |= osgVerse::ShadowModule::VarianceSM;
+    if (arguments.read("--esm"))
+        shadowSettings.technique |= osgVerse::ShadowModule::ExponentialSM;
+    if (arguments.read("--evsm"))
+        shadowSettings.technique |= osgVerse::ShadowModule::ExponentialVarianceSM;
+    if (arguments.read("--band-pcf"))
+        shadowSettings.technique |= osgVerse::ShadowModule::BandPCF;
+    if (arguments.read("--no-pcf"))
+        shadowSettings.technique &= ~osgVerse::ShadowModule::PossionPCF;
+    if (arguments.read("--no-plane-bias"))
+        shadowSettings.planeFixedBias = shadowSettings.planeBiasClamp = 0.0f;
+    // Blur radius is in world units (not shadow-map texels). The digit in the flag is just a
+    // preset index for the strength of the effect; -3 is mild, -7 is strong. A 4096² shadow
+    // map has ~0.003 world units per texel, so a value of 0.1 already gives a clearly
+    // visible soft edge. See ShadowModule::setShadowFilterSize() for the per-cascade
+    // texel conversion
+    if (arguments.read("--blur-3")) shadowSettings.filterSize = 0.1f;
+    if (arguments.read("--blur-5")) shadowSettings.filterSize = 0.3f;
+    if (arguments.read("--blur-7")) shadowSettings.filterSize = 1.0f;
+    // Negative arguments override the cast exponent directly:
+    //   --esm-alpha X         -> ShadowESMExponents.z
+    //   --evsm-positive X     -> ShadowEVSMExponents.x (clamped to 5.54 on half-float)
+    //   --evsm-negative X     -> ShadowEVSMExponents.y
+    if (arguments.read("--esm-alpha", argF)) shadowSettings.esmDepthScale = argF;
+    if (arguments.read("--evsm-positive", argF)) shadowSettings.evsmPositiveExponent = argF;
+    if (arguments.read("--evsm-negative", argF)) shadowSettings.evsmNegativeExponent = argF;
+
     // Start the viewer
     osg::ref_ptr<osgViewer::Viewer> viewer;
     bool useForwardShadow = arguments.read("--forward");
     if (useForwardShadow)
     {
         viewer = new osgViewer::Viewer;
-        // TODO: forward shadowing?
+        viewer->setThreadingModel(osgViewer::Viewer::SingleThreaded);
     }
     else
     {
         osgVerse::StandardPipelineViewer* plViewer = new osgVerse::StandardPipelineViewer(false, true, true);
-        plViewer->getParameters().enableAO = false;
-        plViewer->getParameters().enablePostEffects = false;
-        float argF = 0.0f;
-        // Match the setup of the vsg issue when its scene is used: 4 cascades of 2048x2048
-        // texels covering 60 m in front of the camera (the issue's camera is ~45 m away, so all
-        // the interesting slopes are inside the cascades)
-        if (vsgScene)
-        {
-            plViewer->getParameters().shadowNumber = 4;
-            plViewer->getParameters().shadowResolution = 2048;
-            plViewer->getParameters().shadowMaxDistance = 60.0;
-        }
+        osgVerse::StandardPipelineParameters& spp = plViewer->getParameters();
+        spp.enableAO = false;
+        spp.enablePostEffects = false;
+        spp.shadowNumber = shadowSettings.number;
+        spp.shadowResolution = shadowSettings.resolution;
+        spp.shadowMaxDistance = shadowSettings.maxDistance;
+        spp.shadowTechnique = shadowSettings.technique;
+        spp.shadowConstantBias = shadowSettings.constantBias;
+        spp.shadowSlopeScale = shadowSettings.slopeScale;
+        spp.shadowNormalOffsetScale = shadowSettings.normalOffset;
+        spp.shadowPlaneFixedBias = shadowSettings.planeFixedBias;
+        spp.shadowPlaneBiasClamp = shadowSettings.planeBiasClamp;
+        spp.shadowFilterSize = shadowSettings.filterSize;
+        spp.shadowVSMEpsilon = shadowSettings.vsmEpsilon;
+        spp.shadowESMOverDarkening = shadowSettings.esmOverDarkening;
+        spp.shadowESMDepthScale = shadowSettings.esmDepthScale;
+        spp.shadowEVSMPositiveExponent = shadowSettings.evsmPositiveExponent;
+        spp.shadowEVSMNegativeExponent = shadowSettings.evsmNegativeExponent;
         // The issue's screenshots are tone-mapped. --post enables the tone mapping stage (with a
         // fixed exposure, no eye adaptation, and without SSGI so that only the shadows change
         // the image) to compare against them; the default keeps the raw linear output that the
         // rest of this test uses, where the shadow acne has the strongest contrast
         if (arguments.read("--post"))
         {
-            plViewer->getParameters().enablePostEffects = true;
-            plViewer->getParameters().enableExposure = false;
-            plViewer->getParameters().enableGI = false;
+            spp.enablePostEffects = true;
+            spp.enableExposure = false;
+            spp.enableGI = false;
         }
-        if (arguments.read("--shadow-number", argF)) plViewer->getParameters().shadowNumber = (int)argF;
-        if (arguments.read("--shadow-resolution", argF)) plViewer->getParameters().shadowResolution = (int)argF;
-        if (arguments.read("--shadow-distance", argF)) plViewer->getParameters().shadowMaxDistance = argF;
-        // Receiver-side bias, in multiples of one shadow-map texel (see
-        // ShadowModule::setShadowBias()). --normal-offset is the normal-offset bias of the vsg
-        // issue: the lookup position is moved along the surface normal, so steep slopes stop
-        // shadowing themselves without the peter-panning a constant bias would add. A/B the
-        // same view with "--normal-offset 0" and e.g. "--normal-offset 2"
-        if (arguments.read("--const-bias", argF)) plViewer->getParameters().shadowConstantBias = argF;
-        if (arguments.read("--slope-scale", argF)) plViewer->getParameters().shadowSlopeScale = argF;
-        if (arguments.read("--normal-offset", argF)) plViewer->getParameters().shadowNormalOffsetScale = argF;
-        if (arguments.read("--vsm"))
-            plViewer->getParameters().shadowTechnique |= osgVerse::ShadowModule::VarianceSM;
-        if (arguments.read("--esm"))
-            plViewer->getParameters().shadowTechnique |= osgVerse::ShadowModule::ExponentialSM;
-        if (arguments.read("--evsm"))
-            plViewer->getParameters().shadowTechnique |= osgVerse::ShadowModule::ExponentialVarianceSM;
-        if (arguments.read("--band-pcf"))
-            plViewer->getParameters().shadowTechnique |= osgVerse::ShadowModule::BandPCF;
-        if (arguments.read("--no-pcf"))
-            plViewer->getParameters().shadowTechnique &= ~osgVerse::ShadowModule::PossionPCF;
-        if (arguments.read("--no-plane-bias"))
-            plViewer->getParameters().shadowPlaneFixedBias =
-            plViewer->getParameters().shadowPlaneBiasClamp = 0.0f;
-        // Blur radius is in world units (not shadow-map texels). The digit in the flag is just a
-        // preset index for the strength of the effect; -3 is mild, -7 is strong. A 4096² shadow
-        // map has ~0.003 world units per texel, so a value of 0.1 already gives a clearly
-        // visible soft edge. See ShadowModule::setShadowFilterSize() for the per-cascade
-        // texel conversion
-        if (arguments.read("--blur-3")) plViewer->getParameters().shadowFilterSize = 0.1f;
-        if (arguments.read("--blur-5")) plViewer->getParameters().shadowFilterSize = 0.3f;
-        if (arguments.read("--blur-7")) plViewer->getParameters().shadowFilterSize = 1.0f;
-        // Negative arguments override the cast exponent directly:
-        //   --esm-alpha X         -> ShadowESMExponents.z
-        //   --evsm-positive X     -> ShadowEVSMExponents.x (clamped to 5.54 on half-float)
-        //   --evsm-negative X     -> ShadowEVSMExponents.y
-        if (arguments.read("--esm-alpha", argF)) plViewer->getParameters().shadowESMDepthScale = argF;
-        if (arguments.read("--evsm-positive", argF)) plViewer->getParameters().shadowEVSMPositiveExponent = argF;
-        if (arguments.read("--evsm-negative", argF)) plViewer->getParameters().shadowEVSMNegativeExponent = argF;
         viewer = plViewer;
     }
 
@@ -281,26 +379,114 @@ int main(int argc, char** argv)
     osgVerse::Pipeline::Stage* shadowCombine = NULL;
     osg::ref_ptr<osgVerse::ShadowModule> shadow;
     osg::ref_ptr<osgVerse::LightDrawable> light0;
+    osg::ref_ptr<osgVerse::Pipeline> helperPipeline;
+    osg::ref_ptr<osgVerse::LightModule> forwardLightModule;
+    osg::ref_ptr<osg::Uniform> forwardWorldToView;
     if (useForwardShadow)
     {
+        // Standalone forward path: ShadowModule runs without a deferred Pipeline. Its cast (and
+        // optional blur) stages are plain RTT cameras added to the scene graph, and the shadow
+        // maps/uniforms are bound directly to a forward PBR StateSet on the scene root
         shadow = new osgVerse::ShadowModule("Shadow", NULL, true);
-        std::vector<osgVerse::Pipeline::Stage*> stages = shadow->createStages(2048, 3,
+        shadow->setTechnique((osgVerse::ShadowModule::Technique)shadowSettings.technique);
+        shadow->setShadowBias(shadowSettings.constantBias, shadowSettings.slopeScale,
+                              shadowSettings.normalOffset);
+        shadow->setReceiverPlaneBias(shadowSettings.planeFixedBias, shadowSettings.planeBiasClamp);
+        shadow->setShadowFilterSize(shadowSettings.filterSize);
+        shadow->setShadowESMExponents(shadowSettings.vsmEpsilon, shadowSettings.esmOverDarkening,
+                                      shadowSettings.esmDepthScale,
+                                      shadowSettings.evsmPositiveExponent,
+                                      shadowSettings.evsmNegativeExponent);
+        shadow->setSceneDataNode(sceneRoot.get());
+
+        std::vector<osgVerse::Pipeline::Stage*> stages = shadow->createStages(
+            shadowSettings.resolution, shadowSettings.number,
             osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "deferred/std_shadow_cast.vert.glsl"),
-            osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "deferred/std_shadow_cast.frag.glsl"), SHADOW_CASTER_MASK);
+            osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "deferred/std_shadow_cast.frag.glsl"),
+            SHADOW_CASTER_MASK);
         std::vector<osg::ref_ptr<osgVerse::Pipeline::Stage>> refStages(stages.begin(), stages.end());
 
         osg::ref_ptr<osg::Group> shadowRoot = new osg::Group;
         for (size_t i = 0; i < refStages.size(); ++i)
         {
-            refStages[i]->camera->setCullMask(SHADOW_CASTER_MASK);
-            refStages[i]->camera->addChild(sceneRoot.get());
-            shadowRoot->addChild(refStages[i]->camera.get());
+            osg::Camera* cam = refStages[i]->camera.get();
+            cam->setRenderOrder(osg::Camera::PRE_RENDER, (int)i);
+            if (refStages[i]->inputStage)
+            {
+                // Only the shadow-cast stages render the scene; blur stages already own a quad
+                cam->setCullMask(SHADOW_CASTER_MASK);
+                cam->addChild(sceneRoot.get());
+            }
+            shadowRoot->addChild(cam);
         }
         root->addChild(shadowRoot.get());
 
-        osg::ref_ptr<osgVerse::ShadowDrawCallback> shadowCallback =new osgVerse::ShadowDrawCallback(shadow.get());
-        shadowCallback->setup(viewer->getCamera(), PRE_DRAW);
-        viewer->getCamera()->addUpdateCallback(shadow.get());
+        // Build the forward shading program with the shared light table and shadow maps. The
+        // Pipeline object here is only used for shader construction/light clustering: no deferred
+        // stages are created, and ShadowModule was not attached to it
+        int cxtVer = 0, glslVer = 0; osgVerse::guessOpenGLVersions(cxtVer, glslVer);
+        helperPipeline = new osgVerse::Pipeline(cxtVer, glslVer);
+        forwardLightModule = new osgVerse::LightModule("Light", helperPipeline.get());
+        forwardLightModule->setMaxLightsInPass(24);
+
+        osg::ref_ptr<osg::Shader> forwardVS = osgDB::readShaderFile(
+            osg::Shader::VERTEX, SHADER_DIR + "forward/std_forward_render.vert.glsl");
+        osg::ref_ptr<osg::Shader> forwardFS = osgDB::readShaderFile(
+            osg::Shader::FRAGMENT, SHADER_DIR + "forward/std_forward_render.frag.glsl");
+        osg::ref_ptr<osg::StateSet> forwardSS = helperPipeline->createForwardStateSet(
+            forwardVS.get(), forwardFS.get());
+        if (forwardSS.valid())
+        {
+            forwardSS->setDefine("VERSE_FORWARD_SHADOWS");
+            shadow->applyTechniqueDefines(forwardSS.get());
+            int lightEndUnit = forwardLightModule->applyToStateSet(
+                forwardSS.get(), viewer->getCamera(), "LightParameterMap", 7);
+            int shadowEndUnit = shadow->applyTextureAndUniforms(
+                forwardSS.get(), "ShadowMap", lightEndUnit);
+            osg::ref_ptr<osg::Texture> randomTexture =
+                osgVerse::generatePoissonDiscDistribution(16, 2);
+            osgVerse::applyTextureAttributeAndModes(
+                forwardSS.get(), shadowEndUnit, randomTexture.get());
+            forwardSS->addUniform(new osg::Uniform("RandomTexture", shadowEndUnit));
+            forwardWorldToView = forwardSS->getOrCreateUniform(
+                "WorldToView", osg::Uniform::FLOAT_MAT4);
+            forwardWorldToView->set(osg::Matrixf::identity());
+            sceneRoot->setStateSet(forwardSS.get());
+        }
+
+        // Directional light for the forward PBR shader
+        light0 = new osgVerse::LightDrawable;
+        light0->setColor(osg::Vec3(1.5f, 1.5f, 1.2f));
+        light0->setDirection(osg::Vec3(0.02f, 0.1f, -1.0f));
+        light0->setDirectional(true);
+        osg::ref_ptr<osg::Geode> lightGeode = new osg::Geode;
+        lightGeode->addDrawable(light0.get());
+        root->addChild(lightGeode.get());
+        forwardLightModule->setMainLight(light0.get(), "");
+
+        // The standalone viewer has no pipeline to synchronize near/far and matrix updates:
+        // update the camera projection and ShadowModule in the update traversal (before cull),
+        // so the shadow caster cameras receive this frame's matrices before being culled
+        viewer->getCamera()->setComputeNearFarMode(osg::Camera::DO_NOT_COMPUTE_NEAR_FAR);
+        double fov = 30.0 * osg::PI / 180.0, aspect0 = 1.0, zn0 = 0.1, zf0 = 1000.0;
+        if (!viewer->getCamera()->getProjectionMatrix().getPerspective(
+                fov, aspect0, zn0, zf0) || !(fov > 0.0))
+            fov = 30.0 * osg::PI / 180.0;
+
+        osg::ref_ptr<osg::Node> shadowUpdateNode = new osg::Node;
+        shadowUpdateNode->setName("ForwardShadowUpdate");
+        shadowUpdateNode->addUpdateCallback(shadow.get());
+        root->addChild(shadowUpdateNode.get());
+
+        osg::ref_ptr<osg::Node> shadowProjectionNode = new osg::Node;
+        shadowProjectionNode->setName("ForwardShadowProjection");
+        shadowProjectionNode->addUpdateCallback(new ForwardShadowUpdateCallback(
+            viewer->getCamera(), sceneRoot.get(), shadow.get(), fov));
+        root->addChild(shadowProjectionNode.get());
+
+        if (forwardWorldToView.valid())
+            viewer->getCamera()->addPreDrawCallback(
+                new ForwardShadowUniformCallback(forwardWorldToView.get()));
     }
     else
     {
@@ -386,7 +572,9 @@ int main(int argc, char** argv)
         }
 
         if (light0.valid()) light0->setDirection(lightDirection);
-        else if (shadow.valid()) shadow->setLightState(osg::Vec3(0.0f, 0.0f, 1.0f), lightDirection);
+        if (shadow.valid() && (useForwardShadow || !light0.valid()))
+            shadow->setLightState(osg::Vec3(0.0f, 0.0f, 1.0f), lightDirection,
+                                  shadowSettings.maxDistance);
         viewer->frame(); //MicroProfileFlip(NULL);  // see profile at: localhost:1338
     }
     return 0;

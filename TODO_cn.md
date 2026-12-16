@@ -147,3 +147,4 @@
 | 插件 | osgdb_mapinfo | 新增 |  | P3.3 | MapInfo TAB/MAP 二进制读取 | MAP 二进制需参考 MITAB/逆向，工作量大；建议先交付 MIF 文本格式 |
 | 插件 | osgdb_ecw | 新增 |  | P3.3 | ECW 影像读取 | ECW 需商业 ERDAS ECW SDK，无法自研；只能作为可选外部依赖或走 GDAL ECW 插件 |
 | 插件 | osgdb_grib | 新增 |  | P3.4 | GRIB V1/V2 气象数据读取 | 先做 GRIB1/2 simple packing 的 mini 解码；JPEG2000 打包需 openjpeg（较大），PNG 打包可用已有 libpng，暂列外部可选 |
+| 渲染 | pipeline | 除虫 |  | P2.2 | 前向管线实时阴影在相机快速移动时漂移错乱 | `tests/shadow_example.cpp --forward` 静态相机下阴影正常，快速前进/后退/旋转时阴影明显漂移；已尝试在 update traversal 预更新投影与 ShadowModule（`updateShadowData`）并关闭自动 near/far，实测改善不明显。需继续排查嵌套阴影相机 cull/RenderStage 矩阵更新时序、光照 rig 跟随相机、float 矩阵精度等；延迟管线阴影正常 |

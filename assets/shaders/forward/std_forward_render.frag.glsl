@@ -1,4 +1,11 @@
+#pragma import_defines(VERSE_FORWARD_SHADOWS, VERSE_SHADOW_BAND_PCF, VERSE_SHADOW_POSSION_PCF)
+#pragma import_defines(VERSE_SHADOW_VSM, VERSE_SHADOW_ESM, VERSE_SHADOW_EVSM)
 #include "../basic_lighting.module.glsl"
+#ifdef VERSE_FORWARD_SHADOWS
+#include "../shadowing.module.glsl"
+#include "../shadowing_cascade.module.glsl"
+uniform mat4 WorldToView;  // world to eye space, for converting the main light direction
+#endif
 
 #define M_PI 3.1415926535897932384626433832795
 uniform sampler2D DiffuseMap, NormalMap, SpecularMap, ShininessMap;
@@ -187,6 +194,12 @@ void main()
     vec3 ambient = vec3(0.25) * albedo;
     radianceOut = mix(radianceOut, radianceOut * emission.rgb, emission.a);
     vec3 outColor = ambient + radianceOut;
+#ifdef VERSE_FORWARD_SHADOWS
+    // Reuse the cascaded shadow maps of ShadowModule; the lookup is shared with the deferred
+    // shadow-combine stage (shadowing_cascade.module.glsl)
+    vec3 forwardLightDir = getEyeSpaceLightDirection(WorldToView);
+    outColor *= getShadowForCascades(eyeVertex, eyeNormal2, forwardLightDir);
+#endif
     if (ForwardExposureEnabled > 0.5)
     {
         // Same mapping as the deferred tone mapping stage (std_tonemapping.frag.glsl): the
