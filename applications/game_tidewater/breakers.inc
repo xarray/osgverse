@@ -718,6 +718,11 @@ struct TwCrestProbe : public osg::Camera::DrawCallback
 {
     void operator()(osg::RenderInfo& renderInfo) const override
     {
+#if defined(OSG_GLES1_AVAILABLE) || defined(OSG_GLES2_AVAILABLE) || defined(OSG_GLES3_AVAILABLE)
+        // TW_BRKLOG2 reads the crest texture back with glGetTexImage, which GLES does not provide.
+        // It is a debugging aid only, so the whole probe is compiled out on GLES.
+        (void)renderInfo;
+#else
         if (!g_ready) return;
         static int frame = 0;
         if (++frame != 60) return;
@@ -745,6 +750,7 @@ struct TwCrestProbe : public osg::Camera::DrawCallback
                            << " " << p[2] << " " << p[3] << std::endl;
             }
         }
+#endif
     }
 };
 static void installProbe(osg::Camera* post)

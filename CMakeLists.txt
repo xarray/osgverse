@@ -30,8 +30,13 @@ IF(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
 ENDIF()
 
 IF(NOT WIN32)
-    SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -pedantic -fPIC")
-    SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC -frtti -fpermissive")
+    # -Wno-unused-result: Ubuntu's GCC injects -D_FORTIFY_SOURCE=3 through its built-in specs, which
+    # (via glibc's __REDIRECT) turns fscanf/fread/... into __wur-tagged variants. Combined with -Wall
+    # this floods the build of the vendored 3rdparty C sources with "ignoring return value ... declared
+    # with attribute warn_unused_result". The return values are the upstream libraries' own business,
+    # so silence just this class instead of editing third-party code.
+    SET(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -pedantic -fPIC -Wno-unused-result")
+    SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC -frtti -fpermissive -Wno-unused-result")
     IF(APPLE)
         # macOS dyld does not understand the Linux/ELF "$ORIGIN" dynamic string token used
         # below — it needs @loader_path (resolved per-Mach-O-image, safer than

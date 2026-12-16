@@ -237,6 +237,11 @@ struct TwShoreSimProbe : public osg::Camera::DrawCallback
 {
     void operator()(osg::RenderInfo& renderInfo) const override
     {
+#if defined(OSG_GLES1_AVAILABLE) || defined(OSG_GLES2_AVAILABLE) || defined(OSG_GLES3_AVAILABLE)
+        // TW_SHORESIMLOG reads the shore field back with glGetTexImage, which GLES does not
+        // provide. It is a debugging aid only, so the whole probe is compiled out on GLES.
+        (void)renderInfo;
+#else
         if (!g_shoreSim.ready || g_shoreSim.frame != 60) return;
         const char* e = std::getenv("TW_SHORESIMLOG");
         if (!e || !e[0]) return;
@@ -276,6 +281,7 @@ struct TwShoreSimProbe : public osg::Camera::DrawCallback
                            << buf[k * 4] << " " << buf[k * 4 + 1] << " " << buf[k * 4 + 2] << " "
                            << buf[k * 4 + 3] << std::endl;
             }
+#endif
     }
 };
 static void twShoreSimInstallProbe(osg::Camera* post)

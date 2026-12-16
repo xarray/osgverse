@@ -1534,5 +1534,35 @@ static void shutdown()
 }
 } // namespace tw_audio
 
+#else
+// Non-Win32: the mixer (Win32 waveOut) is unavailable, so every entry point degrades to a safe
+// no-op. Callers are unguarded (TW_AUDIO_EVENTS_API is defined above), so this stub keeps the
+// demo compiling and linking on Linux/macOS with audio disabled.
+#include <string>
+
+namespace tw_audio
+{
+inline void init(const std::string&) {}
+inline void update(double, float, bool) {}
+inline void shutdown() {}
+inline void setMasterVolume(float) {}
+inline float masterVolume() { return 1.0f; }
+inline void setMuted(bool) {}
+inline bool isMuted() { return false; }
+inline bool toggleMute() { return false; }
+inline bool playEventPan(const char*, float, float) { return false; }
+inline bool playEvent(const char*, float) { return false; }
+inline bool setLoopGain(const char*, float) { return false; }
+inline void footstep(int) {}
+inline void setUnderwater(bool) {}
+inline void setNight(bool) {}
+inline void setSurface(float, float, float) {}
+inline void setBoat(float, float, float, float) {}
+inline void setWhale(float, bool, bool = true) {}
+inline void setReef(float) {}
+inline void setPierLap(float) {}
+inline void setAmbientLoop(const char*, float) {}
+inline void setFrame(int, double) {}
+} // namespace tw_audio
 #endif // _WIN32
 #endif // TW_AUDIO_INC

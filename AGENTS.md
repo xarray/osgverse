@@ -1800,6 +1800,72 @@ D:/Solutions/osgverse/emsdk/python/3.13.3_64bit/python.exe ../../../wasm/run_web
   - 未运行 gles-on-webgpu 原生单测（本机为 Windows 原生，无该仓库的 Linux 原生测试环境）。
 
 
+## game_tidewater 在 Linux/GCC 下的编译修复（2026-12-16）
+
+新加入的 `applications/game_tidewater` 在 Windows/MSVC 下正常，但在 Linux/GCC 下编译/链接报错。
+根因共 7 处，均为平台差异，逐一修复（不改动 Windows 行为）：
+
+1. `gl_debug.cpp` 是 Win32 专用（`windows.h` + `wglGetProcAddress`），调用点本就包在 `#ifdef _WIN32`。
+   → `CMakeLists.txt` 中改为 `IF(WIN32)` 才加入 `EXECUTABLE_FILES`。
+2. `audio.inc`：`namespace tw_audio` 整体在 `#ifdef _WIN32` 内，非 Windows 无任何符号，而
+   `TW_AUDIO_EVENTS_API` 恒定义、调用点未加保护 → 在文件末尾补 `#else` 分支，提供全部入口的
+   `inline` 空实现（init/update/shutdown/setMasterVolume/masterVolume/setMuted/isMuted/toggleMute/
+   playEvent(Pan)/setLoopGain/footstep/setUnderwater/setNight/setSurface/setBoat/setWhale/setReef/
+   setPierLap/setAmbientLoop/setFrame）。
+3. `window.inc`：非 Win32 桩分支缺少 `twWindow::init`（Windows 分支靠定义先于 `main()` 可见）→
+   在桩里补 `bool init(osgViewer::GraphicsWindow*, int, int, bool) { return false; }`。
+4. `tunables.inc`：`apply()`（在 `#ifdef _WIN32` 块之外）调用 `syncResSel()` 和 `g_panelBuilt`，
+   二者只定义在 Windows 面板块内 → 在 `#else` 桩分支补空实现 `syncResSel()` 与 `g_panelBuilt`。
+5. `gen/tw_gen_veg.h`：`allowed(..., const AllowedOpts& o = AllowedOpts())` —— 嵌套类 `AllowedOpts`
+   的默认成员初始化器被要求在**外层类完成前**求值，GCC 报
+   “default member initializer ... required before the end of its enclosing class”。所有调用点都显式
+   传参，直接去掉默认实参即可（保留 NSDMI 本身）。
+6. `gen/tw_gen_village.h`：`Tint( { 0.95, 0.92, 0.88 } )` 在 GCC 下与
+   `Tint(double,double,double)` / `Tint(const std::array<double,3>&)` 产生歧义 → 改为
+   `Tint( 0.95, 0.92, 0.88 )`。
+7. `whale.inc`：`static const int Brain::HN = 2048;` 被 `std::min(...)` 以引用 odr-use，GCC 需要类外
+   定义（MSVC 容忍）→ 改为 `static constexpr int HN = 2048;`（C++17 隐式 inline，无需类外定义）。
+   game_tidewater 仅在 `VERSE_SUPPORT_CPP17` 下构建，constexpr 安全。
+
+验证：`cmake -S . -B build && cmake --build build --target osgVerse_Game_TideWater -j4`
+→ `[100%] Built target osgVerse_Game_TideWater`，产物 `build/bin/osgVerse_Game_TideWaterd`。
+
+## 抑制 fscanf 的 `-Wunused-result` 警告（2026-12-16）
+
+现象：Linux 下构建报出大量
+`warning: ignoring return value of 'int fscanf(FILE*, const char*, ...)' declared with attribute 'warn_unused_result'`。
+
+根因：Ubuntu 的 GCC（如 14.3.0）通过内置 specs 默认注入 `-D_FORTIFY_SOURCE=3`（`gcc -dumpspecs` 可见），
+glibc 据此把 `fscanf`/`fread` 等经 `__REDIRECT` 指向带 `__wur`（`__attribute_warn_unused_result__`）的变体；
+再叠加顶层 `CMAKE_C_FLAGS` 的 `-Wall`（`-Wunused-result` 由 `-Wall` 打开），于是仓库内大量第三方 C 源码
+（metis/gklib、libhv、box3d、pmp、filters 等）的“忽略返回值”调用全部告警。仓库自身忽略 `fscanf` 返回值的
+裸调用极少，绝大多数来自 vendored 3rdparty。
+
+处理：不改第三方源码，在顶层 `CMakeLists.txt` 的非 Windows 分支给 C 与 CXX 追加 `-Wno-unused-result`，
+仅关闭这一类告警。
+
+验证：`gcc -Wall -O2 -D_FORTIFY_SOURCE=3 -Wno-unused-result -c t.c` 无告警；去掉该 flag 则复现告警。
+（flag 需重新 configure 才生效：`cmake -S . -B build`。）
+
+## game_tidewater 的 GLES 兼容（2026-12-16）
+
+现象：`./Setup.sh GLES3 <gl_lib_dir>`（BuildMode=2，OpenGL ES）下构建报
+`error: 'glGetTexImage' was not declared in this scope`。
+
+根因：GLES 不提供桌面 GL 的 `glGetTexImage`，而 demo 有 4 处未加保护地使用它：
+`breakers.inc:734`（TW_BRKLOG2 调试读回）、`shore_sim.inc:252`（TW_SHORESIMLOG 调试读回）、
+`water_query.inc:631`（GPU 验收探针 TW_WQLOG 读回）、`post_process.inc:739`（曝光表 1x1 读回）。
+
+处理：保留 demo（不从 GLES 构建排除），用 `OSG_GLES1/2/3_AVAILABLE` 宏做预处理保护——
+- 两处纯调试读回（breakers / shore_sim）整体 `#if ... #else (void)renderInfo; #endif` 编译掉；
+- water_query 的 GPU 探针读回在 GLES 下不执行（该探针仅用于验收对比，游戏逻辑走 CPU 的
+  `sample()`，不受影响）；
+- post_process 的曝光表读回在 GLES 下不执行（此回调里 glReadPixels 会读到默认帧缓冲而非嵌套
+  FBO，无等价替代），自动曝光在 GLES 上退化为固定目标值。
+
+验证：`cmake --build build/verse_es --target osgVerse_Game_TideWater -j4` 及整包
+`cmake --build build/verse_es -j4` 均通过，无 glGetTexImage 相关报错。
+
 ## Contributing
 
 When contributing:

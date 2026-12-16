@@ -1,8 +1,13 @@
 SET(EXE_NAME osgVerse_Game_TideWater)
 SET(EXECUTABLE_FILES
     tidewater_main.cpp
-    gl_debug.cpp
 )
+
+# gl_debug.cpp is the Win32 KHR_debug hook (windows.h + wglGetProcAddress); it has no non-Windows
+# equivalent and its only call site is already inside #ifdef _WIN32.
+IF(WIN32)
+    LIST(APPEND EXECUTABLE_FILES gl_debug.cpp)
+ENDIF()
 
 NEW_EXECUTABLE(${EXE_NAME} SHARED)
 SET_PROPERTY(TARGET ${EXE_NAME} PROPERTY FOLDER "APPLICATIONS")

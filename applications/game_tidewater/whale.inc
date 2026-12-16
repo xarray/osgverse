@@ -117,7 +117,9 @@ struct Brain
     Fin fin[2];
 
     // path history (ring, one entry per update)
-    static const int HN = 2048;
+    // constexpr (not plain const): it is odr-used via std::min(...), which binds a reference, so a
+    // non-inline static const would need an out-of-class definition (GCC link error otherwise).
+    static constexpr int HN = 2048;
     std::vector<double> hArc;
     std::vector<float> hQ;      // 4 per entry
     int hHead, hCount;

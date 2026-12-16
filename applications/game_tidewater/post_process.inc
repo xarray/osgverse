@@ -733,12 +733,19 @@ struct TwMeterReadbackCallback : public osg::Camera::DrawCallback
         osg::Texture::TextureObject* to =
             g_meter.texture->getTextureObject(state->getContextID());
         if (!to) return;
+#if !defined(OSG_GLES1_AVAILABLE) && !defined(OSG_GLES2_AVAILABLE) && !defined(OSG_GLES3_AVAILABLE)
         GLint prevTex = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
         glBindTexture(GL_TEXTURE_2D, to->id());
         glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, g_meterCpu);
         glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);
         g_meterCpuValid = true;
+#else
+        // glGetTexImage is desktop-GL only, and glReadPixels here would read the default
+        // framebuffer instead of the meter's nested FBO. Without the readback the exposure
+        // keeps its initial target (auto-exposure adaptation is disabled) on GLES.
+        (void)to;
+#endif
     }
 };
 

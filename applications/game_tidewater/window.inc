@@ -293,6 +293,7 @@ bool init(osgViewer::GraphicsWindow* gw, int winW, int winH, bool vsyncOn)
 // Non-Win32: every entry point degrades to a no-op so the panel still links.
 namespace twWindow
 {
+bool init(osgViewer::GraphicsWindow*, int, int, bool) { return false; }
 bool ready() { return false; }
 bool isFullscreen() { return false; }
 bool isFullscreenSupported() { return false; }

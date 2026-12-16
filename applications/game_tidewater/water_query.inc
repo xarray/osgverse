@@ -625,12 +625,18 @@ struct ProbeReadback : public osg::Camera::DrawCallback
         osg::Texture::TextureObject* to =
             g_probe.texture->getTextureObject(state->getContextID());
         if (!to) return;
+#if !defined(OSG_GLES1_AVAILABLE) && !defined(OSG_GLES2_AVAILABLE) && !defined(OSG_GLES3_AVAILABLE)
         GLint prev = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
         glBindTexture(GL_TEXTURE_2D, to->id());
         glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, g_probe.cpu);
         glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
         g_probe.valid = true;
+#else
+        // glGetTexImage is desktop-GL only. This GPU acceptance probe (TW_WQLOG) is not the
+        // gameplay path (sample() is), so on GLES it stays invalid and probeTick() does nothing.
+        (void)to;
+#endif
     }
 };
 

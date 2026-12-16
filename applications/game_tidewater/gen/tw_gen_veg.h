@@ -681,7 +681,10 @@ namespace twGen
         };
 
         // Common exclusion test; returns true if a plant of radius "clear" may stand at (x, z).
-        bool allowed( double x, double z, const VegCover& c, const AllowedOpts& o = AllowedOpts() ) const
+        // The options are always supplied explicitly: a default argument of AllowedOpts() would
+        // force its default member initializers to be evaluated before this enclosing class is
+        // complete, which GCC rejects ("... required before the end of its enclosing class").
+        bool allowed( double x, double z, const VegCover& c, const AllowedOpts& o ) const
         {
             if ( c.h < o.minH || c.bare > o.maxBare || c.sand > o.maxSand || c.path > o.maxPath ) return false;
             if ( c.scarp > 0.3 ) return false;

@@ -3004,7 +3004,7 @@ inline Footprint buildHouse( Ctx& ctx, const HouseSpec& s )
                 uv[0] = ( j == 0 ) ? -hang : 0.2; uv[1] = px;
             } );
             rand.next();
-            B.add( "thatch", part, M4(), Tint( { 0.95, 0.92, 0.88 } ) );
+            B.add( "thatch", part, M4(), Tint( 0.95, 0.92, 0.88 ) );
         }
         { Opt o; o.grain = 0; o.tint = st.trim; o.data = trimData();
           B.box( "wood", pcx, beamTop - beamH / 2, beamZ, pw + 0.1, beamH, 0.12, o ); }

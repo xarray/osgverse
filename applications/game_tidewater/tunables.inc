@@ -1533,6 +1533,9 @@ static void listControls() {}
 static bool panelVisible() { return false; }
 static void panelNextTab(int) {}
 static void panelFollowHost() {}
+// Used by apply() outside the _WIN32 block; no-op without the GDI+ panel.
+static void syncResSel() {}
+static bool g_panelBuilt = false;
 #endif
 
 // ---------------------------------------------------------------------------- apply
