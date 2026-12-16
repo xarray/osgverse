@@ -1924,6 +1924,17 @@ glibc 据此把 `fscanf`/`fread` 等经 `__REDIRECT` 指向带 `__wur`（`__attr
 
 验证：`cmake --build build --target osgdb_verse_bim osgdb_serializers_bim -j4` 通过。
 
+## 修复 Game_Tidewater 启动在 debris 之后卡死（2026-12-16）
+
+现象：启动日志打印到 `[Tidewater] debris: ...` 后程序 100% CPU 卡死，不进入 viewer 也不退出。
+原因：`applications/game_tidewater/gen/tw_gen_reef.h` 的 `ReefGen::placeReefMeadow()` 中
+`const Zone zones[1] = { ... };` 只有 1 个元素，但循环写成 `for (int zi = 0; zi < 2; ++zi)`。
+越界读取的 `zones[1]` 在 Linux 栈上是随机值（`x1/z1` 巨大），导致双层 `for (double z/x ...)`
+成为事实上的死循环；Windows 栈恰好读到 0/小值，所以未暴露。
+修复：循环上限改为 `sizeof(zones) / sizeof(zones[0])`（仅遍历实际 zone 数）。
+验证：重建并安装 `osgVerse_Game_TideWater` 后运行，日志出现 `reef generated from code` /
+`boat generated from code`，继续进入 `scene assembly` / `Root children` / viewer 帧循环。
+
 ## Contributing
 
 When contributing:

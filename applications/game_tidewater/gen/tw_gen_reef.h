@@ -3097,7 +3097,8 @@ namespace reef
             // seen through the surface from above (small, not half a frame). That view is left to
             // the existing bay scatter.
             const Zone zones[1] = { { 65.0, 92.5, 1.5, 17.5, 0.86 } };
-            for ( int zi = 0; zi < 2; zi ++ )
+            const int zoneCount = (int)( sizeof( zones ) / sizeof( zones[0] ) );
+            for ( int zi = 0; zi < zoneCount; zi ++ )
             {
                 const Zone& Z = zones[ zi ];
                 for ( double z = Z.z0; z < Z.z1; z += 1.0 )
