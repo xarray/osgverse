@@ -4,8 +4,7 @@ SET(LIBRARY_INCLUDE_FILES
     TextureSizeAdvisor.h TileCallback.h EarthManipulator.h OrbitObjectManipulator.h
     VisionDevice.h MaterialGraph.h NamedObjectFinder.h FeatureDefinition.h SolarPosition.h
     MeshInternalOptimizer.h TextureReprojector.h OsgbTileCreator.h GaussianTileCreator.h
-    VectorTileCreator.h SaveScene3dtiles.h TileTopGrid.h Export.h Ctl1Shader.h Ctl1RoadGraph.h
-    Ctl1BuildingFilter.h Ctl1GroundFilter.h
+    VectorTileCreator.h SaveScene3dtiles.h TileTopGrid.h Export.h
 )
 SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES}
     LoadSceneFBX.cpp LoadSceneFBX.h SaveSceneFBX.cpp SaveSceneFBX.h
@@ -16,8 +15,7 @@ SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES}
     OrbitObjectManipulator.cpp MeshInternalOptimizer.cpp TextureReprojector.cpp
     OsgbTileCreator.cpp GaussianTileCreator.cpp VectorTileCreator.cpp
     SaveScene3dtiles.cpp
-    MimeTypes.cpp GLEnums.cpp Utilities.cpp UtilitiesEx.cpp XzDecode.cpp Ctl1Shader.cpp Ctl1RoadGraph.cpp
-    Ctl1BuildingFilter.cpp Ctl1GroundFilter.cpp
+    MimeTypes.cpp GLEnums.cpp Utilities.cpp UtilitiesEx.cpp XzDecode.cpp
     # LZMA SDK decoder (public domain) used by decompressXz() for .xz containers
     ../3rdparty/lzma/LzmaDec.c ../3rdparty/lzma/Lzma2Dec.c
 )

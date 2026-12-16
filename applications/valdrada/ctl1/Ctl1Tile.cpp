@@ -8,9 +8,9 @@
 #include <osg/State>
 #include <osgUtil/SmoothingVisitor>
 #include <pipeline/Pipeline.h>
-#include <readerwriter/Ctl1Shader.h>
-#include <readerwriter/Ctl1BuildingFilter.h>
-#include <readerwriter/Ctl1GroundFilter.h>
+#include "Ctl1Shader.h"
+#include "Ctl1BuildingFilter.h"
+#include "Ctl1GroundFilter.h"
 #include "Ctl1Tile.h"
 #include <cfloat>
 #include <cmath>

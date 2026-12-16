@@ -347,6 +347,26 @@ namespace osgVerse
                                 const std::vector<unsigned char>& data);
     };
 
+    /** Process and filesystem helper functions */
+    struct OSGVERSE_RW_EXPORT ProcessAuxiliary
+    {
+        /** Return the directory containing the running executable, or "." if it cannot be resolved */
+        static std::string executableDir();
+
+        /** True when the given path exists and is a non-empty regular file */
+        static bool isFileNonEmpty(const std::string& path);
+
+        /** Run an external process to completion and return its exit code. notFound is set to true
+            when argv[0] could not be located (so the caller can try another candidate). */
+        static int runProcess(const std::vector<std::string>& args, bool& notFound);
+
+        /** Run a Python 3 script with scriptArgs, using pythonEnvVar (if set) as an optional
+            environment variable naming the preferred interpreter path. Returns the script's exit
+            code, or -1 with pythonNotFound=true when no interpreter could be launched. */
+        static int runPythonScript(const std::string& script, const std::vector<std::string>& scriptArgs,
+                                   const char* pythonEnvVar = NULL, bool* pythonNotFound = NULL);
+    };
+
     /** Compression helper functions and algorithms */
     struct OSGVERSE_RW_EXPORT CompressAuxiliary
     {

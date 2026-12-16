@@ -5,7 +5,6 @@
 #include <osg/ref_ptr>
 #include <osg/Vec2>
 #include <osg/Vec3>
-#include <readerwriter/Export.h>
 #include <map>
 #include <string>
 #include <vector>
@@ -56,7 +55,7 @@ namespace osgVerse
 
     // Global road network that accumulates per-tile segments. Nodes are keyed
     // canonically (1m quantisation) so edges from neighbouring tiles join up.
-    class OSGVERSE_RW_EXPORT Ctl1RoadGraphManager : public osg::Referenced
+    class Ctl1RoadGraphManager : public osg::Referenced
     {
     public:
         static Ctl1RoadGraphManager* instance();

@@ -370,8 +370,6 @@ namespace osgVerse
         regObject->addFileExtensionAlias("s3c", "verse_tiles");
         regObject->addFileExtensionAlias("stl", "verse_mesh");
         regObject->addFileExtensionAlias("terrain", "verse_terrain");
-        regObject->addFileExtensionAlias("ctl1", "verse_terrain");
-        regObject->addFileExtensionAlias("bin", "verse_terrain");
         regObject->addFileExtensionAlias("tms", "verse_tms");
         regObject->addFileExtensionAlias("ply", "verse_3dgs");
         regObject->addFileExtensionAlias("splat", "verse_3dgs");
@@ -427,6 +425,7 @@ namespace osgVerse
         regObject->addFileExtensionAlias("pln", "verse_bim");
         regObject->addFileExtensionAlias("bimx", "verse_bim");
         regObject->addFileExtensionAlias("frag", "verse_bim");
+        regObject->addFileExtensionAlias("skp", "verse_bim");
 #if defined(VERSE_WASM) || defined(VERSE_ANDROID) || defined(VERSE_IOS)
         regObject->addFileExtensionAlias("png", "verse_image");
         regObject->addFileExtensionAlias("psd", "verse_image");

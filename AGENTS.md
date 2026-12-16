@@ -1866,6 +1866,64 @@ glibc 据此把 `fscanf`/`fread` 等经 `__REDIRECT` 指向带 `__wur`（`__attr
 验证：`cmake --build build/verse_es --target osgVerse_Game_TideWater -j4` 及整包
 `cmake --build build/verse_es -j4` 均通过，无 glGetTexImage 相关报错。
 
+## 让 Tidewater / Valdrada 在 Linux/macOS 下也能自动下载资源（2026-12-16）
+
+现象：两个 demo 在非 Windows 下提示 `Automatic asset download is only implemented on Windows.`。
+
+根因：两个 Python 脚本本身是跨平台的，但 C++ 侧 `twRunAssetDownloader()` / `valdradaRunDownloader()`
+整体被 `#ifdef _WIN32` 包住，且进程启动用 Windows 专用的 `_spawnvp`（Windows 的 `py -3` 兜底
+也只适用于 Windows）；另外 `*ExecutableDir()` 在非 Windows 下固定返回 "."。
+
+处理（`applications/game_tidewater/tidewater_main.cpp`、`applications/valdrada/valdrada_main.cpp`）：
+- `*ExecutableDir()`：Linux 用 `readlink("/proc/self/exe")`，macOS 用 `_NSGetExecutablePath`+`realpath`。
+- 新增 `*SpawnAndWait()`：Windows 维持 `_spawnvp`；POSIX 用 `posix_spawnp` + `waitpid`，
+  返回子进程退出码，解释器不存在时置 `missing=true` 以尝试下一个候选。
+- 下载函数去掉 `_WIN32` 门禁；POSIX 解释器顺序为 `python3, python`，`py -3` 仍只留在 Windows 分支。
+
+验证：`cmake --build build --target osgVerse_Game_TideWater osgVerse_Valdrada -j4` 通过；
+用 `TW_PYTHON=/bin/echo` / `VALDRADA_PYTHON=/bin/echo` 冒烟可看到脚本路径解析与子进程启动成功；
+真实运行 `osgVerse_Valdradad` 可见 `[valdrada-assets]` 开始从 Hugging Face 下载（timeout 中止属预期）。
+
+## 资源下载共通化与 CTL1 格式剥离（2026-12-16）
+
+1) 资源下载共通代码：`ProcessAuxiliary`（`readerwriter/Utilities.h/.cpp`）新增
+`executableDir()`、`isFileNonEmpty()`、`runProcess()`、`runPythonScript()`；
+`tidewater_main.cpp` 与 `valdrada_main.cpp` 删除各自的 `*ExecutableDir` / `*FileNonEmpty` /
+`*SpawnAndWait` 与 Python 候选循环，改为调用上述接口；Python 脚本定位和各 app 的提示语保留在应用侧。
+
+2) CTL1 格式剥离到 `applications/valdrada/ctl1/`：
+- `readerwriter/Ctl1Shader.*`、`Ctl1RoadGraph.*`、`Ctl1BuildingFilter.*`、`Ctl1GroundFilter.*`
+  与 `plugins/osgdb_terrain/Ctl1Tile.*` 整体 `git mv` 到 `applications/valdrada/ctl1/`，
+  去掉 `OSGVERSE_RW_EXPORT`（不再作为共享库导出）并改本地 include。
+- 新增 `ctl1/ReaderWriterCtl1.h/.cpp`（进程内 osgDB ReaderWriter，支持 `ctl1`/`bin`/`verse_ctl1`），
+  在 `valdrada_main.cpp` 中 `osgDB::Registry::instance()->addReaderWriter()` 注册；
+  PagedLOD stub 路径由 `.verse_terrain` 改为 `.verse_ctl1`。
+- `plugins/osgdb_terrain/ReaderWriterTerrain.cpp` 移除 CTL1 扩展与分支，插件只保留
+  quantized-mesh / terrarium；`pipeline/Utilities.cpp` 删除 `ctl1`/`bin` 扩展别名，
+  `readerwriter/TileCallback.cpp` 删除对应 handler 扩展映射；相关 CMakeLists 同步调整。
+- 文档路径引用同步更新（`helpers/docs/valdrada-porting.md`、`valdrada-data.md`）。
+
+验证：`cmake -S . -B build && cmake --build build --target osgVerseReaderWriter osgdb_verse_terrain osgVerse_Valdrada osgVerse_Game_TideWater -j4` 全部通过；
+`/bin/echo` 冒烟两个 demo 的资源下载启动路径正常。
+
+## osgdb_bim 增补 SketchUp SKP / DWG 写出与选项（2026-12-16）
+
+背景：`helpers/bim_reader` 子模块更新到 `0a5958d`（新增 SketchUp SKP VFF 2021+ 读写），
+插件侧同步接入：
+- `plugins/osgdb_bim/CMakeLists.txt` 的 `BIM_READER_SOURCES` 新增 `src/skp/*.cpp`
+  （否则 `Reader.cpp`/`Writer.cpp` 对 `readSkp*/writeSkp` 的引用会链接失败）。
+- `ReaderWriterBIM.cpp`：新增 `skp` 扩展（读/写）并在 `acceptsExtension` 中放行；写出目标扩展到
+  `dwg`（pre-R13 AC1009）与 `skp`（VFF）；`FeatureCollection` 写出也支持 `dwg`；
+  新增读选项 `MeshAngularDeflection`、`MeshInParallel`，写选项 `WriteMaterials`、
+  `IncludeGeometrylessProxies`、`Schema`（`applyWriteOptions()` 统一处理 NoProperties 与这些选项）；
+  className 注释同步。
+- `pipeline/Utilities.cpp` 增加 `skp → verse_bim` 扩展别名；`tests/paging_lod_example.cpp`
+  的 bimExtensions 补 `frag`/`skp`。
+- `plugins/osgdb_bim/DATA_CONVERSION.md` 更新能力表、选项表、写出说明与限制（SKP 仅 VFF 2021+、
+  DWG 写出仅 AC1009、NWD 单位声明已解码）。
+
+验证：`cmake --build build --target osgdb_verse_bim osgdb_serializers_bim -j4` 通过。
+
 ## Contributing
 
 When contributing:

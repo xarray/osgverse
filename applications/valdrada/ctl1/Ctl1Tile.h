@@ -5,7 +5,7 @@
 #include <osg/Vec2>
 #include <osg/Vec4>
 #include <osgDB/ReaderWriter>
-#include <readerwriter/Ctl1RoadGraph.h>
+#include "Ctl1RoadGraph.h"
 #include <istream>
 #include <map>
 #include <string>
@@ -59,8 +59,8 @@ namespace osgVerseCtl1
     bool load(std::istream& in, Tile& tile);
 
     // ---- Road graph (simulation foundation) ---------------------------------
-    // Road graph data structures are defined in readerwriter/Ctl1RoadGraph.h
-    // and shared with the global Ctl1RoadGraphManager singleton.
+    // Road graph data structures are defined in Ctl1RoadGraph.h and shared
+    // with the global Ctl1RoadGraphManager singleton.
     typedef osgVerse::Ctl1RoadRecord RoadRecord;
     typedef osgVerse::Ctl1RoadEdge RoadEdge;
     typedef osgVerse::Ctl1RoadNode RoadNode;

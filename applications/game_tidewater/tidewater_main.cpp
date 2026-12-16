@@ -65,6 +65,7 @@
 #ifndef STANDALONE_OSG
 #include <pipeline/Global.h>
 #endif
+#include <readerwriter/Utilities.h>
 #include <algorithm>
 #include <cmath>
 #include <thread>
@@ -535,22 +536,6 @@ static osg::Vec3 terrainNormal(float x, float y)
 // fragment shader from here, so a material can never drift out of sync with the lighting.
 #include "shaderlib.inc"
 
-// Locate runtime files relative to the executable instead of a development-machine path.
-static std::string twExecutableDir()
-{
-#ifdef _WIN32
-    char buf[MAX_PATH] = { 0 };
-    DWORD n = ::GetModuleFileNameA(NULL, buf, MAX_PATH);
-    if (n > 0 && n < MAX_PATH)
-    {
-        std::string p(buf, n);
-        size_t pos = p.find_last_of("\\/");
-        if (pos != std::string::npos) return p.substr(0, pos);
-    }
-#endif
-    return ".";
-}
-
 static std::string twWithTrailingSlash(const std::string& p)
 {
     if (p.empty()) return p;
@@ -562,7 +547,7 @@ static const std::string& twShaderBase()
 {
     static std::string s_dir;
     if (!s_dir.empty()) return s_dir;
-    const std::string exeDir = twExecutableDir();
+    const std::string exeDir = osgVerse::ProcessAuxiliary::executableDir();
     std::vector<std::string> cands;
 #ifndef STANDALONE_OSG
     if (!SHADER_DIR.empty()) cands.push_back(twWithTrailingSlash(SHADER_DIR));
@@ -591,16 +576,6 @@ static const std::string& twShaderBase()
     return s_dir;
 }
 
-static bool twFileNonEmpty(const std::string& path)
-{
-    FILE* fp = std::fopen(path.c_str(), "rb");
-    if (!fp) return false;
-    std::fseek(fp, 0, SEEK_END);
-    long sz = std::ftell(fp);
-    std::fclose(fp);
-    return sz > 0;
-}
-
 static bool twAssetsReady(const std::string& dir)
 {
     static const char* kRequired[] = {
@@ -614,14 +589,13 @@ static bool twAssetsReady(const std::string& dir)
         "ui/keyart.jpg"
     };
     for (size_t i = 0; i < sizeof(kRequired) / sizeof(kRequired[0]); ++i)
-        if (!twFileNonEmpty(dir + kRequired[i])) return false;
+        if (!osgVerse::ProcessAuxiliary::isFileNonEmpty(dir + kRequired[i])) return false;
     return true;
 }
 
 static bool twRunAssetDownloader(const std::string& assetDir)
 {
-#ifdef _WIN32
-    const std::string exeDir = twExecutableDir();
+    const std::string exeDir = osgVerse::ProcessAuxiliary::executableDir();
     std::vector<std::string> scripts;
     if (const char* s = std::getenv("TW_ASSET_DOWNLOADER"))
         if (s[0]) scripts.push_back(s);
@@ -641,66 +615,32 @@ static bool twRunAssetDownloader(const std::string& assetDir)
         return false;
     }
 
-    std::vector<std::string> pythons;
-    if (const char* p = std::getenv("TW_PYTHON"))
-        if (p[0]) pythons.push_back(p);
-    pythons.push_back("python");
-    pythons.push_back("python3");
     OSG_NOTICE << "[Tidewater] Assets missing in " << assetDir
                << "; running " << script << " to download them..." << std::endl;
     std::fflush(stdout);
-    for (size_t i = 0; i < pythons.size(); ++i)
+    std::vector<std::string> scriptArgs;
+    scriptArgs.push_back("--out"); scriptArgs.push_back(assetDir);
+    bool pythonNotFound = false;
+    int rc = osgVerse::ProcessAuxiliary::runPythonScript(script, scriptArgs, "TW_PYTHON", &pythonNotFound);
+    if (pythonNotFound)
     {
-        std::vector<const char*> args;
-        args.push_back(pythons[i].c_str());
-        args.push_back(script.c_str());
-        args.push_back("--out");
-        args.push_back(assetDir.c_str());
-        args.push_back(NULL);
-        errno = 0;
-        intptr_t rc = _spawnvp(_P_WAIT, pythons[i].c_str(), args.data());
-        if (rc == -1 && errno == ENOENT) continue;
-        if (rc == 9009) continue;
-        if (rc != 0)
-        {
-            OSG_FATAL << "[Tidewater] Asset download failed (exit code " << (long)rc
-                      << "). See the messages above." << std::endl;
-            return false;
-        }
-        if (!twAssetsReady(assetDir))
-        {
-            OSG_FATAL << "[Tidewater] Asset script finished but required files are still missing in "
-                      << assetDir << std::endl;
-            return false;
-        }
-        return true;
+        OSG_FATAL << "[Tidewater] Python 3 was not found. Install Python 3 or set TW_PYTHON to "
+                  << "the Python 3 executable, then restart." << std::endl;
+        return false;
     }
+    if (rc != 0)
     {
-        std::vector<const char*> args;
-        args.push_back("py"); args.push_back("-3"); args.push_back(script.c_str());
-        args.push_back("--out"); args.push_back(assetDir.c_str()); args.push_back(NULL);
-        errno = 0;
-        intptr_t rc = _spawnvp(_P_WAIT, "py", args.data());
-        if (!(rc == -1 && errno == ENOENT) && rc != 9009)
-        {
-            if (rc != 0)
-            {
-                OSG_FATAL << "[Tidewater] Asset download failed (exit code " << (long)rc
-                          << "). See the messages above." << std::endl;
-                return false;
-            }
-            return twAssetsReady(assetDir);
-        }
+        OSG_FATAL << "[Tidewater] Asset download failed (exit code " << (long)rc
+                  << "). See the messages above." << std::endl;
+        return false;
     }
-    OSG_FATAL << "[Tidewater] Python 3 was not found (tried python, python3, py -3). "
-              << "Install Python 3 or set TW_PYTHON to python.exe, then restart." << std::endl;
-    return false;
-#else
-    (void)assetDir;
-    OSG_FATAL << "[Tidewater] Automatic asset download is only implemented on Windows."
-              << std::endl;
-    return false;
-#endif
+    if (!twAssetsReady(assetDir))
+    {
+        OSG_FATAL << "[Tidewater] Asset script finished but required files are still missing in "
+                  << assetDir << std::endl;
+        return false;
+    }
+    return true;
 }
 
 // vegMode: 0 = no vegetation library, 1 = the stage-agnostic half (vertex shaders), 2 = both
@@ -3474,7 +3414,7 @@ int main(int argc, char** argv)
     const char* assetEnv = std::getenv("TW_ASSET_DIR");
     const std::string assetDir = (assetEnv && assetEnv[0])
         ? std::string(assetEnv)
-        : (twExecutableDir() + "/../tidewater");
+        : (osgVerse::ProcessAuxiliary::executableDir() + "/../tidewater");
     const std::string ASSET_DIR = twWithTrailingSlash(assetDir);
     {
         const char* nd = std::getenv("TW_NO_DOWNLOAD");
@@ -3611,7 +3551,7 @@ int main(int argc, char** argv)
     twShaderBase();
 #else
     osgDB::Registry::instance()->getLibraryFilePathList().push_back(
-        twExecutableDir() + "/../sdk/bin/osgPlugins-3.7.0");
+        osgVerse::ProcessAuxiliary::executableDir() + "/../sdk/bin/osgPlugins-3.7.0");
 #endif
 
     std::string shotPath;

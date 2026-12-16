@@ -27,6 +27,26 @@
 #include <sstream>
 #include <iomanip>
 #include <cctype>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <process.h>
+#else
+#include <climits>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+extern char** environ;
+#endif
 
 #include <ghc/filesystem.hpp>
 #include <nanoid/nanoid.h>
@@ -766,6 +786,118 @@ std::string WebAuxiliary::normalizeUrl(const std::string& url, const std::string
     for (size_t i = 0; i < normalizedParts.size(); ++i)
     { if (i > 0) oss << sep; oss << normalizedParts[i]; }
     return url.substr(0, pathStart) + oss.str();
+}
+
+std::string ProcessAuxiliary::executableDir()
+{
+#ifdef _WIN32
+    char buf[MAX_PATH] = { 0 };
+    DWORD n = ::GetModuleFileNameA(NULL, buf, MAX_PATH);
+    if (n > 0 && n < MAX_PATH)
+    {
+        std::string p(buf, n); size_t pos = p.find_last_of("\\/");
+        if (pos != std::string::npos) return p.substr(0, pos);
+    }
+#elif defined(__APPLE__)
+    char buf[PATH_MAX];
+    uint32_t size = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) == 0)
+    {
+        char resolved[PATH_MAX];
+        if (realpath(buf, resolved))
+        {
+            std::string p(resolved); size_t pos = p.find_last_of("\\/");
+            if (pos != std::string::npos) return p.substr(0, pos);
+        }
+    }
+#else
+    char buf[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n > 0)
+    {
+        buf[n] = 0; std::string p(buf); size_t pos = p.find_last_of("\\/");
+        if (pos != std::string::npos) return p.substr(0, pos);
+    }
+#endif
+    return ".";
+}
+
+bool ProcessAuxiliary::isFileNonEmpty(const std::string& path)
+{
+    FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    std::fseek(fp, 0, SEEK_END);
+    long sz = std::ftell(fp);
+    std::fclose(fp);
+    return sz > 0;
+}
+
+int ProcessAuxiliary::runProcess(const std::vector<std::string>& args, bool& notFound)
+{
+    notFound = false;
+    if (args.empty()) { notFound = true; return -1; }
+    std::vector<const char*> argv;
+    for (size_t i = 0; i < args.size(); ++i) argv.push_back(args[i].c_str());
+    argv.push_back(NULL);
+#ifdef _WIN32
+    errno = 0;
+    intptr_t rc = _spawnvp(_P_WAIT, argv[0], const_cast<char* const*>(argv.data()));
+    if ((rc == -1 && errno == ENOENT) || rc == 9009) { notFound = true; return -1; }
+    return (int)rc;
+#else
+    pid_t pid = 0;
+    int rc = posix_spawnp(&pid, argv[0], NULL, NULL,
+                          const_cast<char* const*>(argv.data()), environ);
+    if (rc == ENOENT) { notFound = true; return -1; }
+    if (rc != 0) return rc;
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0)
+    {
+        if (errno != EINTR) return 1;
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+#endif
+}
+
+int ProcessAuxiliary::runPythonScript(const std::string& script, const std::vector<std::string>& scriptArgs,
+                                  const char* pythonEnvVar, bool* pythonNotFound)
+{
+    if (pythonNotFound) *pythonNotFound = false;
+    std::vector<std::string> interpreters;
+    if (pythonEnvVar)
+    {
+        const char* p = std::getenv(pythonEnvVar);
+        if (p && p[0]) interpreters.push_back(p);
+    }
+#ifdef _WIN32
+    interpreters.push_back("python");
+    interpreters.push_back("python3");
+#else
+    interpreters.push_back("python3");
+    interpreters.push_back("python");
+#endif
+    for (size_t i = 0; i < interpreters.size(); ++i)
+    {
+        std::vector<std::string> args;
+        args.push_back(interpreters[i]); args.push_back(script);
+        args.insert(args.end(), scriptArgs.begin(), scriptArgs.end());
+        bool notFound = false;
+        int rc = runProcess(args, notFound);
+        if (notFound) continue;
+        return rc;
+    }
+#ifdef _WIN32
+    {
+        std::vector<std::string> args;
+        args.push_back("py"); args.push_back("-3"); args.push_back(script);
+        args.insert(args.end(), scriptArgs.begin(), scriptArgs.end());
+        bool notFound = false;
+        int rc = runProcess(args, notFound);
+        if (!notFound) return rc;
+    }
+#endif
+    if (pythonNotFound) *pythonNotFound = true;
+    return -1;
 }
 
 WebAuxiliary::HttpResponseData WebAuxiliary::httpRequest(const std::string& url, HttpMethod method, const std::string& body,

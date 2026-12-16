@@ -2,7 +2,6 @@
 #define OSGVERSE_CTL1_GROUND_FILTER_H
 
 #include <osg/Vec2>
-#include <readerwriter/Export.h>
 #include <string>
 #include <vector>
 
@@ -21,7 +20,7 @@ namespace osgVerse
         Polygons are convex, in world coordinates (x east, y north), any winding.
         Rectangles for addLevel are world axis aligned and blend their delta to
         zero over `feather` metres inside their edge. */
-    class OSGVERSE_RW_EXPORT Ctl1GroundFilter
+    class Ctl1GroundFilter
     {
     public:
         /** Restricts the edits to these ground sections (empty = all of them). */

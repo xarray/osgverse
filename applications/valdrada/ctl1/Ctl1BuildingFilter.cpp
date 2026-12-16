@@ -1,4 +1,4 @@
-#include <readerwriter/Ctl1BuildingFilter.h>
+#include "Ctl1BuildingFilter.h"
 #include <osg/Math>
 #include <vector>
 

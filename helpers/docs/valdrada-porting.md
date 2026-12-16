@@ -10,7 +10,7 @@
 
 | 层 | 归属 | 换城市是否复用 |
 |---|---|---|
-| 瓦片插件（`plugins/osgdb_terrain`、`readerwriter/Ctl1*`） | 引擎侧 | **复用**，只需数据同构 |
+| 瓦片读取/渲染（`applications/valdrada/ctl1/*`） | 应用侧 | **复用**，只需数据同构 |
 | 两个注册表（建筑过滤/收集、地面改裁）+ 放置排除 | 引擎侧 | **复用** |
 | `valdrada_kit.h`（批次/盒体/柱体/墙面帧/UV） | 应用侧 | **复用** |
 | 文字图集（`valdrada_ads.cpp`，Drawer2D） | 应用侧 | **复用**（换品牌文案即可） |
@@ -24,7 +24,7 @@
 ## 1. 分层架构
 
 ```
-plugins/osgdb_terrain     Ctl1Tile：把瓦片 section/bldg/roads/terrain 变成几何
+applications/valdrada/ctl1 Ctl1Tile：把瓦片 section/bldg/roads/terrain 变成几何
   ├─ 地面 section 循环  → 标线剔除 → 地面改/裁（Ctl1GroundFilter）→ 材质
   ├─ makeTerrain        → 自动下沉 → 地面改/裁（applyTerrain）
   ├─ makeBuildings      → 地标替换 / 建筑过滤（Ctl1BuildingFilter）/ 收集（Collector）
@@ -153,7 +153,7 @@ DLL 要同步到 `sdk\bin`（和 `osg-build\compat_x64\sdk\bin` 的插件目录�
 ## 6. 换城市：能直接搬什么、要重做什么
 
 **直接搬（0 改动）**
-* `plugins/osgdb_terrain` + `readerwriter/Ctl1*`（前提：瓦片数据同构，section 名字一致）
+* `applications/valdrada/ctl1/*`（前提：瓦片数据同构，section 名字一致）
 * `valdrada_kit.h`、`valdrada_placement.h`、`Ctl1GroundFilter`、`Ctl1BuildingFilter/Collector`
 * `valdrada_ads.cpp`（换文案/配色即可）、静态车流框架
 

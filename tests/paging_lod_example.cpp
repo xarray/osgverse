@@ -192,7 +192,7 @@ static void initRuntime(int argc, char** argv)
         registry->addFileExtensionAlias(meshExtensions[i], meshLoaders[i]);
     const char* bimExtensions[] = { "rvt", "rfa", "ifc", "ifczip", "nwc", "nwd", "nwf",
                                     "dwg", "dxf", "dgn", "svf", "db1", "db2", "dg",
-                                    "pla", "pln", "bimx" };
+                                    "pla", "pln", "bimx", "frag", "skp" };
     for (size_t i = 0; i < sizeof(bimExtensions) / sizeof(bimExtensions[0]); ++i)
         registry->addFileExtensionAlias(bimExtensions[i], "verse_bim");
     // Make database protocols available for plain mongodb://.../file.osgb reads.

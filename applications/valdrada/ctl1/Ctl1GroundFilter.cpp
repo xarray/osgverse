@@ -1,4 +1,4 @@
-#include <readerwriter/Ctl1GroundFilter.h>
+#include "Ctl1GroundFilter.h"
 #include <osg/Math>
 #include <algorithm>
 #include <cmath>

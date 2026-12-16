@@ -2,7 +2,6 @@
 #define OSGVERSE_CTL1_BUILDING_FILTER_H
 
 #include <osg/Vec2>
-#include <readerwriter/Export.h>
 #include <vector>
 
 namespace osgVerse
@@ -20,7 +19,7 @@ namespace osgVerse
         same spot is never removed).
 
         Coordinates are the tile world system (x east, y north, z up). */
-    class OSGVERSE_RW_EXPORT Ctl1BuildingFilter
+    class Ctl1BuildingFilter
     {
     public:
         static void addSkip(float x, float y, float radius, float maxHeight, float maxArea);
@@ -46,7 +45,7 @@ namespace osgVerse
 
         The tiles stream in as the DatabasePager runs, so a layer built from
         these records asks getRevision() and rebuilds when it changes. */
-    class OSGVERSE_RW_EXPORT Ctl1BuildingCollector
+    class Ctl1BuildingCollector
     {
     public:
         static void addRegion(float x0, float y0, float x1, float y1);

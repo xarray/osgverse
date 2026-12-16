@@ -1,7 +1,7 @@
 #include "valdrada_bethesda.h"
 #include "valdrada_kit.h"
 #include "valdrada_placement.h"
-#include <readerwriter/Ctl1GroundFilter.h>
+#include "ctl1/Ctl1GroundFilter.h"
 #include <osg/Geode>
 #include <osg/Notify>
 #include <cmath>

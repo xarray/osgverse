@@ -11,6 +11,7 @@
 #include <cstring>
 #include <osgDB/ReadFile>
 #include <osgDB/FileUtils>
+#include <osgDB/Registry>
 #include <osgDB/DatabasePager>
 #include <osgGA/StateSetManipulator>
 #include <osgGA/TrackballManipulator>
@@ -26,9 +27,10 @@
 #include <pipeline/ShadowModule.h>
 #include <pipeline/Utilities.h>
 #include <readerwriter/Utilities.h>
-#include <readerwriter/Ctl1Shader.h>
-#include <readerwriter/Ctl1RoadGraph.h>
-#include <readerwriter/Ctl1BuildingFilter.h>
+#include "ctl1/Ctl1Shader.h"
+#include "ctl1/Ctl1RoadGraph.h"
+#include "ctl1/Ctl1BuildingFilter.h"
+#include "ctl1/ReaderWriterCtl1.h"
 #include "valdrada_water.h"
 #include "valdrada_bridges.h"
 #include "valdrada_elevated.h"
@@ -50,10 +52,6 @@
 #include <iostream>
 #include <sstream>
 #include <ctype.h>
-#ifdef _WIN32
-#include <windows.h>
-#include <process.h>
-#endif
 #include <cerrno>
 #include <vector>
 
@@ -66,32 +64,17 @@ USE_VERSE_WRAPPERS()
 // valdrada city viewer: streams the compiled city tiles of the valdrada dataset
 // (D:/Projects/osgVerse/TODO/valdrada/client/public/tiles). Every tile is a
 // self-contained file (t_<tx>_<tz>.bin near tiles, 512m; far_<mx>_<mz>.bin
-// macro tiles, 2048m far LoD) routed to the verse_terrain plugin by the
-// extension alias set up in globalInitialize(), so the assembly is a flat set
-// of osg::PagedLOD stubs: the DatabasePager loads each file when the eye comes
-// within range and expires it again when out of range, like the WebGL client's
-// streamer. --eager falls back to the synchronous whole-assembly path (with a
-// CPU-side far/near overlap filter) for debugging and A/B comparison.
+// macro tiles, 2048m far LoD) routed to the in-process ReaderWriterCtl1
+// (ctl1/ReaderWriterCtl1.h), so the assembly is a flat set of osg::PagedLOD
+// stubs: the DatabasePager loads each file when the eye comes within range and
+// expires it again when out of range, like the WebGL client's streamer.
+// --eager falls back to the synchronous whole-assembly path (with a CPU-side
+// far/near overlap filter) for debugging and A/B comparison.
 
 
 // Locate the runtime asset root relative to the executable. Default layout:
 // <exe_dir>/../valdrada/{tiles,data,models,src/city}. Missing assets are fetched
 // by download_valdrada_assets.py (installed beside the executable).
-static std::string valdradaExecutableDir()
-{
-#ifdef _WIN32
-    char buf[MAX_PATH] = { 0 };
-    DWORD n = ::GetModuleFileNameA(NULL, buf, MAX_PATH);
-    if (n > 0 && n < MAX_PATH)
-    {
-        std::string p(buf, n);
-        size_t pos = p.find_last_of("\\/");
-        if (pos != std::string::npos) return p.substr(0, pos);
-    }
-#endif
-    return ".";
-}
-
 static std::string valdradaParentDir(const std::string& path)
 {
     std::string p = path;
@@ -108,16 +91,6 @@ static std::string valdradaWithSlash(const std::string& path)
     return (c == '/' || c == '\\') ? path : (path + "/");
 }
 
-static bool valdradaFileNonEmpty(const std::string& path)
-{
-    FILE* fp = std::fopen(path.c_str(), "rb");
-    if (!fp) return false;
-    std::fseek(fp, 0, SEEK_END);
-    long sz = std::ftell(fp);
-    std::fclose(fp);
-    return sz > 0;
-}
-
 static bool valdradaAssetsReady(const std::string& root)
 {
     static const char* kRequired[] = {
@@ -130,14 +103,14 @@ static bool valdradaAssetsReady(const std::string& root)
         "src/city/bryantParkData.js", "src/city/w125cData.js"
     };
     for (size_t i = 0; i < sizeof(kRequired) / sizeof(kRequired[0]); ++i)
-        if (!valdradaFileNonEmpty(valdradaWithSlash(root) + kRequired[i])) return false;
+        if (!osgVerse::ProcessAuxiliary::isFileNonEmpty(valdradaWithSlash(root) + kRequired[i]))
+            return false;
     return true;
 }
 
 static bool valdradaRunDownloader(const std::string& root)
 {
-#ifdef _WIN32
-    const std::string exeDir = valdradaExecutableDir();
+    const std::string exeDir = osgVerse::ProcessAuxiliary::executableDir();
     std::vector<std::string> scripts;
     if (const char* s = std::getenv("VALDRADA_ASSET_DOWNLOADER"))
         if (s[0]) scripts.push_back(s);
@@ -156,67 +129,33 @@ static bool valdradaRunDownloader(const std::string& root)
                   << std::endl;
         return false;
     }
-    std::vector<std::string> pythons;
-    if (const char* p = std::getenv("VALDRADA_PYTHON"))
-        if (p[0]) pythons.push_back(p);
-    pythons.push_back("python");
-    pythons.push_back("python3");
+
     OSG_NOTICE << "[Valdrada] Assets missing in " << root
                << "; running " << script << " to download them..." << std::endl;
     std::fflush(stdout);
-    for (size_t i = 0; i < pythons.size(); ++i)
+    std::vector<std::string> scriptArgs;
+    scriptArgs.push_back("--out"); scriptArgs.push_back(root);
+    bool pythonNotFound = false;
+    int rc = osgVerse::ProcessAuxiliary::runPythonScript(script, scriptArgs, "VALDRADA_PYTHON", &pythonNotFound);
+    if (pythonNotFound)
     {
-        std::vector<const char*> args;
-        args.push_back(pythons[i].c_str());
-        args.push_back(script.c_str());
-        args.push_back("--out");
-        args.push_back(root.c_str());
-        args.push_back(NULL);
-        errno = 0;
-        intptr_t rc = _spawnvp(_P_WAIT, pythons[i].c_str(), args.data());
-        if (rc == -1 && errno == ENOENT) continue;
-        if (rc == 9009) continue;
-        if (rc != 0)
-        {
-            OSG_FATAL << "[Valdrada] Asset download failed (exit code " << (long)rc
-                      << ", errno=" << errno << " " << std::strerror(errno)
-                      << "). See the error messages above." << std::endl;
-            return false;
-        }
-        if (!valdradaAssetsReady(root))
-        {
-            OSG_FATAL << "[Valdrada] Asset script finished but required files are still missing in "
-                      << root << std::endl;
-            return false;
-        }
-        return true;
+        OSG_FATAL << "[Valdrada] Python 3 was not found. Install Python 3 or set VALDRADA_PYTHON to "
+                  << "the Python 3 executable, then restart." << std::endl;
+        return false;
     }
+    if (rc != 0)
     {
-        std::vector<const char*> args;
-        args.push_back("py"); args.push_back("-3"); args.push_back(script.c_str());
-        args.push_back("--out"); args.push_back(root.c_str()); args.push_back(NULL);
-        errno = 0;
-        intptr_t rc = _spawnvp(_P_WAIT, "py", args.data());
-        if (!(rc == -1 && errno == ENOENT) && rc != 9009)
-        {
-            if (rc != 0)
-            {
-                OSG_FATAL << "[Valdrada] Asset download failed (exit code " << (long)rc
-                          << "). See the error messages above." << std::endl;
-                return false;
-            }
-            return valdradaAssetsReady(root);
-        }
+        OSG_FATAL << "[Valdrada] Asset download failed (exit code " << (long)rc
+                  << "). See the error messages above." << std::endl;
+        return false;
     }
-    OSG_FATAL << "[Valdrada] Python 3 was not found (tried python, python3, py -3). "
-              << "Install Python 3 or set VALDRADA_PYTHON to python.exe, then restart." << std::endl;
-    return false;
-#else
-    (void)root;
-    OSG_FATAL << "[Valdrada] Automatic asset download is only implemented on Windows."
-              << std::endl;
-    return false;
-#endif
+    if (!valdradaAssetsReady(root))
+    {
+        OSG_FATAL << "[Valdrada] Asset script finished but required files are still missing in "
+                  << root << std::endl;
+        return false;
+    }
+    return true;
 }
 
 class MyViewer : public osgViewer::Viewer
@@ -814,7 +753,7 @@ int main(int argc, char** argv)
         {
             const char* rootEnv = getenv("VALDRADA_ROOT");
             assetRoot = (rootEnv && rootEnv[0]) ? std::string(rootEnv)
-                                                : (valdradaExecutableDir() + "/../valdrada");
+                                                : (osgVerse::ProcessAuxiliary::executableDir() + "/../valdrada");
             dataDir = assetRoot + "/tiles";
         }
     }
@@ -836,6 +775,9 @@ int main(int argc, char** argv)
     osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters(osgVerse::DefaultParameters));
     osg::setNotifyHandler(new osgVerse::ConsoleHandler);
     osgVerse::updateOsgBinaryWrappers();
+    // The CTL1 tile reader lives inside this application (the format is only used here), so
+    // register it in-process for both the eager loads and the DatabasePager.
+    osgDB::Registry::instance()->addReaderWriter(new osgVerseCtl1::ReaderWriterCtl1);
 
     if (!osgDB::fileExists(dataDir))
     {
@@ -996,7 +938,7 @@ int main(int argc, char** argv)
             {
                 double base = nearR + NEAR_TILE_SIZE * 0.707;
                 osg::ref_ptr<osg::PagedLOD> pl = makeTileStub(
-                    dataDir + "/" + name + ".verse_terrain",
+                    dataDir + "/" + name + ".verse_ctl1",
                     tx * 512.0 + 256.0, -(tz * 512.0 + 256.0),
                     NEAR_TILE_SIZE * 0.707, base, name, tileIdFromXY(tx, tz));
                 RangeStub rs = { pl, base, tx * 512.0 + 256.0,
@@ -1018,7 +960,7 @@ int main(int argc, char** argv)
             {
                 double base = macroR + MACRO_TILE_SIZE * 0.707;
                 osg::ref_ptr<osg::PagedLOD> pl = makeTileStub(
-                    dataDir + "/" + name + ".verse_terrain",
+                    dataDir + "/" + name + ".verse_ctl1",
                     mx0, my0,                     MACRO_TILE_SIZE * 0.707, base, name, tileIdFromXY(mx, mz));
                 RangeStub rs = { pl, base, mx0, my0, false };
                 rangeStubs.push_back(rs);

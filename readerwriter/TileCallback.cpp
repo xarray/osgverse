@@ -695,8 +695,6 @@ TileManager::TileManager()
 {
     _acceptHandlerExts[".terrain"] = ".terrain.verse_terrain";
     _acceptHandlerExts[".terrarium"] = ".terrarium.verse_terrain";
-    _acceptHandlerExts[".ctl1"] = ".ctl1.verse_terrain";
-    _acceptHandlerExts[".bin"] = ".bin.verse_terrain";  // accepted only when the magic is 'CTL1'
     _acceptHandlerExts[".verse_terrain"] = "";
     _acceptHandlerExts[".pmtiles"] = ".pmtiles.verse_pmtiles";
 }

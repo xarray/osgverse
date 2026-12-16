@@ -1,8 +1,6 @@
 SET(LIB_NAME osgdb_verse_terrain)
 SET(LIBRARY_FILES
     ReaderWriterTerrain.cpp
-    Ctl1Tile.h
-    Ctl1Tile.cpp
 )
 
 SET_PROPERTY(GLOBAL APPEND PROPERTY VERSE_PLUGIN_LIBRARIES "${LIB_NAME}")

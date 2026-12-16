@@ -4,7 +4,6 @@
 #include <osg/Program>
 #include <osg/Referenced>
 #include <osg/ref_ptr>
-#include <readerwriter/Export.h>
 #include <map>
 #include <string>
 
@@ -24,7 +23,7 @@ namespace osgVerse
         When no base program has been registered (e.g. osgconv reading a tile with no
         viewer), every function here is a no-op and the ordinary GBuffer path runs.
     */
-    class OSGVERSE_RW_EXPORT Ctl1ShaderManager : public osg::Referenced
+    class Ctl1ShaderManager : public osg::Referenced
     {
     public:
         enum DetailBits
@@ -160,16 +159,16 @@ namespace osgVerse
     };
 
     /** Attach the variant matching a CTL1 ground section name ("asphalt", ...). */
-    OSGVERSE_RW_EXPORT void applyCtl1GroundShader(osg::StateSet* ss, const std::string& styleName);
+    void applyCtl1GroundShader(osg::StateSet* ss, const std::string& styleName);
 
     /** Attach the facade/roof material program to a building geometry. */
-    OSGVERSE_RW_EXPORT void applyCtl1BuildingShader(osg::StateSet* ss);
+    void applyCtl1BuildingShader(osg::StateSet* ss);
 
-        /** Discard far-LoD fragments under resident near tiles (NM24 equivalent). */
-        OSGVERSE_RW_EXPORT void applyCtl1FarMaskShader(osg::StateSet* ss);
+    /** Discard far-LoD fragments under resident near tiles (NM24 equivalent). */
+    void applyCtl1FarMaskShader(osg::StateSet* ss);
 
     /** Attach variants to already-built geometry (for the --eager load path). */
-    OSGVERSE_RW_EXPORT void retrofitCtl1GroundShaders(osg::Node* root);
+    void retrofitCtl1GroundShaders(osg::Node* root);
 }
 
 #endif

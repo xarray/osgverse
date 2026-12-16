@@ -34,8 +34,10 @@
 //
 // Read : IFC / ifczip / NWC / NWD / NWF / RVT / RFA / DWG / DXF / DGN / SVF /
 //        SolidWorks / CATIA / STEP / IGES / Tekla (db1,db2,dg) /
-//        Archicad (pla,pln,bimx) -> osg::Node
-// Write: osg::Node -> DXF (ASCII) / GLB (glTF 2.0) / IFC4 STEP
+//        Archicad (pla,pln,bimx) / Fragments (frag) / SketchUp (skp, VFF 2021+)
+//        -> osg::Node
+// Write: osg::Node -> DXF (ASCII) / GLB (glTF 2.0) / IFC4 STEP /
+//        DWG (pre-R13 AC1009) / SKP (SketchUp VFF 2021+)
 //
 // Every node returned by readNode() keeps the BIM semantics in OSG UserData,
 // so any visitor / pick handler can query it at any time:
@@ -66,8 +68,7 @@
 //                use readNode for those. Text annotations are not part of the
 //                collection (they stay in the node path, see above).
 //   writeObject: osgVerse::FeatureCollection -> DXF plan drawing (one element
-//                per feature, polygons are tessellated). DWG writing is not
-//                available because bim_reader has no DWG writer.
+//                per feature, polygons are tessellated) or DWG (pre-R13 AC1009).
 //
 // Plugin options (osgDB::Options string, e.g. "NoGeometry=1 MaxElements=100000",
 // or setPluginStringData on an Options object):
@@ -78,6 +79,15 @@
 //   MaxElements=n     : limit number of elements read (0 = no limit)
 //   Units=mm|cm|m|in|ft|<metres> : override the unit declared in the file
 //   UnitToMetre=<x>   : same, as metres per drawing unit (e.g. 0.001 for mm)
+//   ShowHiddenLayers / IncludePaperSpace / CompanionGeometry / HealShapes :
+//       format specific read toggles (DWG/DXF, CATIA, OCCT)
+//   MeshAngularDeflection=x : OCCT angular deflection in radians
+//   MeshInParallel=0  : OCCT: disable parallel BRep meshing
+//   NoProperties=1    : skip property sets on write
+//   WriteMaterials=0  : DXF/SKP: skip material/colour records on write
+//   IncludeGeometrylessProxies=1 : IFC: keep proxy elements without geometry
+//   Schema=IFC4       : IFC write schema name (only IFC4 is implemented)
+//   MetadataJson=0    : do not attach the MetadataJSON user value on read
 //   STREAM_FILENAME=x : file name hint for stream input (format detection)
 // ---------------------------------------------------------------------------
 
@@ -154,12 +164,19 @@ void applyReadOptions(const osgDB::Options* options, bim::ReadOptions& ro)
     if (getBoolOption(options, "IncludePaperSpace", flag)) ro.includePaperSpace = flag;
     if (getBoolOption(options, "CompanionGeometry", flag)) ro.loadCompanionGeometry = flag;
     if (getBoolOption(options, "HealShapes", flag)) ro.healShapes = flag;
+    if (getBoolOption(options, "MeshInParallel", flag)) ro.meshInParallel = flag;
 
     std::string str = options->getPluginStringData("CurveDeflection");
     if (!str.empty())
     {
         double deflection = atof(str.c_str());
         if (deflection > 0.0) ro.curveDeflection = deflection;
+    }
+    str = options->getPluginStringData("MeshAngularDeflection");
+    if (!str.empty())
+    {
+        double deflection = atof(str.c_str());
+        if (deflection > 0.0) ro.meshAngularDeflection = deflection;
     }
     str = options->getPluginStringData("MaxElements");
     if (!str.empty()) ro.maxElements = (size_t)atol(str.c_str());
@@ -175,6 +192,23 @@ void applyReadOptions(const osgDB::Options* options, bim::ReadOptions& ro)
     {
         double metres = atof(str.c_str());
         if (metres > 0.0) ro.unitToMetre = metres;
+    }
+}
+
+void applyWriteOptions(const osgDB::Options* options, bim::WriteOptions& wo)
+{
+    wo.writeProperties = true;
+    bool noProperties = false;
+    if (getBoolOption(options, "NoProperties", noProperties))
+        wo.writeProperties = !noProperties;
+    bool flag = false;
+    if (getBoolOption(options, "WriteMaterials", flag)) wo.writeMaterials = flag;
+    if (getBoolOption(options, "IncludeGeometrylessProxies", flag))
+        wo.includeGeometrylessProxies = flag;
+    if (options)
+    {
+        std::string schema = options->getPluginStringData("Schema");
+        if (!schema.empty()) wo.schema = schema;
     }
 }
 
@@ -825,6 +859,7 @@ public:
         supportsExtension("pln", "Graphisoft Archicad FDB container (object directory)");
         supportsExtension("bimx", "Graphisoft Archicad BIMx bundle (cover only)");
         supportsExtension("frag", "That Open Fragments (FlatBuffers BIM, .frag)");
+        supportsExtension("skp", "SketchUp model (VFF 2021+; classic pre-2021 containers unsupported)");
         supportsExtension("glb", "glTF 2.0 binary (write)");
         supportsOption("NoGeometry", "Skip geometry on read. Default: 0");
         supportsOption("NoProperties", "Skip property sets on read/write. Default: 0");
@@ -840,6 +875,11 @@ public:
         supportsOption("CompanionGeometry", "Use same-stem STEP/IGES or cadmpeg for CATPart/SLDPRT "
                                             "when the backend is available. Default: 0");
         supportsOption("HealShapes", "OCCT: run ShapeFix_Shape before meshing. Default: 0");
+        supportsOption("MeshAngularDeflection", "OCCT: angular deflection in radians for B-rep meshing");
+        supportsOption("MeshInParallel", "OCCT: mesh B-rep faces in parallel. Default: 1");
+        supportsOption("WriteMaterials", "DXF/SKP: write material colours on output. Default: 1");
+        supportsOption("IncludeGeometrylessProxies", "IFC: keep proxy elements without geometry. Default: 0");
+        supportsOption("Schema", "IFC: output schema name (only IFC4 is implemented)");
         supportsOption("MetadataJson", "Attach element identity/properties as a MetadataJSON user "
                                        "value for tiling tools. Default: 1");
         supportsOption("STREAM_FILENAME", "File name hint for stream input (format detection)");
@@ -847,7 +887,7 @@ public:
 
     virtual const char* className() const
     { return "[osgVerse] BIM (IFC/NWC/NWD/NWF/RVT/DWG/DXF/DGN/SVF/Tekla/Archicad/"
-             "SolidWorks/CATIA/STEP/IGES) reader & writer"; }
+             "SolidWorks/CATIA/STEP/IGES/Fragments/SketchUp) reader & writer"; }
 
     std::string getRealFileName(const std::string& path, std::string& ext) const
     {
@@ -949,7 +989,8 @@ public:
         // Accepts the "xxx.dxf.verse_bim" pseudo path as well as the extension alias.
         std::string ext;
         const std::string fileName = getRealWriteFileName(path, ext);
-        if (ext != "dxf" && ext != "glb" && ext != "ifc") return WriteResult::FILE_NOT_HANDLED;
+        if (ext != "dxf" && ext != "glb" && ext != "ifc" &&
+            ext != "dwg" && ext != "skp") return WriteResult::FILE_NOT_HANDLED;
 
         bim::Scene scene;
         // Keep model metadata (units, project/site/building, format specific
@@ -959,7 +1000,9 @@ public:
             scene.setInfo(modelInfo->info);
         scene.info().file = fileName;
         if (ext == "dxf") scene.info().format = bim::SourceFormat::Dxf;
-        if (ext == "ifc") scene.info().format = bim::SourceFormat::Ifc;
+        else if (ext == "ifc") scene.info().format = bim::SourceFormat::Ifc;
+        else if (ext == "dwg") scene.info().format = bim::SourceFormat::Dwg;
+        else if (ext == "skp") scene.info().format = bim::SourceFormat::Skp;
 
         SceneBuilder builder{ scene };
         if (const osg::Group* group = node->asGroup())
@@ -973,10 +1016,7 @@ public:
             scene.addElement(std::move(draft));
         scene.computeStats();
 
-        bim::WriteOptions wo;
-        bool writeProperties = true, noProperties = false;
-        if (getBoolOption(options, "NoProperties", noProperties)) writeProperties = !noProperties;
-        wo.writeProperties = writeProperties;
+        bim::WriteOptions wo; applyWriteOptions(options, wo);
 
         bim::WriteResult result = bim::writeFile(scene, fileName, wo);
         for (const bim::Diagnostic& item : result.diagnostics)
@@ -1036,26 +1076,18 @@ protected:
         return true;
     }
 
-    // osgVerse::FeatureCollection -> DXF plan drawing: one element per feature,
-    // geometry tessellated by osgVerse::addFeatureToGeometry().
+    // osgVerse::FeatureCollection -> DXF/DWG plan drawing: one element per
+    // feature, geometry tessellated by osgVerse::addFeatureToGeometry().
     WriteResult writeFeatures(const osgVerse::FeatureCollection& features, const std::string& path,
                               const Options* options) const
     {
         std::string ext;
         const std::string fileName = getRealWriteFileName(path, ext);
-        if (ext == "dwg")
-        {
-            // bim_reader has no DWG writer; writing the proprietary container is
-            // out of scope. DXF is the interchange output for 2D plan data.
-            OSG_WARN << "[ReaderWriterBIM] DWG output is not supported by bim_reader, "
-                     << "write FeatureCollection data as DXF instead: " << fileName << std::endl;
-            return WriteResult::ERROR_IN_WRITING_FILE;
-        }
-        if (ext != "dxf") return WriteResult::FILE_NOT_HANDLED;
+        if (ext != "dxf" && ext != "dwg") return WriteResult::FILE_NOT_HANDLED;
 
         bim::Scene scene;
         scene.info().file = fileName;
-        scene.info().format = bim::SourceFormat::Dxf;
+        scene.info().format = (ext == "dwg") ? bim::SourceFormat::Dwg : bim::SourceFormat::Dxf;
         scene.info().application = "osgVerse";
         scene.info().unitName = "m";
         scene.info().unitToMeter = 1.0;
@@ -1100,10 +1132,7 @@ protected:
         }
         scene.computeStats();
 
-        bim::WriteOptions wo;
-        bool writeProperties = true, noProperties = false;
-        if (getBoolOption(options, "NoProperties", noProperties)) writeProperties = !noProperties;
-        wo.writeProperties = writeProperties;
+        bim::WriteOptions wo; applyWriteOptions(options, wo);
 
         bim::WriteResult result = bim::writeFile(scene, fileName, wo);
         for (const bim::Diagnostic& item : result.diagnostics)
@@ -1133,7 +1162,8 @@ protected:
                ext == "step" || ext == "stp" || ext == "p21" ||
                ext == "iges" || ext == "igs" ||
                ext == "db1" || ext == "db2" || ext == "dg" ||
-               ext == "pla" || ext == "pln" || ext == "bimx" || ext == "frag";
+               ext == "pla" || ext == "pln" || ext == "bimx" || ext == "frag" ||
+               ext == "skp";
     }
 };
 

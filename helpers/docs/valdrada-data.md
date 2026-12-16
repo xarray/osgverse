@@ -119,7 +119,7 @@ u8  mouthA, mouthB   // ×0.25 的车道口宽度
 u32 segId
 ```
 
-插件解析为 `Ctl1RoadEdge`（`readerwriter/Ctl1RoadGraph.h`），并额外给出：
+插件解析为 `Ctl1RoadEdge`（`applications/valdrada/ctl1/Ctl1RoadGraph.h`），并额外给出：
 
 | 字段 | 含义 |
 |---|---|
