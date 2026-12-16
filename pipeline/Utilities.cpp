@@ -390,6 +390,7 @@ namespace osgVerse
         regObject->addFileExtensionAlias("kmz", "verse_kml");
         regObject->addFileExtensionAlias("webp", "verse_webp");
         regObject->addFileExtensionAlias("ktx", "verse_ktx");
+        regObject->addFileExtensionAlias("ktx2", "verse_ktx");
         regObject->addFileExtensionAlias("lottie", "verse_lottie");
         regObject->addFileExtensionAlias("exr", "verse_exr");
         regObject->addFileExtensionAlias("rseq", "verse_image");

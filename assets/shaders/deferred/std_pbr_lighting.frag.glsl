@@ -262,6 +262,14 @@ void main()
         }
     }
 
+    // The direct BRDF can be singular (zero roughness / grazing view) or negative on a
+    // back-facing double-sided triangle. Such values would poison the SSGI stage (which
+    // integrates this buffer), the bloom extraction and the tone mapping, so bound the
+    // direct result to a finite non-negative radiance before it leaves the shader
+    float directLum = dot(radianceOut, vec3(0.2126, 0.7152, 0.0722));
+    if (!(directLum == directLum)) radianceOut = vec3(0.0);
+    radianceOut = clamp(radianceOut, vec3(0.0), vec3(10000.0));
+
     // Treat ambient light as IBL (only shaded pixels reach this point, see the check above)
     vec3 kS = fresnelSchlickRoughness(nDotV, F0, roughness);
     vec3 kD = (1.0 - kS) * (1.0 - metallic);

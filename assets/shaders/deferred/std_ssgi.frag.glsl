@@ -13,7 +13,7 @@
 // an uncovered neighborhood.
 // Not implemented yet (later iterations): temporal accumulation (needs the velocity buffer),
 // a bent normal output for the specular term, a second bounce.
-uniform sampler2D NormalBuffer, DepthBuffer, CombinedBuffer, RandomTexture;
+uniform sampler2D NormalBuffer, DepthBuffer, CombinedBuffer, DiffuseMetallicBuffer, RandomTexture;
 uniform mat4 GBufferMatrices[4];  // w2v, v2w, v2p, p2v
 uniform vec2 NearFarPlanes, InvScreenResolution;
 uniform float GIRadius;     // world-unit radius of the traced hemisphere; <= 0 uses the
@@ -110,12 +110,18 @@ void main()
         if (distSquare < minDistSquare || distSquare >= maxDistSquare) continue;
 
         float cosT = dot(N, D * inversesqrt(distSquare));
-        if (cosT <= 0.0) continue;  // below the horizon of this pixel: never visible
+        if (!(cosT > 0.0)) continue;  // below horizon (or NaN): never visible
 
         // The sample occludes the hemisphere direction towards it, and bounces its own
-        // (already shadowed, already colored) radiance back to this pixel
+        // (already shadowed, already colored) radiance back to this pixel. The source
+        // buffer can contain negative or non-finite values (a singular specular term or a
+        // back-facing double-sided normal); multiplying Inf by 0 in the luminance clamp
+        // below would turn them into NaN, which the blur spreads across its kernel as
+        // black blocks. Bound and validate the sample before it enters the integral
         vec3 radiance = VERSE_TEX2D(CombinedBuffer, uv).rgb;
+        radiance = clamp(radiance, vec3(0.0), vec3(4.0));
         float lumAbs = dot(radiance, vec3(0.2126, 0.7152, 0.0722));
+        if (!(lumAbs == lumAbs)) continue;
         radiance *= clamp(4.0 / max(lumAbs, 1e-5), 0.0, 1.0);
         if (bounceCount > 0.0)
         {
@@ -132,13 +138,23 @@ void main()
 
     // Uniform hemisphere sampling estimates the diffuse irradiance integral as
     // (2*PI / N) * sum(radiance * cos). The coverage is the occluded fraction of the
-    // hemisphere weight, which is what the IBL fallback is faded by at the combine
-    float coverage = clamp(occlusionSum / NUM_SAMPLES, 0.0, 1.0);
-    vec3 gi = bounceSum * (TWO_PI / NUM_SAMPLES) * GIIntensity;
+    // hemisphere weight, which is what the IBL fallback is faded by at the combine.
+    // The bounce term has to be converted into outgoing radiance with the receiver's
+    // diffuse BRDF: albedo * irradiance / PI = 2 * albedo * sum / N. Adding the
+    // irradiance directly (without albedo/PI) made bright bounced surfaces appear as
+    // uncolored over-exposed fireflies, which the bloom chain amplified into white
+    // square patches
+    float coverage = occlusionSum / NUM_SAMPLES;
+    if (!(coverage == coverage)) coverage = 0.0;
+    coverage = clamp(coverage, 0.0, 1.0);
+    vec4 diffuseMetallic = VERSE_TEX2D(DiffuseMetallicBuffer, uv0);
+    vec3 receiverAlbedo = pow(clamp(diffuseMetallic.rgb, 0.0, 1.0), vec3(2.2));
+    vec3 gi = bounceSum * (2.0 / NUM_SAMPLES) * GIIntensity * receiverAlbedo;
 
     // Dropping NaN of a broken radiance here, as the lighting stage does for its ambient
     float lum = dot(gi, vec3(0.2126, 0.7152, 0.0722));
-    if (lum != lum) gi = vec3(0.0);
+    if (!(lum == lum)) gi = vec3(0.0);
+    gi = max(gi, vec3(0.0));
 
     fragData = vec4(gi, coverage);
     VERSE_FS_FINAL(fragData);

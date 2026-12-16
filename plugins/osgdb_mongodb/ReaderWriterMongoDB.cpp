@@ -199,7 +199,7 @@ std::string guessMimeType(const std::string& ext)
 {
     std::string e = toLower(ext);
     if (e == "osgb" || e == "osgt" || e == "osg" || e == "osgx") return "model/osgb";
-    if (e == "ktx" || e == "verse_ktx") return "image/ktx2";
+    if (e == "ktx" || e == "ktx2" || e == "verse_ktx") return "image/ktx2";
     if (e == "png") return "image/png";
     if (e == "jpg" || e == "jpeg") return "image/jpeg";
     if (e == "glb") return "model/gltf-binary";

@@ -477,6 +477,47 @@ namespace osgVerse
         return osg::Vec3d();
     }
 
+    static bool isKtx2Payload(const unsigned char* data, int size)
+    {
+        static const unsigned char ktx2Id[12] =
+            { 0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n' };
+        return data != NULL && size >= 12 && memcmp(data, ktx2Id, 12) == 0;
+    }
+
+    static bool isKtx1Payload(const unsigned char* data, int size)
+    {
+        static const unsigned char ktx1Id[12] =
+            { 0xAB, 'K', 'T', 'X', ' ', '1', '1', 0xBB, '\r', '\n', 0x1A, '\n' };
+        return data != NULL && size >= 12 && memcmp(data, ktx1Id, 12) == 0;
+    }
+
+    /* tinygltf does not parse Image::mimeType for images referenced by an external URI,
+       so derive the real format from the URI/name. osgVerse's tiler and optimizer append
+       a ".verse_ktx" (or other ".verse_*") pseudo suffix so that OSG's database selects
+       the proper plugin; strip it before taking the extension. */
+    static std::string getImageFormatFromPath(const std::string& path)
+    {
+        std::string name = path;
+        size_t pos = name.find_first_of("?#");
+        if (pos != std::string::npos) name.resize(pos);
+        std::replace(name.begin(), name.end(), '\\', '/');
+
+        std::string ext = osgDB::getLowerCaseFileExtension(name);
+        if (ext.size() > 6 && ext.compare(0, 6, "verse_") == 0)
+        {
+            name = osgDB::getNameLessExtension(name);
+            ext = osgDB::getLowerCaseFileExtension(name);
+        }
+        return ext;
+    }
+
+    static std::string getImageFormatHint(const tinygltf::Image& image)
+    {
+        std::string format = getImageFormatFromPath(image.uri);
+        if (format.empty()) format = getImageFormatFromPath(image.name);
+        return format;
+    }
+
     bool LoadImageDataEx(tinygltf::Image* image, const int image_idx, std::string* err,
                          std::string* warn, int req_width, int req_height,
                          const unsigned char* bytes, int size, void* user_data)
@@ -516,21 +557,38 @@ namespace osgVerse
         if (!data) data = stbi_load_from_memory(bytes, size, &w, &h, &comp, req_comp);
         if (!data)
         {
-            if (image->mimeType.find("ktx") != std::string::npos)
+            std::string format = getImageFormatHint(*image);
+            bool isKtx2 = isKtx2Payload(bytes, size), isKtx1 = isKtx1Payload(bytes, size);
+            bool isKtx = isKtx2 || isKtx1 || image->mimeType.find("ktx") != std::string::npos ||
+                         format == "ktx" || format == "ktx2";
+            if (isKtx)
             {
-                image->image.resize(size);
-                std::copy(bytes, bytes + size, image->image.begin());
+                if (image->mimeType.empty())
+                    image->mimeType = isKtx1 ? "image/ktx" : "image/ktx2";
+                image->width = image->height = image->component = -1;
+                image->bits = image->pixel_type = -1;
+                image->image.assign(bytes, bytes + size);
                 return true;  // parsing KTX later
             }
-            else if (image->mimeType.find("image/") != std::string::npos)
+
+            // External URI images have no mimeType filled by tinygltf; use the format
+            // derived from the URI/name (after removing any ".verse_*" pseudo suffix).
+            std::string mimeType = image->mimeType;
+            if (mimeType.find("image/") == std::string::npos && !format.empty())
             {
-                std::string ext = image->mimeType.substr(6);  // image/ext
+                mimeType = "image/" + format;
+                if (image->mimeType.empty()) image->mimeType = mimeType;
+            }
+            if (mimeType.find("image/") != std::string::npos)
+            {
+                std::string ext = mimeType.substr(6);  // image/ext
                 osgDB::ReaderWriter* rw = osgDB::Registry::instance()->getReaderWriterForExtension(ext);
                 if (rw == NULL) rw = osgDB::Registry::instance()->getReaderWriterForExtension("verse_" + ext);
                 if (rw != NULL)
                 {
                     std::stringstream dataIn(std::ios::in | std::ios::out | std::ios::binary);
                     dataIn.write((char*)bytes, size);
+                    dataIn.seekg(0, std::ios::beg);
 
                     osg::ref_ptr<osg::Image> img = rw->readImage(dataIn).getImage();
                     if (img.valid())
@@ -547,6 +605,7 @@ namespace osgVerse
             {
                 if (err) (*err) += "Unknown image format. Failed to decode image: " + image->name +
                                    ", ID = " + std::to_string(image_idx) + ", Mimetype = " + image->mimeType +
+                                   ", URI = " + image->uri +
                                    ", Size = " + std::to_string(size) + "\n";
                 return false;
             }
@@ -1959,10 +2018,14 @@ namespace osgVerse
             osg::ref_ptr<osg::Image> image;
             if (imageSrc.width < 1 || imageSrc.height < 1)
             {
-                std::stringstream dataIn(std::ios::in | std::ios::out | std::ios::binary);
-                dataIn.write((char*)&imageSrc.image[0], imageSrc.image.size());
-                if (imageSrc.mimeType.find("ktx") != std::string::npos)
+                const unsigned char* rawBytes = imageSrc.image.empty() ? NULL : &imageSrc.image[0];
+                int rawSize = (int)imageSrc.image.size();
+                bool isKtx = imageSrc.mimeType.find("ktx") != std::string::npos ||
+                             isKtx2Payload(rawBytes, rawSize) || isKtx1Payload(rawBytes, rawSize);
+                if (isKtx)
                 {
+                    std::stringstream dataIn(std::ios::in | std::ios::out | std::ios::binary);
+                    dataIn.write((const char*)rawBytes, rawSize);
                     std::vector<osg::ref_ptr<osg::Image>> imageList = loadKtx2(dataIn, NULL);
                     if (!imageList.empty()) image = imageList[0];
                 }

@@ -17,6 +17,7 @@ public:
     {
         supportsExtension("verse_ktx", "osgVerse pseudo-loader");
         supportsExtension("ktx", "KTX texture file");
+        supportsExtension("ktx2", "KTX2 texture file");
         supportsOption("SavingCubeMap", "Save KTX cubemap data: default=0");
         supportsOption("UseBASISU", "Save with BASISU encoder: default=0");
         supportsOption("UseUASTC", "Save with UASTC (1), or ETC1S (0): default=0");
@@ -38,6 +39,11 @@ public:
         // External textures are referenced relative to the model being read; resolve them
         // through the database path list so the tile tree works from any working directory
         std::string realName = osgDB::findDataFile(fileName, options);
+        if (realName.empty() && osgDB::getLowerCaseFileExtension(path) == "verse_ktx")
+        {   // Some exported datasets keep the pseudo suffix in the actual file name
+            realName = osgDB::findDataFile(path, options);
+            if (realName.empty() && osgDB::fileExists(path)) realName = path;
+        }
         if (realName.empty()) return ReadResult::FILE_NOT_FOUND;
         fileName = realName;
 

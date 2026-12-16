@@ -165,6 +165,9 @@ void addStagesToHUD(osgVerse::Pipeline* pipeline, osg::Camera* camera)
 int main(int argc, char** argv)
 {
     osg::ArgumentParser arguments(&argc, argv);
+    // Parse --agent* before osgDB::readNodeFiles() below, otherwise the option values would
+    // be mistaken for scene file names and the viewer would fall back to the default scene.
+    osgVerse::AgentOptions agentOptions = osgVerse::parseAgentOptions(arguments);
     int initFlags = osgVerse::DefaultParameters;
     if (arguments.read("--no-tangent")) initFlags &= ~osgVerse::TangentCreation;
     if (arguments.read("--optimize")) initFlags |= osgVerse::ClassicOptimizing;
@@ -576,7 +579,7 @@ int main(int argc, char** argv)
     // Start the main loop
     //osgVerse::ScreenSnapshotCallback* capturer = new osgVerse::ScreenSnapshotCallback;
     //pipeline->getForwardCamera()->setFinalDrawCallback(capturer);
-    osgVerse::configureViewerForAgent(arguments, &viewer);
+    osgVerse::applyAgentOptions(&viewer, agentOptions);
     while (!viewer.done())
     {
         viewer.frame();

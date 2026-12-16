@@ -191,6 +191,11 @@ void main()
         }
     }
 
+    // Bound the direct result like the deferred lighting shader: a singular or back-facing
+    // BRDF term must not inject negative or non-finite radiance into the pipeline
+    float directLum = dot(radianceOut, vec3(0.2126, 0.7152, 0.0722));
+    if (!(directLum == directLum)) radianceOut = vec3(0.0);
+    radianceOut = clamp(radianceOut, vec3(0.0), vec3(10000.0));
     vec3 ambient = vec3(0.25) * albedo;
     radianceOut = mix(radianceOut, radianceOut * emission.rgb, emission.a);
     vec3 outColor = ambient + radianceOut;

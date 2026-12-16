@@ -1463,6 +1463,7 @@ namespace osgVerse
             ssgi->applyBuffer(*gbuffer, "NormalBuffer", 0);
             ssgi->applyBuffer(*gbuffer, "DepthBuffer", 1);
             ssgi->applyBuffer(*shadowing, "CombinedBuffer", 2);
+            ssgi->applyBuffer(*gbuffer, "DiffuseMetallicBuffer", 4);
             ssgi->applyTexture(generatePoissonDiscDistribution(4, 4), "RandomTexture", 3);
             // 0 lets the shader derive the traced radius from a constant on-screen size, which
             // stays meaningful for scenes of any scale; a positive value is a world-unit radius
