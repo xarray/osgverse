@@ -16,7 +16,11 @@ struct GeometryVisitor
     std::vector<osg::Vec3> ringData;
     osg::ref_ptr<osgVerse::FeatureCollection> collection;
     osg::ref_ptr<osgVerse::Feature> current;
-    GeometryVisitor() { collection = new osgVerse::FeatureCollection; }
+    GeometryVisitor()
+    {
+        collection = new osgVerse::FeatureCollection;
+        collection->setUserValue("CRS", std::string("TileLocal"));
+    }
 
     void points_begin(const uint32_t count) { current = new osgVerse::Feature; }
     void points_point(const vtzero::point pt) { current->addPoint(osg::Vec3(pt.x, -pt.y, 0.0f)); }
@@ -47,6 +51,7 @@ public:
         supportsOption("IncludeFeatures", "Add FeatureCollection as UserData of the result Geometry/Image. Default: 0");
         supportsOption("ImageWidth", "Image resolution. Default: 512");
         supportsOption("ImageHeight", "Image resolution. Default: 512");
+        supportsOption("ECEF", "Convert output geometry to ECEF (EPSG:4978); raw MVT tiles are tile-local so conversion is skipped unless CRS metadata is supplied. readNode only: default 0");
     }
 
     virtual const char* className() const
@@ -128,6 +133,12 @@ public:
             osgVerse::Feature* feature = gv.collection->features[i];
             osgVerse::addFeatureToGeometry(*feature, geom.get(), true);
             if (geom->getNumPrimitiveSets() > 1024) geom = NULL;
+        }
+
+        if (osgVerse::isFeatureECEFOption(options))
+        {
+            std::string crs; gv.collection->getUserValue("CRS", crs);
+            osgVerse::convertNodeToECEF(*geode, crs);
         }
 
         if (options)

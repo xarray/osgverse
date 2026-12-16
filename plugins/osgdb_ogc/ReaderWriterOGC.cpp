@@ -388,6 +388,7 @@ public:
         supportsOption("BBox", "Feature services only: bounding box filter as minx,miny,maxx,maxy");
         supportsOption("Limit", "Feature services only: maximum number of returned features: default 1000");
         supportsOption("Debug", "Print the resolved service information and a sample request URL: default 0");
+        supportsOption("ECEF", "Feature services only: convert output geometry to ECEF (EPSG:4978) via the GeoJSON plugin, assuming WGS84 lon/lat: default 0");
     }
 
     virtual const char* className() const

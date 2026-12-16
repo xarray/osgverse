@@ -587,6 +587,7 @@ static void transformCollection(osgVerse::FeatureCollection* coll,
                                 double z, double x, double y, bool mercator)
 {
     if (!coll) return;
+    coll->setUserValue("CRS", std::string(mercator ? "EPSG:3857" : "EPSG:4326"));
     const double EXTENT = 4096.0;
     double n = std::pow(2.0, z);
     double lon0 = x / n * 360.0 - 180.0, lon1 = (x + 1) / n * 360.0 - 180.0;
@@ -771,6 +772,7 @@ public:
         supportsExtension("pmtiles", "PMTiles single-file tile archive");
         supportsOption("Overzoom", "When a tile is missing, use an ancestor tile's data with cropped UVs: default 0");
         supportsOption("Mercator", "Output Web-Mercator (EPSG:3857) metre coordinates instead of WGS84 degrees: default 0");
+        supportsOption("ECEF", "Convert output vector geometry to ECEF (EPSG:4978); respects Mercator CRS if enabled. readNode only, ignored by readImage: default 0");
         supportsOption("IncludeFeatures", "Attach FeatureCollection as UserData of vector results, passed to the MVT/MLT plugin: default 0");
         supportsOption("ImageWidth", "Rasterization width of vector tiles, passed to the MVT/MLT plugin: default 512");
         supportsOption("ImageHeight", "Rasterization height of vector tiles, passed to the MVT/MLT plugin: default 512");
@@ -1000,6 +1002,11 @@ protected:
         transformCollection(coll, (double)z, (double)x, (double)y, isMercator(options));
         osg::ref_ptr<osg::Geode> geode = createVectorGeode(coll);
         if (!geode) return ReadResult::FILE_NOT_HANDLED;
+        if (osgVerse::isFeatureECEFOption(options))
+        {
+            std::string crs; coll->getUserValue("CRS", crs);
+            osgVerse::convertNodeToECEF(*geode, crs);
+        }
         if (options)
         {
             int toInc = atoi(options->getPluginStringData("IncludeFeatures").c_str());

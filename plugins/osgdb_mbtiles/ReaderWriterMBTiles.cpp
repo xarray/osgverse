@@ -83,6 +83,7 @@ public:
         supportsOption("TileDataFormat", "Set tile data format. Default: geotiff");
         supportsOption("PrintMetaData", "Print meta data or not. Default: 0");
         supportsOption("PrintTileList", "Print all tile names or not. Default: 0");
+        supportsOption("ECEF", "Passed to the vector tile sub-reader; convert output geometry to ECEF (EPSG:4978) when CRS metadata is available. readNode only: default 0");
 
         // Examples:
         // - Writing: <ImgConv> image.jpg mbtiles://test.mbtiles/0-0-0.jpg

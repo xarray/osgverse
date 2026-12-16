@@ -11,6 +11,8 @@
 #include <pipeline/Drawer2D.h>
 #include <readerwriter/FeatureDefinition.h>
 #include <shapelib/shapefil.h>
+#include <fstream>
+#include <sstream>
 
 class ReaderWriterSHP : public osgDB::ReaderWriter
 {
@@ -22,6 +24,7 @@ public:
         supportsOption("IncludeFeatures", "Add FeatureCollection as UserData of the result Geometry/Image. Default: 0");
         supportsOption("ImageWidth", "Image resolution. Default: 512");
         supportsOption("ImageHeight", "Image resolution. Default: 512");
+        supportsOption("ECEF", "Convert output geometry to ECEF (EPSG:4978) using .prj CRS (assume WGS84 lon/lat if absent). readNode only, ignored by readImage: default 0");
     }
 
 virtual const char* className() const
@@ -62,6 +65,12 @@ virtual ReadResult readNode(const std::string& path, const Options* options) con
         osgVerse::Feature* feature = fc->features[i];
         osgVerse::addFeatureToGeometry(*feature, geom.get(), true);
         if (geom->getNumPrimitiveSets() > 1024) geom = NULL;
+    }
+
+    if (osgVerse::isFeatureECEFOption(options))
+    {
+        std::string crs; fc->getUserValue("CRS", crs);
+        osgVerse::convertNodeToECEF(*geode, crs);
     }
 
     if (options)
@@ -119,6 +128,13 @@ protected:
         SHPGetInfo(shp, &numEntities, &numShapeType, minBound, maxBound);
 
         osg::ref_ptr<osgVerse::FeatureCollection> fc = new osgVerse::FeatureCollection;
+        std::ifstream prj(osgDB::getNameLessExtension(fileName) + ".prj");
+        if (prj)
+        {
+            std::stringstream ss; ss << prj.rdbuf();
+            std::string crs = osgVerse::detectFeatureCRSFromWKT(ss.str());
+            if (!crs.empty()) fc->setUserValue("CRS", crs);
+        }
         for (int i = 0; i < numEntities; ++i)
         {
             SHPObject* shape = SHPReadObject(shp, i);

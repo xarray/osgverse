@@ -445,6 +445,7 @@ namespace
         }
 
         osg::ref_ptr<osgVerse::FeatureCollection> coll = new osgVerse::FeatureCollection;
+        coll->setUserValue("CRS", std::string("EPSG:4326"));
         XmlNode* root = doc.first_node();
         while (root != NULL && !isElement(root)) root = root->next_sibling();
         if (root == NULL)
@@ -506,6 +507,7 @@ public:
         supportsOption("IncludeFeatures", "Add FeatureCollection as UserData of the result Geometry/Image. Default: 0");
         supportsOption("ImageWidth", "Image resolution. Default: 512");
         supportsOption("ImageHeight", "Image resolution. Default: 512");
+        supportsOption("ECEF", "Convert output geometry to ECEF (EPSG:4978) from WGS84 lon/lat KML coordinates. readNode only, ignored by readImage: default 0");
     }
 
     virtual const char* className() const
@@ -588,6 +590,12 @@ public:
 
             osgVerse::addFeatureToGeometry(*feature, geom.get(), true);
             if (geom->getNumPrimitiveSets() > 1024) geom = NULL;
+        }
+
+        if (osgVerse::isFeatureECEFOption(options))
+        {
+            std::string crs; coll->getUserValue("CRS", crs);
+            osgVerse::convertNodeToECEF(*geode, crs);
         }
 
         if (options)

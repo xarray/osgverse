@@ -372,6 +372,7 @@ public:
         supportsOption("Limit", "Maximum number of features to read: default 5000");
         supportsOption("Debug", "Print the selected table and the decoded feature count: default 0");
         supportsOption("DumpJson", "Write the generated GeoJSON to this file (useful for debugging)");
+        supportsOption("ECEF", "Convert output geometry to ECEF (EPSG:4978) via the GeoJSON plugin, assuming WGS84 lon/lat. readNode only: default 0");
     }
 
     virtual const char* className() const

@@ -26,6 +26,7 @@ public:
         supportsOption("ImageHeight", "Image resolution. Default: 512");
         supportsOption("FilterKey", "Filter objects by key");
         supportsOption("FilterValue", "Filter objects by value (used with FilterKey)");
+        supportsOption("ECEF", "Convert output geometry to ECEF (EPSG:4978) from OSM WGS84 lat/lon coordinates. readNode only, ignored by readImage: default 0");
     }
 
     virtual const char* className() const
@@ -68,6 +69,12 @@ public:
             osgVerse::Feature* feature = fc->features[i];
             osgVerse::addFeatureToGeometry(*feature, geom.get(), true);
             if (geom->getNumPrimitiveSets() > 1024) geom = NULL;
+        }
+
+        if (osgVerse::isFeatureECEFOption(options))
+        {
+            std::string crs; fc->getUserValue("CRS", crs);
+            osgVerse::convertNodeToECEF(*geode, crs);
         }
 
         if (options)
@@ -231,6 +238,7 @@ protected:
         }
 
         osg::ref_ptr<osgVerse::FeatureCollection> fc = new osgVerse::FeatureCollection;
+        fc->setUserValue("CRS", std::string("WGS84LatLon"));
         osgVerse::MiniOSM::Reader reader;
         osgVerse::MiniOSM::Options readOptions;
         readOptions.readNodes = false;

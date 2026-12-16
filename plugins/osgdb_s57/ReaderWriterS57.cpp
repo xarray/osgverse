@@ -1013,6 +1013,9 @@ public:
             "Output coordinate system: Local = local tangent plane in metres "
             "(default), WGS84 = geographic degrees (EPSG:4326). readImage "
             "always draws in local metres regardless of this option.");
+        supportsOption("ECEF",
+            "Convert output geometry to ECEF (EPSG:4978) from WGS84 geographic "
+            "coordinates (forces OutputCRS=WGS84 for readNode). readImage is ignored: default 0");
     }
 
     virtual const char* className() const
@@ -1022,13 +1025,15 @@ public:
 
     // helper shared by the three stream entry points
     static osg::ref_ptr<osgVerse::FeatureCollection> loadCollection(
-        const osgS57::I8211::Iso8211Reader& rdr, const Options* options)
+        const osgS57::I8211::Iso8211Reader& rdr, const Options* options,
+        bool forceDegreesOut = false)
     {
         std::string upd = options ? options->getPluginStringData("ApplyUpdates") : "";
         bool applyUpd = (upd.empty() || upd[0] != '0');
         std::string basePath = options ? options->getPluginStringData("S57_BASE_PATH") : "";
         std::string crs = options ? options->getPluginStringData("OutputCRS") : "";
-        bool degreesOut = (crs == "WGS84" || crs == "wgs84" || crs == "EPSG:4326");
+        bool degreesOut = forceDegreesOut ||
+            (crs == "WGS84" || crs == "wgs84" || crs == "EPSG:4326");
         return osgS57::buildChartWithUpdates(rdr, basePath, applyUpd, degreesOut);
     }
 
@@ -1110,7 +1115,8 @@ public:
             return ReadResult::ERROR_IN_READING_FILE;
         }
 
-        osg::ref_ptr<osgVerse::FeatureCollection> collection = loadCollection(rdr, options);
+        bool wantEcef = osgVerse::isFeatureECEFOption(options);
+        osg::ref_ptr<osgVerse::FeatureCollection> collection = loadCollection(rdr, options, wantEcef);
         if (!collection) return ReadResult::ERROR_IN_READING_FILE;
 
         osg::ref_ptr<osg::Geode> geode = new osg::Geode; osg::ref_ptr<osg::Geometry> geom;
@@ -1128,7 +1134,20 @@ public:
         }
 
         // expose the original data bounds so callers can frame the camera
-        const osg::BoundingBox& bb = collection->bound;
+        osg::BoundingBox bb = collection->bound;
+        if (wantEcef)
+        {
+            std::string crs; collection->getUserValue("CRS", crs);
+            osgVerse::convertNodeToECEF(*geode, crs);
+            bb.init();
+            for (unsigned int d = 0; d < geode->getNumDrawables(); ++d)
+            {
+                osg::Geometry* g = dynamic_cast<osg::Geometry*>(geode->getDrawable(d));
+                osg::Vec3Array* va = g ? dynamic_cast<osg::Vec3Array*>(g->getVertexArray()) : NULL;
+                if (!va) continue;
+                for (size_t p = 0; p < va->size(); ++p) bb.expandBy((*va)[p]);
+            }
+        }
         if (bb.valid())
         {
             geode->setUserValue("BoundMinX", (double)bb.xMin());
@@ -1144,6 +1163,7 @@ public:
         double hdat = 0.0;
         collection->getUserValue("CRS", crsName);
         collection->getUserValue("HorizontalDatum", hdat);
+        if (wantEcef) crsName = "EPSG:4978";
         if (!crsName.empty()) geode->setUserValue("CRS", crsName);
         if (hdat > 0.0) geode->setUserValue("HorizontalDatum", hdat);
 

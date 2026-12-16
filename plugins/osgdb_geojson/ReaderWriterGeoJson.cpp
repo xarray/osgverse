@@ -120,7 +120,11 @@ struct GeojsonVisitor
     void operator()(const mapbox::geojson::feature_collection& collection)
     { for (const auto& feature : collection) (*this)(feature); }
 
-    GeojsonVisitor() { collection = new osgVerse::FeatureCollection; }
+    GeojsonVisitor()
+    {
+        collection = new osgVerse::FeatureCollection;
+        collection->setUserValue("CRS", std::string("EPSG:4326"));
+    }
     osg::ref_ptr<osgVerse::FeatureCollection> collection;
     osg::ref_ptr<osgVerse::Feature> current;
 };
@@ -137,6 +141,7 @@ public:
         supportsOption("IncludeFeatures", "Add FeatureCollection as UserData of the result Geometry/Image. Default: 0");
         supportsOption("ImageWidth", "Image resolution. Default: 512");
         supportsOption("ImageHeight", "Image resolution. Default: 512");
+        supportsOption("ECEF", "Convert output geometry to ECEF (EPSG:4978) assuming WGS84 lon/lat coordinates. readNode only, ignored by readImage: default 0");
     }
 
     virtual const char* className() const
@@ -219,6 +224,12 @@ public:
             osgVerse::Feature* feature = visitor.collection->features[i];
             osgVerse::addFeatureToGeometry(*feature, geom.get(), true);
             if (geom->getNumPrimitiveSets() > 1024) geom = NULL;
+        }
+
+        if (osgVerse::isFeatureECEFOption(options))
+        {
+            std::string crs; visitor.collection->getUserValue("CRS", crs);
+            osgVerse::convertNodeToECEF(*geode, crs);
         }
 
         if (options)

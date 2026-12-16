@@ -3,7 +3,11 @@
 
 #include <osg/Geometry>
 #include <osg/BoundingBox>
+#include <osg/Node>
+#include <string>
 #include "Export.h"
+
+namespace osgDB { class Options; }
 
 namespace osgVerse
 {
@@ -76,6 +80,25 @@ namespace osgVerse
     /** Add the feature to an existing geometry */
     OSGVERSE_RW_EXPORT void addFeatureToGeometry(Feature& f, osg::Geometry* geom, bool asNewPrimitiveSet,
                                                  const osg::Vec4& color = osg::Vec4(1.0f, 1.0f, 1.0f, 1.0f));
+
+    /** Whether the "ECEF" (or "ConvertToECEF") plugin option is enabled in 'options' */
+    OSGVERSE_RW_EXPORT bool isFeatureECEFOption(const osgDB::Options* options);
+
+    /** Detect a canonical CRS string (EPSG:xxxx) from WKT; returns empty if unknown */
+    OSGVERSE_RW_EXPORT std::string detectFeatureCRSFromWKT(const std::string& wkt);
+
+    /** Convert output geometry vertices from source CRS to ECEF (WGS84, EPSG:4978).
+        'crs' is a CRS description such as "EPSG:4326", "EPSG:3857", "EPSG:32633",
+        "WGS84LatLon" or a WKT string; an empty or unrecognized geographic value defaults
+        to WGS84 longitude/latitude degrees (x=longitude, y=latitude). Local/tile CRS and
+        unsupported projected CRS are skipped (returns false). Supported inputs:
+        - WGS84 geographic degrees (x=lon, y=lat or x=lat, y=lon when CRS explicitly says so)
+        - Web Mercator metres (x=easting, y=northing)
+        - UTM (EPSG:326xx north / EPSG:327xx south) */
+    OSGVERSE_RW_EXPORT bool convertGeometryToECEF(osg::Geometry& geom, const std::string& crs = "");
+
+    /** Same as convertGeometryToECEF() for every geometry under 'node' */
+    OSGVERSE_RW_EXPORT bool convertNodeToECEF(osg::Node& node, const std::string& crs = "");
 }
 
 #endif

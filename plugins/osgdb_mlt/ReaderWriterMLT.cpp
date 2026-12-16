@@ -27,6 +27,7 @@ public:
         supportsOption("IncludeFeatures", "Add FeatureCollection as UserData of the result Geometry/Image. Default: 0");
         supportsOption("ImageWidth", "Image resolution. Default: 512");
         supportsOption("ImageHeight", "Image resolution. Default: 512");
+        supportsOption("ECEF", "Convert output geometry to ECEF (EPSG:4978); raw MLT tiles are tile-local so conversion is skipped unless CRS metadata is supplied. readNode only: default 0");
     }
 
     virtual const char* className() const
@@ -99,6 +100,12 @@ public:
             if (geom->getNumPrimitiveSets() > 1024) geom = NULL;
         }
 
+        if (osgVerse::isFeatureECEFOption(options))
+        {
+            std::string crs; collection->getUserValue("CRS", crs);
+            osgVerse::convertNodeToECEF(*geode, crs);
+        }
+
         if (options)
         {
             int toInc = atoi(options->getPluginStringData("IncludeFeatures").c_str());
@@ -147,6 +154,7 @@ protected:
     osgVerse::FeatureCollection* processTile(const mlt::MapLibreTile& tile) const
     {
         osg::ref_ptr<osgVerse::FeatureCollection> collection = new osgVerse::FeatureCollection;
+        collection->setUserValue("CRS", std::string("TileLocal"));
         const std::vector<mlt::Layer>& layers = tile.getLayers();
         for (size_t i = 0; i < layers.size(); ++i)
         {
