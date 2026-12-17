@@ -10,6 +10,7 @@ extern "C"
 #include "Utilities.h"
 #include <osgGA/EventVisitor>
 #include <iostream>
+#include <vector>
 using namespace osgVerse;
 
 /// HeadUpDisplayCanvas ///
@@ -366,6 +367,65 @@ void FileDialog::notify(NotifyLevel n, const std::string& title, const std::stri
 std::string FileDialog::selectFolder(const std::string& title, const std::string& defPath)
 {
     char* result = tinyfd_selectFolderDialog(title.c_str(), defPath.c_str());
+    return result ? std::string(result) : "";
+}
+
+namespace
+{
+    static void parseFileDialogFilters(const std::string& filters, std::string& description,
+                                       std::vector<std::string>& patterns)
+    {
+        description = "Supported files";
+        std::string patternPart = filters;
+        std::string::size_type sep = filters.find('|');
+        if (sep != std::string::npos)
+        {
+            patternPart = filters.substr(0, sep);
+            description = filters.substr(sep + 1);
+            if (description.empty()) description = "Supported files";
+        }
+
+        std::string current;
+        for (size_t i = 0; i <= patternPart.size(); ++i)
+        {
+            char c = (i < patternPart.size()) ? patternPart[i] : ';';
+            if (c == ';' || c == ',')
+            {
+                if (!current.empty() && current != ".*") patterns.push_back(current);
+                current.clear();
+            }
+            else if (c != ' ' && c != '\t')
+                current += c;
+        }
+    }
+}
+
+std::string FileDialog::selectFile(const std::string& title, const std::string& defPath,
+                                   const std::string& filters, bool multiple)
+{
+    std::string description; std::vector<std::string> patterns;
+    parseFileDialogFilters(filters, description, patterns);
+    std::vector<const char*> filterPtrs;
+    for (size_t i = 0; i < patterns.size(); ++i) filterPtrs.push_back(patterns[i].c_str());
+
+    char* result = tinyfd_openFileDialog(
+        title.c_str(), defPath.c_str(), (int)filterPtrs.size(),
+        filterPtrs.empty() ? NULL : &filterPtrs[0],
+        description.c_str(), multiple ? 1 : 0);
+    return result ? std::string(result) : "";
+}
+
+std::string FileDialog::saveFile(const std::string& title, const std::string& defPath,
+                                 const std::string& filters)
+{
+    std::string description; std::vector<std::string> patterns;
+    parseFileDialogFilters(filters, description, patterns);
+    std::vector<const char*> filterPtrs;
+    for (size_t i = 0; i < patterns.size(); ++i) filterPtrs.push_back(patterns[i].c_str());
+
+    char* result = tinyfd_saveFileDialog(
+        title.c_str(), defPath.c_str(), (int)filterPtrs.size(),
+        filterPtrs.empty() ? NULL : &filterPtrs[0], description.c_str());
     return result ? std::string(result) : "";
 }
 

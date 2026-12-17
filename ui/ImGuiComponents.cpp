@@ -1,6 +1,7 @@
 #include "ImGuiComponents.h"
 #include <imgui/imgui_internal.h>
 #include <imgui/imgui-knobs.h>
+#include <cstring>
 using namespace osgVerse;
 
 std::string ImGuiComponentBase::TR(const std::string& s)
@@ -119,8 +120,71 @@ bool ImGuiComponentBase::showConfirmDialog(bool& result)
     return closed;
 }
 
+void ImGuiComponentBase::registerInputDialog(
+    InputDialogCallback cb, const std::string& name, const std::string& title,
+    const std::string& defaultText, bool modal,
+    const std::string& btn0, const std::string& btn1)
+{
+    s_inputDialogRunner.name = name; s_inputDialogRunner.title = title;
+    s_inputDialogRunner.btn0 = btn0; s_inputDialogRunner.btn1 = btn1;
+    s_inputDialogRunner.value = defaultText; s_inputDialogRunner.modal = modal;
+    s_inputDialogRunner.init = true; s_inputDialogRunner.callback = cb;
+}
+
+bool ImGuiComponentBase::showInputDialog(bool& confirmed)
+{
+    bool displayed = false, closed = false;
+    if (s_inputDialogRunner.name.empty()) return false;
+    else if (s_inputDialogRunner.init)
+    {
+        ImGui::OpenPopup(s_inputDialogRunner.name.c_str());
+        s_inputDialogRunner.init = false;
+    }
+
+    if (s_inputDialogRunner.modal)
+        displayed = ImGui::BeginPopupModal(s_inputDialogRunner.name.c_str(),
+                                           NULL, ImGuiWindowFlags_AlwaysAutoResize);
+    else
+        displayed = ImGui::BeginPopup(s_inputDialogRunner.name.c_str(), ImGuiWindowFlags_AlwaysAutoResize);
+
+    if (displayed)
+    {
+        ImGui::Text("%s", s_inputDialogRunner.title.c_str()); ImGui::Separator();
+        char buffer[512] = { 0 };
+        strncpy(buffer, s_inputDialogRunner.value.c_str(), sizeof(buffer) - 1);
+        ImGui::SetNextItemWidth(320.0f);
+        bool enter = false;
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (ImGui::InputText("##input", buffer, sizeof(buffer),
+                             ImGuiInputTextFlags_EnterReturnsTrue))
+            enter = true;
+        s_inputDialogRunner.value = buffer;
+
+        if (enter || ImGui::Button(s_inputDialogRunner.btn0.c_str(), ImVec2(120, 0)))
+        {
+            ImGui::CloseCurrentPopup(); confirmed = true; closed = true;
+        }
+        if (!s_inputDialogRunner.btn1.empty())
+        {
+            if (!enter) ImGui::SameLine();
+            if (ImGui::Button(s_inputDialogRunner.btn1.c_str(), ImVec2(120, 0)))
+            { ImGui::CloseCurrentPopup(); confirmed = false; closed = true; }
+        }
+
+        if (closed)
+        {
+            std::string value = confirmed ? s_inputDialogRunner.value : std::string();
+            if (s_inputDialogRunner.callback) s_inputDialogRunner.callback(value, confirmed);
+            s_inputDialogRunner.name = "";
+        }
+        ImGui::EndPopup();
+    }
+    return closed;
+}
+
 ImGuiComponentBase::FileDialogData ImGuiComponentBase::s_fileDialogRunner;
 ImGuiComponentBase::ConfirmDialogData ImGuiComponentBase::s_confirmDialogRunner;
+ImGuiComponentBase::InputDialogData ImGuiComponentBase::s_inputDialogRunner;
 
 static std::vector<osg::ref_ptr<Window>>& getFloatingWindows()
 {
@@ -254,6 +318,80 @@ bool ImageButton::show(ImGuiManager* mgr, ImGuiContentHandler* content)
     if (!tooltip.empty()) showTooltip(tooltip);
     if (done && callback) callback(mgr, content, this);
     return done;
+}
+
+bool ImageViewerWindow::show(ImGuiManager* mgr, ImGuiContentHandler* content)
+{
+    if (!isOpen) return false;
+    if (!Window::show(mgr, content)) { showEnd(); return false; }
+
+    ImTextureID texture = (content && content->ImGuiTextures.find(imageName) != content->ImGuiTextures.end())
+                        ? content->ImGuiTextures[imageName] : (ImTextureID)0;
+    if (texture == (ImTextureID)0 || imageSize[0] <= 0.0f || imageSize[1] <= 0.0f)
+    {
+        ImGui::TextDisabled("%s", TR("(no image)").c_str());
+        showEnd(); return true;
+    }
+
+    float reserved = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y + 4.0f;
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    float canvasW = (avail.x > 1.0f) ? avail.x : 1.0f;
+    float canvasH = (avail.y > reserved) ? (avail.y - reserved) : 1.0f;
+    float fitScale = canvasW / imageSize[0];
+    float scaleY = canvasH / imageSize[1];
+    if (scaleY < fitScale) fitScale = scaleY;
+    if (fitScale <= 0.01f) fitScale = 0.01f;
+    if (fitToWindow) zoom = fitScale;
+    if (zoom < 0.01f) zoom = 0.01f; else if (zoom > 32.0f) zoom = 32.0f;
+
+    if (ImGui::Button("-##imagezoomout"))
+    { fitToWindow = false; zoom = (zoom > 0.0125f) ? (zoom / 1.25f) : 0.01f; }
+    ImGui::SameLine();
+    float zoomPercent = zoom * 100.0f;
+    ImGui::SetNextItemWidth(140.0f);
+    if (ImGui::SliderFloat("##imagezoom", &zoomPercent, 1.0f, 1600.0f, "%.0f%%",
+                           ImGuiSliderFlags_Logarithmic))
+    { fitToWindow = false; zoom = zoomPercent / 100.0f; }
+    ImGui::SameLine();
+    if (ImGui::Button("+##imagezoomin"))
+    { fitToWindow = false; zoom = (zoom < 25.6f) ? (zoom * 1.25f) : 32.0f; }
+    ImGui::SameLine();
+    if (ImGui::Button(TR("Fit").c_str())) { fitToWindow = true; }
+    ImGui::SameLine();
+    if (ImGui::Button(TR("1:1").c_str())) { fitToWindow = false; zoom = 1.0f; }
+    if (replaceCallback)
+    {
+        ImGui::SameLine();
+        if (ImGui::Button(TR("Replace...").c_str()))
+            replaceCallback(mgr, content, this);
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%d x %d", (int)imageSize[0], (int)imageSize[1]);
+    ImGui::Separator();
+
+    float dispW = imageSize[0] * zoom, dispH = imageSize[1] * zoom;
+    ImGui::BeginChild("##imagecanvas", ImVec2(0.0f, 0.0f), true,
+                      ImGuiWindowFlags_HorizontalScrollbar);
+    {
+        ImVec2 childSize = ImGui::GetContentRegionAvail();
+        ImVec2 curPos = ImGui::GetCursorPos();
+        if (dispW < childSize.x) curPos.x += (childSize.x - dispW) * 0.5f;
+        if (dispH < childSize.y) curPos.y += (childSize.y - dispH) * 0.5f;
+        ImGui::SetCursorPos(curPos);
+        ImGui::Image(texture, ImVec2(dispW, dispH));
+        if (ImGui::IsItemHovered())
+        {
+            float wheel = ImGui::GetIO().MouseWheel;
+            if (wheel != 0.0f)
+            {
+                fitToWindow = false;
+                zoom *= (wheel > 0.0f) ? 1.15f : (1.0f / 1.15f);
+                if (zoom < 0.01f) zoom = 0.01f; else if (zoom > 32.0f) zoom = 32.0f;
+            }
+        }
+    }
+    ImGui::EndChild();
+    showEnd(); return true;
 }
 
 bool CheckBox::show(ImGuiManager* mgr, ImGuiContentHandler* content)

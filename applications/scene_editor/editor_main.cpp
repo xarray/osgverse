@@ -1,5 +1,6 @@
 #include PREPENDED_HEADER
 #include <osgDB/ReadFile>
+#include <osgDB/FileNameUtils>
 #include <osgGA/StateSetManipulator>
 #include <osgViewer/Viewer>
 #include <osgViewer/ViewerEventHandlers>
@@ -135,7 +136,7 @@ protected:
 };
 
 EditorContentHandler::EditorContentHandler()
-    : _uiFrameNumber(0)
+    : _uiFrameNumber(0), _hasHome(false), _wireframe(false)
 {
     std::string err, file = BASE_DIR + "/misc/editor_defaults.json";
     osgVerse::SerializerFactory* factory = osgVerse::SerializerFactory::instance();
@@ -248,6 +249,313 @@ EditorContentHandler::EditorContentHandler()
     _properties->alpha = 0.9f;
     _properties->flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_HorizontalScrollbar;
     _properties->userData = this;
+
+    updateRecentMenu();
+}
+
+std::string EditorContentHandler::defaultDialogDirectory() const
+{
+    if (!_workspaceDir.empty()) return _workspaceDir;
+    if (!_currentSceneFile.empty())
+    {
+        std::string dir = osgDB::getFilePath(_currentSceneFile);
+        if (!dir.empty()) return dir;
+    }
+    return ".";
+}
+
+void EditorContentHandler::notifyError(const std::string& title, const std::string& message)
+{ osgVerse::FileDialog::notify(osgVerse::FileDialog::Error, title, message, osgVerse::FileDialog::Ok); }
+
+void EditorContentHandler::notifyInfo(const std::string& title, const std::string& message)
+{ osgVerse::FileDialog::notify(osgVerse::FileDialog::Info, title, message, osgVerse::FileDialog::Ok); }
+
+void EditorContentHandler::addRecentFile(const std::string& file)
+{
+    if (file.empty()) return;
+    for (size_t i = 0; i < _recentFiles.size(); ++i)
+    {
+        if (_recentFiles[i] == file) { _recentFiles.erase(_recentFiles.begin() + i); break; }
+    }
+    _recentFiles.insert(_recentFiles.begin(), file);
+    if (_recentFiles.size() > 10) _recentFiles.resize(10);
+    updateRecentMenu();
+}
+
+void EditorContentHandler::updateRecentMenu()
+{
+    if (!_mainMenu.valid()) return;
+    for (size_t i = 0; i < _mainMenu->menuDataList.size(); ++i)
+    {
+        std::vector<osgVerse::MenuBar::MenuItemData>& items = _mainMenu->menuDataList[i].items;
+        for (size_t j = 0; j < items.size(); ++j)
+        {
+            osgVerse::MenuBar::MenuItemData& item = items[j];
+            std::string base = item.name.substr(0, item.name.find("##"));
+            if (base != "Open Recently") continue;
+            item.subItems.clear();
+            for (size_t k = 0; k < _recentFiles.size(); ++k)
+            {
+                std::string file = _recentFiles[k];
+                osgVerse::MenuBar::MenuItemData recentItem(
+                    file + "##recent" + std::to_string(k));
+                recentItem.callback = [this, file](osgVerse::ImGuiManager*,
+                    osgVerse::ImGuiContentHandler*, osgVerse::ImGuiComponentBase*)
+                { openScene(file); };
+                item.subItems.push_back(recentItem);
+            }
+            if (!_recentFiles.empty())
+                item.subItems.push_back(osgVerse::MenuBar::MenuItemData::separator);
+            osgVerse::MenuBar::MenuItemData clearItem(osgVerse::MenuBar::TR("Clear All") + "##menu010301");
+            clearItem.callback = [this](osgVerse::ImGuiManager*, osgVerse::ImGuiContentHandler*,
+                                        osgVerse::ImGuiComponentBase*)
+            { _recentFiles.clear(); updateRecentMenu(); };
+            item.subItems.push_back(clearItem);
+            return;
+        }
+    }
+}
+
+void EditorContentHandler::setMenuItemChecked(const std::string& name, bool checked)
+{
+    if (!_mainMenu.valid()) return;
+    for (size_t i = 0; i < _mainMenu->menuDataList.size(); ++i)
+    {
+        std::vector<osgVerse::MenuBar::MenuItemData>& items = _mainMenu->menuDataList[i].items;
+        for (size_t j = 0; j < items.size(); ++j)
+        {
+            osgVerse::MenuBar::MenuItemData& item = items[j];
+            std::string base = item.name.substr(0, item.name.find("##"));
+            if (base == name) { item.selected = checked; continue; }
+            for (size_t k = 0; k < item.subItems.size(); ++k)
+            {
+                osgVerse::MenuBar::MenuItemData& sub = item.subItems[k];
+                std::string subBase = sub.name.substr(0, sub.name.find("##"));
+                if (subBase == name) sub.selected = checked;
+            }
+        }
+    }
+}
+
+void EditorContentHandler::newScene()
+{
+    if (!_hierarchyData.valid()) return;
+    _hierarchyData->clearOperation();
+    _hierarchyData->clearSelection(true);
+    _interfaces.clear(); _entry = NULL;
+    _currentSceneFile.clear();
+    osg::MatrixTransform* rootTransform =
+        dynamic_cast<osg::MatrixTransform*>(g_data.sceneRoot.get());
+    if (rootTransform) rootTransform->setMatrix(osg::Matrix::identity());
+}
+
+bool EditorContentHandler::openScene(const std::string& file)
+{
+    if (file.empty() || !_hierarchyData.valid() || !g_data.sceneRoot.valid()) return false;
+    osg::ref_ptr<osg::Node> loaded = osgDB::readNodeFile(file);
+    if (!loaded.valid())
+    {
+        notifyError(TR0("Open Scene"), "Failed to load scene file:\n" + file);
+        return false;
+    }
+
+    newScene();
+    osgVerse::TreeView::TreeData* rootItem = _hierarchyData->findItem(g_data.sceneRoot.get());
+    osg::ref_ptr<osg::MatrixTransform> loadedRoot = dynamic_cast<osg::MatrixTransform*>(loaded.get());
+    if (loadedRoot.valid() && loadedRoot->getName() == "SceneRoot")
+    {
+        // Saved documents store our anchor SceneRoot transform: adopt its matrix and children
+        osg::MatrixTransform* targetRoot =
+            dynamic_cast<osg::MatrixTransform*>(g_data.sceneRoot.get());
+        if (targetRoot) targetRoot->setMatrix(loadedRoot->getMatrix());
+        while (loadedRoot->getNumChildren() > 0)
+        {
+            osg::ref_ptr<osg::Node> child = loadedRoot->getChild(0);
+            loadedRoot->removeChild((unsigned int)0);
+            _hierarchyData->addNodeOperation(rootItem, child.get());
+        }
+    }
+    else
+        _hierarchyData->addNodeOperation(rootItem, loaded.get());
+
+    _currentSceneFile = file;
+    addRecentFile(file);
+    if (g_data.view.valid())
+    {
+        g_data.view->getCameraManipulator()->home(0.0);
+        _hasHome = false;
+    }
+    return true;
+}
+
+bool EditorContentHandler::saveScene(const std::string& fileName)
+{
+    if (fileName.empty() || !g_data.sceneRoot.valid()) return false;
+    std::string file = fileName;
+    if (osgDB::getLowerCaseFileExtension(file).empty()) file += ".osgb";
+    if (!osgDB::writeNodeFile(*g_data.sceneRoot, file))
+    {
+        notifyError(TR0("Save Scene"), "Failed to save scene file:\n" + file);
+        return false;
+    }
+    _currentSceneFile = file;
+    addRecentFile(file);
+    return true;
+}
+
+bool EditorContentHandler::saveSceneAs()
+{
+    std::string defaultPath = _currentSceneFile.empty() ?
+        (defaultDialogDirectory() + "/scene.osgb") : _currentSceneFile;
+    std::string file = osgVerse::FileDialog::saveFile(
+        TR0("Save Scene As"), defaultPath, "*.osgb;*.osgt;*.osg|OpenSceneGraph scene files");
+    if (file.empty()) return false;
+    return saveScene(file);
+}
+
+void EditorContentHandler::importScene()
+{
+    std::string file = osgVerse::FileDialog::selectFile(
+        TR0("Import Scene"), defaultDialogDirectory(),
+        "*.osgb;*.osgt;*.osg;*.ive;*.osgx;*.gltf;*.glb;*.fbx;*.obj|3D scene files");
+    if (file.empty() || !_hierarchyData.valid()) return;
+    if (!_hierarchyData->importOperation(_hierarchyData->getSelectedItem(), file))
+        notifyError(TR0("Import Scene"), "Failed to import scene file:\n" + file);
+}
+
+void EditorContentHandler::addNodeOfType(const std::string& type)
+{
+    if (_hierarchyData.valid())
+        _hierarchyData->addOperation(_hierarchyData->getSelectedItem(), type);
+}
+
+void EditorContentHandler::addGeometryOfType(const std::string& primitive)
+{
+    if (_hierarchyData.valid())
+        _hierarchyData->addGeometryOperation(_hierarchyData->getSelectedItem(), primitive);
+}
+
+void EditorContentHandler::addLight()
+{
+    if (_hierarchyData.valid())
+        _hierarchyData->addLightOperation(_hierarchyData->getSelectedItem());
+}
+
+void EditorContentHandler::removeSelectedNode()
+{
+    if (_hierarchyData.valid() && _hierarchyData->getSelectedItem())
+        _hierarchyData->removeOperation(_hierarchyData->getSelectedItem());
+}
+
+void EditorContentHandler::renameSelectedNode()
+{
+    if (_hierarchyData.valid() && _hierarchyData->getSelectedItem())
+        _hierarchyData->requestRenameOperation(_hierarchyData->getSelectedItem());
+}
+
+void EditorContentHandler::setSelectedVisible(bool visible)
+{
+    if (_hierarchyData.valid() && _hierarchyData->getSelectedItem())
+        _hierarchyData->setVisibleOperation(_hierarchyData->getSelectedItem(), visible);
+}
+
+void EditorContentHandler::copySelected(bool asShare)
+{
+    if (_hierarchyData.valid() && _hierarchyData->getSelectedItem())
+        _hierarchyData->copyOperation(_hierarchyData->getSelectedItem(), asShare);
+}
+
+void EditorContentHandler::cutSelected()
+{
+    if (_hierarchyData.valid() && _hierarchyData->getSelectedItem())
+        _hierarchyData->cutOperation(_hierarchyData->getSelectedItem());
+}
+
+void EditorContentHandler::pasteClipboard()
+{
+    if (_hierarchyData.valid())
+        _hierarchyData->pasteOperation(_hierarchyData->getSelectedItem());
+}
+
+void EditorContentHandler::unshareSelected()
+{
+    if (_hierarchyData.valid() && _hierarchyData->getSelectedItem())
+        _hierarchyData->unshareOperation(_hierarchyData->getSelectedItem());
+}
+
+void EditorContentHandler::findNode()
+{
+    if (!_hierarchyData.valid()) return;
+    osgVerse::ImGuiComponentBase::registerInputDialog(
+        [this](const std::string& value, bool confirmed)
+        {
+            if (!confirmed || value.empty() || !_hierarchyData.valid()) return;
+            osgVerse::TreeView::TreeData* item = _hierarchyData->findItemByName(value);
+            if (item) _hierarchyData->selectItem(item, true, true);
+        },
+        "FindNodeDialog##editor", TR0("Find Node"), "", true, TR0("OK"), TR0("Cancel"));
+}
+
+void EditorContentHandler::changeView(int viewType)
+{
+    if (!g_data.view.valid()) return;
+    osgGA::OrbitManipulator* manip = dynamic_cast<osgGA::OrbitManipulator*>(
+        g_data.view->getCameraManipulator());
+    if (!manip) return;
+    osg::Vec3d eye, center, up;
+    manip->getTransformation(eye, center, up);
+    double distance = (eye - center).length();
+    if (distance <= 0.0) distance = 10.0;
+
+    osg::Vec3d dir = eye - center;
+    if (viewType == 1) { dir.set(0.0, 0.0, 1.0); up.set(0.0, 1.0, 0.0); }
+    else if (viewType == 2) { dir.set(0.0, -1.0, 0.0); up.set(0.0, 0.0, 1.0); }
+    else if (viewType == 3) { dir.set(-1.0, 0.0, 0.0); up.set(0.0, 0.0, 1.0); }
+    else { dir.set(1.0, -1.0, 0.6); up.set(0.0, 0.0, 1.0); }
+    dir.normalize();
+    manip->setTransformation(center + dir * distance, center, up);
+}
+
+void EditorContentHandler::toggleWireframe(bool wireframe)
+{
+    _wireframe = wireframe;
+    if (!g_data.sceneRoot.valid()) return;
+    osg::StateSet* ss = g_data.sceneRoot->getOrCreateStateSet();
+    if (wireframe)
+        ss->setAttributeAndModes(new osg::PolygonMode(osg::PolygonMode::FRONT_AND_BACK,
+                                                     osg::PolygonMode::LINE), osg::StateAttribute::ON);
+    else
+        ss->setAttributeAndModes(new osg::PolygonMode(osg::PolygonMode::FRONT_AND_BACK,
+                                                     osg::PolygonMode::FILL), osg::StateAttribute::ON);
+}
+
+void EditorContentHandler::toggleFullScreen()
+{
+    if (!g_data.view.valid()) return;
+    osgGA::EventQueue* queue = g_data.view->getEventQueue();
+    if (!queue) return;
+    queue->keyPress('f'); queue->keyRelease('f');
+}
+
+void EditorContentHandler::setLayoutPreset(int preset)
+{
+    if (!_hierarchy.valid() || !_properties.valid() || !_navigation.valid()) return;
+    if (preset == 2)  // clean: hide all editing panels
+    {
+        _hierarchy->isOpen = false; _properties->isOpen = false; _navigation->isOpen = false;
+    }
+    else if (preset == 1)  // tall: panels take the full height
+    {
+        _hierarchy->isOpen = true; _properties->isOpen = true; _navigation->isOpen = true;
+        _hierarchy->resize(osg::Vec2(0.0f, 0.02f), osg::Vec2(0.18f, 0.95f));
+        _properties->resize(osg::Vec2(0.72f, 0.02f), osg::Vec2(0.28f, 0.95f));
+    }
+    else  // default
+    {
+        _hierarchy->isOpen = true; _properties->isOpen = true; _navigation->isOpen = true;
+        _hierarchy->resize(osg::Vec2(0.0f, 0.02f), osg::Vec2(0.15f, 0.75f));
+        _properties->resize(osg::Vec2(0.75f, 0.02f), osg::Vec2(0.25f, 0.75f));
+    }
 }
 
 void EditorContentHandler::runInternal(osgVerse::ImGuiManager* mgr)
@@ -288,10 +596,15 @@ void EditorContentHandler::runInternal(osgVerse::ImGuiManager* mgr)
         _properties->showEnd();
     }
 
+    setMenuItemChecked("Show Hierarchy", _hierarchy->isOpen);
+    setMenuItemChecked("Show Properties", _properties->isOpen);
+    setMenuItemChecked("Show Navigation", _navigation->isOpen);
+    setMenuItemChecked("Show Wireframe", _wireframe);
     _mainMenu->show(mgr, this);
 
-    bool confirmed = false;
+    bool confirmed = false; std::string inputValue;
     osgVerse::ImGuiComponentBase::showConfirmDialog(confirmed);
+    osgVerse::ImGuiComponentBase::showInputDialog(confirmed);
     osgVerse::ImGuiComponentBase::showFloatingWindows(mgr, this);
 
     ImGui::PopFont();
@@ -334,7 +647,7 @@ int main(int argc, char** argv)
     // Set-up the viewer
     MyViewer viewer(pipeline.get());
     viewer.addEventHandler(new osgViewer::StatsHandler);
-    //viewer.addEventHandler(new osgViewer::WindowSizeHandler);
+    viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     //viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getOrCreateStateSet()));
     viewer.setCameraManipulator(new SceneManipulator);
     viewer.setSceneData(root.get());
@@ -375,7 +688,9 @@ int main(int argc, char** argv)
     osg::ref_ptr<osg::Camera> postCamera = new osg::Camera;
     postCamera->setClearMask(GL_DEPTH_BUFFER_BIT);
     postCamera->setRenderOrder(osg::Camera::POST_RENDER, 10000);
-    postCamera->setComputeNearFarMode(osg::Camera::DO_NOT_COMPUTE_NEAR_FAR);
+    // Compute near/far from the selector bounds themselves. Inheriting the scene/forward camera's
+    // clipped projection made the bound box disappear once the camera moved far away.
+    postCamera->setComputeNearFarMode(osg::Camera::COMPUTE_NEAR_FAR_USING_BOUNDING_VOLUMES);
     auxRoot->addChild(postCamera.get());
 
     osg::ref_ptr<osgVerse::NodeSelector> selector = new osgVerse::NodeSelector;

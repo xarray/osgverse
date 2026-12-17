@@ -11,6 +11,8 @@
 #include <string>
 #include <functional>
 
+typedef struct lay_context lay_context;
+
 namespace osgVerse
 {
 
@@ -88,6 +90,16 @@ namespace osgVerse
         static void notify(NotifyLevel n, const std::string& title, const std::string& msg,
                            ButtonGroup group, int defaultBtn = 0);
         static std::string selectFolder(const std::string& title, const std::string& defPath = "");
+
+        /** Open one file (or several files separated by '|' when multiple = true).
+            'filters' contains patterns separated by ';' or ',', optionally followed by '|description',
+            e.g. "*.osgb;*.osgt|OpenSceneGraph scene files". Empty filters accept all files. */
+        static std::string selectFile(const std::string& title, const std::string& defPath = "",
+                                      const std::string& filters = "", bool multiple = false);
+
+        /** Save file dialog; returns the selected path or an empty string on cancel */
+        static std::string saveFile(const std::string& title, const std::string& defPath = "",
+                                    const std::string& filters = "");
     };
 
 }

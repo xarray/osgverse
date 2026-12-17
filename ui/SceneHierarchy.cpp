@@ -4,13 +4,21 @@
 #include <osg/MatrixTransform>
 #include <osg/PagedLOD>
 #include <osg/Geometry>
+#include <osg/Geode>
 #include <osg/Array>
+#include <osg/ValueObject>
 #include <osgDB/ReadFile>
+#include <osgDB/Registry>
+#include <osgDB/Options>
 #include <osgDB/FileNameUtils>
 #include <modeling/Utilities.h>
 #include <nanoid/nanoid.h>
 #include "SceneHierarchy.h"
+#include "Utilities.h"
+#include <algorithm>
+#include <cctype>
 #include <iostream>
+#include <sstream>
 #include <stack>
 using namespace osgVerse;
 
@@ -126,7 +134,7 @@ static osg::Geometry* createPrimitiveGeometry(const std::string& type)
 {
     const int segments = 32;
     if (type == "Box") return createBoxGeometry(2.0f);
-    if (type == "Plane") return createPlaneGeometry(2.0f);
+    if (type == "Plane" || type == "Quad") return createPlaneGeometry(2.0f);
     if (type == "Capsule") return createCapsuleGeometry(1.0f, 2.0f, segments);
     if (type == "Sphere") return osgVerse::createEllipsoid(osg::Vec3(), 1.0f, 1.0f, 1.0f, segments);
     if (type == "Cylinder")
@@ -187,15 +195,15 @@ public:
     {
         if (_removingMode)
         {
-            SceneHierarchy::NodeToItemMapper& mapper = _hierarchy->getNodeToItemMap();
-            SceneHierarchy::NodeToItemMapper::iterator it = mapper.find(obj);
-            if (it != mapper.end()) _itemStack.push(it->second.get());
+            TreeView::TreeData* parent = _itemStack.empty() ? NULL : _itemStack.top();
+            TreeView::TreeData* item = _hierarchy->findChildItem(parent, obj);
+            _itemStack.push(item ? item : parent);
         }
         else
         {
             TreeView::TreeData* item =
                 _hierarchy->addItem(_itemStack.top(), obj, false, _maskStack.top());
-            if (item != NULL) _itemStack.push(item);
+            _itemStack.push(item ? item : _itemStack.top());
         }
     }
 
@@ -306,7 +314,10 @@ SceneHierarchy::SceneHierarchy()
 
             newItem.subItems.push_back(createPopupMenu("Light",
                 [&](ImGuiManager*, ImGuiContentHandler*, ImGuiComponentBase* me)
-            { OSG_NOTICE << "TODO: add Light" << std::endl; }));
+            {
+                if (!addLightOperation(_selectedItem.get()))
+                    OSG_WARN << "[SceneHierarchy] Failed adding light" << std::endl;
+            }));
 
             newItem.subItems.push_back(createPopupMenu("Camera",
                 [&](ImGuiManager*, ImGuiContentHandler*, ImGuiComponentBase* me)
@@ -319,7 +330,15 @@ SceneHierarchy::SceneHierarchy()
 
         _popupMenus.push_back(createPopupMenu("Add from ...",
             [&](ImGuiManager*, ImGuiContentHandler*, ImGuiComponentBase* me)
-        { OSG_NOTICE << "TODO: add from ..." << std::endl; }));
+        {
+            std::string file = FileDialog::selectFile(
+                TR("Add from ..."), ".", "*.osgb;*.osgt;*.osg;*.ive;*.osgx;*.gltf;*.glb;*.fbx;*.obj|3D scene files");
+            if (!file.empty())
+            {
+                if (!importOperation(_selectedItem.get(), file))
+                    OSG_WARN << "[SceneHierarchy] Failed importing: " << file << std::endl;
+            }
+        }));
 
         _popupMenus.push_back(createPopupMenu("Remove",
             [&](ImGuiManager*, ImGuiContentHandler*, ImGuiComponentBase* me)
@@ -349,15 +368,24 @@ SceneHierarchy::SceneHierarchy()
 
         _popupMenus.push_back(createPopupMenu("Cut",
             [&](ImGuiManager*, ImGuiContentHandler*, ImGuiComponentBase* me)
-        { OSG_NOTICE << "TODO: cut" << std::endl; }));
+        {
+            if (!cutOperation(_selectedItem.get()))
+                OSG_WARN << "[SceneHierarchy] Failed cutting item" << std::endl;
+        }));
 
         _popupMenus.push_back(createPopupMenu("Copy",
             [&](ImGuiManager*, ImGuiContentHandler*, ImGuiComponentBase* me)
-        { OSG_NOTICE << "TODO: copy" << std::endl; }));
+        {
+            if (!copyOperation(_selectedItem.get(), false))
+                OSG_WARN << "[SceneHierarchy] Failed copying item" << std::endl;
+        }));
 
         _popupMenus.push_back(createPopupMenu("Paste",
             [&](ImGuiManager*, ImGuiContentHandler*, ImGuiComponentBase* me)
-        { OSG_NOTICE << "TODO: paste" << std::endl; }));
+        {
+            if (!pasteOperation(_selectedItem.get()))
+                OSG_WARN << "[SceneHierarchy] Failed pasting item" << std::endl;
+        }));
 
         _popupMenus.push_back(osgVerse::MenuBar::MenuItemData::separator);
 
@@ -379,15 +407,24 @@ SceneHierarchy::SceneHierarchy()
 
         _popupMenus.push_back(createPopupMenu("Hide",
             [&](ImGuiManager*, ImGuiContentHandler*, ImGuiComponentBase* me)
-        { OSG_NOTICE << "TODO: hide" << std::endl; }));
+        {
+            if (!toggleVisibleOperation(_selectedItem.get()))
+                OSG_WARN << "[SceneHierarchy] Failed toggling visibility" << std::endl;
+        }));
 
         _popupMenus.push_back(createPopupMenu("Rename",
             [&](ImGuiManager*, ImGuiContentHandler*, ImGuiComponentBase* me)
-        { OSG_NOTICE << "TODO: rename" << std::endl; }));
+        {
+            if (!requestRenameOperation(_selectedItem.get()))
+                OSG_WARN << "[SceneHierarchy] Failed renaming item" << std::endl;
+        }));
 
         _popupMenus.push_back(createPopupMenu("Share",
             [&](ImGuiManager*, ImGuiContentHandler*, ImGuiComponentBase* me)
-        { OSG_NOTICE << "TODO: share" << std::endl; }));
+        {
+            if (!shareOperation(_selectedItem.get()))
+                OSG_WARN << "[SceneHierarchy] Failed sharing item" << std::endl;
+        }));
     }
 }
 
@@ -405,6 +442,75 @@ void SceneHierarchy::setViewer(osgViewer::View* view, osg::Node* rootNode)
         (rootNode != NULL) ? rootNode : view->getSceneData());
 }
 
+void SceneHierarchy::registerItem(TreeView::TreeData* item, osg::Object* obj)
+{
+    if (!item || !obj) return;
+    std::vector<osg::observer_ptr<TreeView::TreeData>>& list = _nodeToItemMap[obj];
+    for (size_t i = 0; i < list.size();)
+    {
+        if (!list[i].valid()) list.erase(list.begin() + i); else ++i;
+    }
+    for (size_t i = 0; i < list.size(); ++i)
+    {
+        if (list[i].get() == item) return;
+    }
+    list.push_back(item);
+}
+
+void SceneHierarchy::unregisterItem(TreeView::TreeData* item, osg::Object* obj)
+{
+    NodeToItemMapper::iterator itr = _nodeToItemMap.find(obj);
+    if (itr == _nodeToItemMap.end()) return;
+    std::vector<osg::observer_ptr<TreeView::TreeData>>& list = itr->second;
+    for (size_t i = 0; i < list.size();)
+    {
+        if (!list[i].valid() || list[i].get() == item) list.erase(list.begin() + i); else ++i;
+    }
+    if (list.empty()) _nodeToItemMap.erase(itr);
+}
+
+void SceneHierarchy::unregisterSubtree(TreeView::TreeData* item)
+{
+    if (!item) return;
+    osg::Object* obj = getObject(item);
+    if (obj) unregisterItem(item, obj);
+    else  // the object may already be gone; drop the stale observer from any list
+    {
+        for (NodeToItemMapper::iterator itr = _nodeToItemMap.begin();
+             itr != _nodeToItemMap.end();)
+        {
+            std::vector<osg::observer_ptr<TreeView::TreeData>>& list = itr->second;
+            for (size_t i = 0; i < list.size();)
+            {
+                if (!list[i].valid() || list[i].get() == item) list.erase(list.begin() + i); else ++i;
+            }
+            if (list.empty()) _nodeToItemMap.erase(itr++); else ++itr;
+        }
+    }
+    for (size_t i = 0; i < item->children.size(); ++i)
+        unregisterSubtree(item->children[i].get());
+}
+
+void SceneHierarchy::removeTreeSubtree(TreeView::TreeData* parent, TreeView::TreeData* item)
+{
+    if (!parent || !item) return;
+    unregisterSubtree(item);
+    std::vector<osg::ref_ptr<TreeView::TreeData>>::iterator it =
+        std::find(parent->children.begin(), parent->children.end(), item);
+    if (it != parent->children.end()) parent->children.erase(it);
+}
+
+TreeView::TreeData* SceneHierarchy::findChildItem(TreeView::TreeData* parent, osg::Object* obj) const
+{
+    if (!parent || !obj) return NULL;
+    for (size_t i = 0; i < parent->children.size(); ++i)
+    {
+        TreeView::TreeData* child = parent->children[i].get();
+        if (child && getObject(child) == obj) return child;
+    }
+    return NULL;
+}
+
 TreeView::TreeData* SceneHierarchy::addItem(TreeView::TreeData* parent, osg::Object* obj,
                                             bool asSubGraph, unsigned int parentMask)
 {
@@ -412,24 +518,34 @@ TreeView::TreeData* SceneHierarchy::addItem(TreeView::TreeData* parent, osg::Obj
     if (asSubGraph)
     {
         osg::Node* node = dynamic_cast<osg::Node*>(obj);
-        if (node != NULL) { HierarchyCreatingVisitor hv(this, parent, false); node->accept(hv); }
+        if (node != NULL && obj->asDrawable() == NULL)
+        { HierarchyCreatingVisitor hv(this, parent, false); node->accept(hv); }
     }
 
-    NodeToItemMapper::iterator itr = _nodeToItemMap.find(obj);
-    if (itr == _nodeToItemMap.end())
+    // Refreshing a selected item visits the item's own object with the item as parent:
+    // do not create a duplicate child item representing the same object.
+    TreeView::TreeData* treeItem = NULL;
+    if (parent != _sceneTreeData.get() && parent != _camTreeData.get() &&
+        getObject(parent) == obj)
+        treeItem = parent;
+    else
+        treeItem = findChildItem(parent, obj);
+    if (treeItem == NULL)
     {
-        TreeView::TreeData* treeItem = new TreeView::TreeData;
+        treeItem = new TreeView::TreeData;
         treeItem->id = "##node_" + nanoid::generate(8);
         treeItem->tooltip = obj->libraryName() + std::string("::") + obj->className();
-        treeItem->userData = new SceneDataProxy(obj); _nodeToItemMap[obj] = treeItem;
+        treeItem->userData = new SceneDataProxy(obj);
         parent->children.push_back(treeItem);
+        registerItem(treeItem, obj);
     }
-    updateStateInformation(_nodeToItemMap[obj].get(), obj, parentMask);
-    return _nodeToItemMap[obj].get();
+    updateStateInformation(treeItem, obj, parentMask);
+    return treeItem;
 }
 
 void SceneHierarchy::removeUnusedItem(TreeView::TreeData* parent, bool recursively)
 {
+    if (!parent) return;
     for (size_t i = 0; i < parent->children.size();)
     {
         TreeView::TreeData* child = parent->children[i].get();
@@ -438,7 +554,10 @@ void SceneHierarchy::removeUnusedItem(TreeView::TreeData* parent, bool recursive
         {
             SceneDataProxy* proxy = static_cast<SceneDataProxy*>(child->userData.get());
             if (proxy && !proxy->data)  // if data is empty, scene is already deleted
-            { parent->children.erase(parent->children.begin() + i); continue; }
+            {
+                unregisterSubtree(child);
+                parent->children.erase(parent->children.begin() + i); continue;
+            }
         } ++i;
     }
 }
@@ -455,7 +574,13 @@ void SceneHierarchy::refreshItem(TreeView::TreeData* parent)
 TreeView::TreeData* SceneHierarchy::findItem(osg::Object* obj) const
 {
     NodeToItemMapper::const_iterator itr = _nodeToItemMap.find(obj);
-    return (itr != _nodeToItemMap.end()) ? itr->second.get() : NULL;
+    if (itr == _nodeToItemMap.end()) return NULL;
+    const std::vector<osg::observer_ptr<TreeView::TreeData>>& list = itr->second;
+    for (size_t i = 0; i < list.size(); ++i)
+    {
+        if (list[i].valid()) return list[i].get();
+    }
+    return NULL;
 }
 
 void SceneHierarchy::selectItem(TreeView::TreeData* item, bool notify, bool scrollIntoView)
@@ -517,28 +642,28 @@ void SceneHierarchy::setObjectVisible(osg::Object* obj, bool visible)
 
 bool SceneHierarchy::removeItem(TreeView::TreeData* parent, osg::Object* obj, bool asSubGraph)
 {
-    NodeToItemMapper::iterator itr = _nodeToItemMap.find(obj);
     if (!parent) parent = _sceneTreeData.get();
-    if (itr != _nodeToItemMap.end())
+    TreeView::TreeData* current = findChildItem(parent, obj);
+    if (current)
     {
-        TreeView::TreeData* current = itr->second.get();
+        if (asSubGraph)
+        {
+            osg::Node* node = dynamic_cast<osg::Node*>(obj);
+            if (node != NULL && obj->asDrawable() == NULL)
+            { HierarchyCreatingVisitor hv(this, parent, true); node->accept(hv); return true; }
+        }
         std::vector<osg::ref_ptr<TreeView::TreeData>>::iterator childIt =
             std::find(parent->children.begin(), parent->children.end(), current);
         if (childIt != parent->children.end())
         {
-            if (asSubGraph)
-            {
-                osg::Node* node = dynamic_cast<osg::Node*>(obj);
-                if (node != NULL) { HierarchyCreatingVisitor hv(this, parent, true); node->accept(hv); }
-            }
-            else
-                { parent->children.erase(childIt); _nodeToItemMap.erase(obj); }
-            return true;
+            unregisterSubtree(current);
+            parent->children.erase(childIt);
         }
-        else
-            OSG_WARN << "[SceneHierarchy] Item to remove (" << current->name << ") not belong to "
-                     << parent->name << std::endl;
+        return true;
     }
+    else
+        OSG_WARN << "[SceneHierarchy] Item to remove (" << (obj ? obj->getName() : std::string("?"))
+                 << ") not belong to " << parent->name << std::endl;
     return false;
 }
 
@@ -627,29 +752,187 @@ void SceneHierarchy::updateStateInformation(TreeView::TreeData* item, osg::Objec
     }
 }
 
+osg::Object* SceneHierarchy::getObject(TreeView::TreeData* item) const
+{
+    return item ? SceneDataProxy::get<osg::Object*>(item->userData.get()) : NULL;
+}
+
+TreeView::TreeData* SceneHierarchy::getParentItem(TreeView::TreeData* item) const
+{
+    if (!item || !_treeView.valid()) return NULL;
+    std::vector<TreeView::TreeData*> parents = _treeView->findParents(item);
+    return parents.empty() ? NULL : parents[0];
+}
+
+TreeView::TreeData* SceneHierarchy::getSceneRootItem() const
+{
+    if (!_sceneTreeData.valid()) return NULL;
+    osg::Object* rootObj = getObject(_sceneTreeData.get());
+    TreeView::TreeData* item = rootObj ? findItem(rootObj) : NULL;
+    return item ? item : _sceneTreeData.get();
+}
+
+bool SceneHierarchy::addObjectOperation(TreeView::TreeData* targetItem, osg::Object* child,
+                                        bool selectNew)
+{
+    if (!child) return false;
+    if (!targetItem) targetItem = getSceneRootItem();
+    if (!targetItem) targetItem = _sceneTreeData.get();
+    if (!targetItem) return false;
+
+    osg::ref_ptr<osg::Object> childRef = child;
+    osg::Object* targetObj = getObject(targetItem);
+    TreeView::TreeData* parentItem = targetItem;
+    while (parentItem && !targetObj)
+    { parentItem = getParentItem(parentItem); targetObj = getObject(parentItem); }
+    if (!targetObj) return false;
+
+    bool isDrawable = (child->asDrawable() != NULL);
+    if (isDrawable)
+    {
+        osg::Geode* geode = dynamic_cast<osg::Geode*>(targetObj);
+        if (geode == NULL)
+        {
+            // Prefer an existing Geode in the ancestor chain
+            TreeView::TreeData* cur = parentItem;
+            while (cur && geode == NULL)
+            {
+                osg::Object* obj = getObject(cur);
+                geode = dynamic_cast<osg::Geode*>(obj);
+                if (geode) { parentItem = cur; targetObj = obj; break; }
+                cur = getParentItem(cur);
+            }
+            if (geode == NULL)
+            {
+                // No Geode: create one under target or its nearest Group ancestor
+                TreeView::TreeData* groupItem = parentItem; osg::Object* groupObj = targetObj;
+                while (groupItem && dynamic_cast<osg::Group*>(groupObj) == NULL)
+                { groupItem = getParentItem(groupItem); groupObj = getObject(groupItem); }
+                if (!groupItem || groupObj == NULL) return false;
+
+                osg::ref_ptr<osg::Object> geodeObj = _entries["osg"]->create("osg::Geode");
+                geode = dynamic_cast<osg::Geode*>(geodeObj.get());
+                if (!geode) return false;
+                _entries["osg"]->setProperty(geodeObj.get(), "Name", std::string("Geode"));
+                if (!_entries["osg"]->callMethod(groupObj, "addChild", geodeObj.get())) return false;
+                groupItem = addItem(groupItem, geodeObj.get(), true);
+                if (!groupItem) return false;
+                parentItem = groupItem; targetObj = geodeObj.get();
+            }
+        }
+
+        TreeView::TreeData* existing = findChildItem(parentItem, child);
+        if (existing)
+        { if (selectNew) selectItem(existing, true, true); return true; }
+        if (!_entries["osg"]->callMethod(geode, "addDrawable", child)) return false;
+        TreeView::TreeData* newItem = addItem(parentItem, child, false);
+        if (newItem && selectNew) selectItem(newItem, true, true);
+        return true;
+    }
+    else
+    {
+        // Regular node: attach to the nearest non-Geode Group ancestor (or target itself)
+        TreeView::TreeData* cur = parentItem; osg::Object* curObj = targetObj;
+        osg::Group* group = NULL;
+        while (cur)
+        {
+            if (dynamic_cast<osg::Group*>(curObj) != NULL &&
+                dynamic_cast<osg::Geode*>(curObj) == NULL)
+            { group = static_cast<osg::Group*>(curObj); parentItem = cur; break; }
+            cur = getParentItem(cur); curObj = getObject(cur);
+        }
+        if (group == NULL) return false;
+
+        TreeView::TreeData* existing = findChildItem(parentItem, child);
+        if (existing)
+        { if (selectNew) selectItem(existing, true, true); return true; }
+        if (!_entries["osg"]->callMethod(group, "addChild", child)) return false;
+        TreeView::TreeData* newItem = addItem(parentItem, child, true);
+        if (newItem && selectNew) selectItem(newItem, true, true);
+        return true;
+    }
+}
+
 bool SceneHierarchy::addOperation(TreeView::TreeData* item, const std::string& childType)
 {
-    if (!item || !item->userData.valid()) return false;
-    osg::ref_ptr<osg::Object> parent = SceneDataProxy::get<osg::Object*>(item->userData.get());
+    if (!_entries["osg"].valid()) return false;
     osg::ref_ptr<osg::Object> child = _entries["osg"]->create(childType);
-    if (!parent.valid() || !child.valid()) return false;
+    if (!child.valid()) return false;
 
-    bool finished = _entries["osg"]->callMethod(parent.get(), "addChild", child.get());
-    if (finished) addItem(item, child.get(), true);
-    return finished;
+    std::string name = childType;
+    std::string::size_type sep = name.find("::");
+    if (sep != std::string::npos) name = name.substr(sep + 2);
+    if (!name.empty()) _entries["osg"]->setProperty(child.get(), "Name", name);
+    return addObjectOperation(item ? item : getSceneRootItem(), child.get(), true);
+}
+
+bool SceneHierarchy::addLightOperation(TreeView::TreeData* item)
+{
+    if (!_entries["osg"].valid()) return false;
+    if (_entries.find("osgVerse") == _entries.end())
+        _entries["osgVerse"] = new LibraryEntry("osgVerse");
+    LibraryEntry* verseEntry = _entries["osgVerse"].get();
+
+    osg::ref_ptr<osg::Object> geodeObj = _entries["osg"]->create("osg::Geode");
+    osg::ref_ptr<osg::Object> lightObj = verseEntry ? verseEntry->create("LightDrawable") : NULL;
+    if (!geodeObj.valid() || !lightObj.valid())
+    {
+        OSG_WARN << "[SceneHierarchy] Failed creating LightDrawable, check osgVerse wrappers"
+                 << std::endl;
+        return false;
+    }
+
+    verseEntry->setProperty(lightObj.get(), "Name", std::string("Light"));
+    verseEntry->setProperty(lightObj.get(), "Directional", false);
+    verseEntry->setProperty(lightObj.get(), "Position", osg::Vec3(0.0f, 0.0f, 5.0f));
+    verseEntry->setProperty(lightObj.get(), "Direction", osg::Vec3(0.02f, 0.1f, -1.0f));
+    verseEntry->setProperty(lightObj.get(), "Range", 20.0f);
+    _entries["osg"]->setProperty(geodeObj.get(), "Name", std::string("Light"));
+    if (!_entries["osg"]->callMethod(geodeObj.get(), "addDrawable", lightObj.get())) return false;
+    return addObjectOperation(item ? item : getSceneRootItem(), geodeObj.get(), true);
+}
+
+bool SceneHierarchy::addNodeOperation(TreeView::TreeData* item, osg::Node* node)
+{
+    return addObjectOperation(item ? item : getSceneRootItem(), node, true);
+}
+
+bool SceneHierarchy::importOperation(TreeView::TreeData* item, const std::string& fileName)
+{
+    if (fileName.empty()) return false;
+    osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(fileName);
+    if (!node.valid())
+    {
+        OSG_WARN << "[SceneHierarchy] Failed loading node file: " << fileName << std::endl;
+        return false;
+    }
+    return addNodeOperation(item ? item : getSceneRootItem(), node.get());
+}
+
+bool SceneHierarchy::clearOperation()
+{
+    TreeView::TreeData* rootItem = getSceneRootItem();
+    if (!rootItem) return false;
+    clearSelection(true);
+
+    std::vector<osg::ref_ptr<TreeView::TreeData>> children = rootItem->children;
+    bool finishedAny = false;
+    for (size_t i = 0; i < children.size(); ++i)
+        finishedAny = removeOperation(children[i].get()) || finishedAny;
+    _hiddenMasks.clear();
+    return finishedAny || children.empty();
 }
 
 bool SceneHierarchy::removeOperation(TreeView::TreeData* subItem)
 {
-    osg::ref_ptr<osg::Object> child = SceneDataProxy::get<osg::Object*>(
-        subItem ? subItem->userData.get() : NULL);
-    if (!child.valid()) return false;
+    osg::ref_ptr<osg::Object> child = getObject(subItem);
+    if (!child.valid() || !_treeView.valid()) return false;
 
     bool selected = (subItem == _selectedItem.get()), finishedAny = false;
     std::vector<TreeView::TreeData*> parents = _treeView->findParents(subItem);
     for (size_t i = 0; i < parents.size(); ++i)
     {
-        osg::ref_ptr<osg::Object> parent = SceneDataProxy::get<osg::Object*>(parents[i]->userData.get());
+        osg::ref_ptr<osg::Object> parent = getObject(parents[i]);
         if (!parent.valid()) continue;  // invalid parent: skip instead of passing NULL to the serializer
 
         bool finished = false;
@@ -665,22 +948,254 @@ bool SceneHierarchy::removeOperation(TreeView::TreeData* subItem)
     // otherwise the properties panel would dereference a dangling object next frame.
     if (finishedAny)
     {
+        _hiddenMasks.erase(child.get());
         osg::Object* selObj = _selectedItem.valid() ? getObject(_selectedItem.get()) : NULL;
         if (selected || selObj == NULL) clearSelection(true);
     }
     return finishedAny;
 }
 
-osg::Object* SceneHierarchy::getObject(TreeView::TreeData* item) const
+bool SceneHierarchy::serializeObject(osg::Object* obj, std::string& data, bool& isNode)
 {
-    return item ? SceneDataProxy::get<osg::Object*>(item->userData.get()) : NULL;
+    if (!obj) return false;
+    osgDB::ReaderWriter* rw = osgDB::Registry::instance()->getReaderWriterForExtension("osgb");
+    if (!rw) rw = osgDB::Registry::instance()->getReaderWriterForExtension("osgt");
+    if (!rw)
+    {
+        OSG_WARN << "[SceneHierarchy] No OSG serializer plugin found for clipboard" << std::endl;
+        return false;
+    }
+
+    osg::ref_ptr<osgDB::Options> option = new osgDB::Options;
+    option->setPluginStringData("fileType", "Binary");
+    isNode = (obj->asNode() != NULL && obj->asDrawable() == NULL);
+    std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
+    osgDB::ReaderWriter::WriteResult result;
+    if (isNode)
+        result = rw->writeNode(*static_cast<osg::Node*>(obj), stream, option.get());
+    else
+        result = rw->writeObject(*obj, stream, option.get());
+    if (!result.success())
+    {
+        OSG_WARN << "[SceneHierarchy] Failed serializing object (status "
+                 << (int)result.status() << "): " << result.message() << std::endl;
+        return false;
+    }
+    data = stream.str();
+    return !data.empty();
 }
 
-TreeView::TreeData* SceneHierarchy::getParentItem(TreeView::TreeData* item) const
+osg::Object* SceneHierarchy::deserializeObject(const std::string& data, bool isNode)
 {
-    if (!item || !_treeView.valid()) return NULL;
-    std::vector<TreeView::TreeData*> parents = _treeView->findParents(item);
-    return parents.empty() ? NULL : parents[0];
+    if (data.empty()) return NULL;
+    osgDB::ReaderWriter* rw = osgDB::Registry::instance()->getReaderWriterForExtension("osgb");
+    if (!rw) rw = osgDB::Registry::instance()->getReaderWriterForExtension("osgt");
+    if (!rw) return NULL;
+
+    osg::ref_ptr<osgDB::Options> option = new osgDB::Options;
+    option->setPluginStringData("fileType", "Binary");
+    std::stringstream stream(data, std::ios::in | std::ios::binary);
+    osgDB::ReaderWriter::ReadResult result;
+    if (isNode) result = rw->readNode(stream, option.get());
+    else result = rw->readObject(stream, option.get());
+    if (!result.success())
+    {
+        OSG_WARN << "[SceneHierarchy] Failed deserializing object (status "
+                 << (int)result.status() << "): " << result.message() << std::endl;
+        return NULL;
+    }
+    return result.takeObject();
+}
+
+bool SceneHierarchy::copyOperation(TreeView::TreeData* item, bool asShare)
+{
+    osg::ref_ptr<osg::Object> obj = getObject(item);
+    if (!obj.valid()) return false;
+    if (asShare)
+    {
+        _sharedClipboard = obj; _clipboardData.clear(); _clipboardIsNode = false;
+        return true;
+    }
+
+    std::string data; bool isNode = false;
+    if (!serializeObject(obj.get(), data, isNode)) return false;
+    _clipboardData = data; _clipboardIsNode = isNode; _sharedClipboard = NULL;
+    return true;
+}
+
+bool SceneHierarchy::cutOperation(TreeView::TreeData* item)
+{
+    if (!copyOperation(item, false)) return false;
+    return removeOperation(item);
+}
+
+bool SceneHierarchy::pasteOperation(TreeView::TreeData* item)
+{
+    osg::ref_ptr<osg::Object> child;
+    if (_sharedClipboard.valid()) child = _sharedClipboard;
+    else if (!_clipboardData.empty())
+        child = deserializeObject(_clipboardData, _clipboardIsNode);
+    if (!child.valid()) return false;
+
+    TreeView::TreeData* target = item ? item : getSceneRootItem();
+    return addObjectOperation(target, child.get(), true);
+}
+
+bool SceneHierarchy::hasClipboard() const
+{ return _sharedClipboard.valid() || !_clipboardData.empty(); }
+
+bool SceneHierarchy::unshareOperation(TreeView::TreeData* item)
+{
+    osg::ref_ptr<osg::Object> obj = getObject(item);
+    if (!obj.valid()) return false;
+    osg::ref_ptr<TreeView::TreeData> keepAlive = item;
+
+    // Only make sense for an object referenced by more than one tree item/parent
+    size_t itemCount = 0;
+    NodeToItemMapper::iterator mapIt = _nodeToItemMap.find(obj.get());
+    if (mapIt != _nodeToItemMap.end())
+    {
+        for (size_t i = 0; i < mapIt->second.size(); ++i)
+            if (mapIt->second[i].valid()) itemCount++;
+    }
+    if (itemCount <= 1) return false;
+
+    std::string data; bool isNode = false;
+    if (!serializeObject(obj.get(), data, isNode)) return false;
+    osg::ref_ptr<osg::Object> clone = deserializeObject(data, isNode);
+    if (!clone.valid()) return false;
+
+    TreeView::TreeData* parentItem = getParentItem(item);
+    osg::ref_ptr<osg::Object> parentObj = getObject(parentItem);
+    if (!parentObj.valid()) return false;
+
+    bool replaced = false, serializedParents = false;
+    osg::Parameters inArgs, outArgs;
+    osg::Geode* geode = dynamic_cast<osg::Geode*>(parentObj.get());
+    osg::Group* group = dynamic_cast<osg::Group*>(parentObj.get());
+    if (geode && obj->asDrawable() != NULL)
+    {
+        for (unsigned int i = 0; i < geode->getNumDrawables(); ++i)
+        {
+            if (geode->getDrawable(i) == obj.get())
+            {
+                inArgs.push_back(new osg::UIntValueObject(i)); inArgs.push_back(clone.get());
+                serializedParents = _entries["osg"]->callMethod(
+                    parentObj.get(), "setDrawable", inArgs, outArgs);
+                replaced = serializedParents; break;
+            }
+        }
+    }
+    if (!replaced && group)
+    {
+        inArgs.clear(); outArgs.clear();
+        for (unsigned int i = 0; i < group->getNumChildren(); ++i)
+        {
+            if (group->getChild(i) == obj.get())
+            {
+                inArgs.push_back(new osg::UIntValueObject(i)); inArgs.push_back(clone.get());
+                serializedParents = _entries["osg"]->callMethod(
+                    parentObj.get(), "setChild", inArgs, outArgs);
+                replaced = serializedParents; break;
+            }
+        }
+    }
+
+    if (replaced && parentItem)
+    {
+        removeTreeSubtree(parentItem, item);
+        TreeView::TreeData* newItem = addItem(parentItem, clone.get(), true);
+        if (newItem) selectItem(newItem, true, true);
+        return newItem != NULL;
+    }
+    return false;
+}
+
+bool SceneHierarchy::renameOperation(TreeView::TreeData* item, const std::string& newName)
+{
+    osg::ref_ptr<osg::Object> obj = getObject(item);
+    if (!obj.valid() || !_entries["osg"].valid()) return false;
+    if (!_entries["osg"]->setProperty(obj.get(), "Name", newName)) return false;
+    updateStateInformation(item, obj.get(), 0xffffffff);
+    return true;
+}
+
+bool SceneHierarchy::requestRenameOperation(TreeView::TreeData* item)
+{
+    osg::ref_ptr<osg::Object> obj = getObject(item);
+    if (!obj.valid() || !item) return false;
+
+    std::string id = item->id, oldName = obj->getName();
+    std::string dialogName = "RenameNodeDialog" + _postfix;
+    ImGuiComponentBase::registerInputDialog(
+        [this, id](const std::string& value, bool confirmed)
+        {
+            if (!confirmed) return;
+            TreeView::TreeData* target = _treeView.valid() ? _treeView->findByID(id) : NULL;
+            if (target) renameOperation(target, value);
+        },
+        dialogName, TR("Rename Node"), oldName, true, TR("OK"), TR("Cancel"));
+    return true;
+}
+
+bool SceneHierarchy::setVisibleOperation(TreeView::TreeData* item, bool visible)
+{
+    osg::ref_ptr<osg::Object> obj = getObject(item);
+    if (!obj.valid()) return false;
+    setObjectVisible(obj.get(), visible);
+    updateStateInformation(item, obj.get(), visible ? 0xffffffff : 0);
+    if (_visAction) _visAction(_treeView.get(), item, visible);
+    return true;
+}
+
+bool SceneHierarchy::toggleVisibleOperation(TreeView::TreeData* item)
+{
+    osg::ref_ptr<osg::Object> obj = getObject(item);
+    if (!obj.valid()) return false;
+    osg::Node* node = obj->asNode();
+    osg::Drawable* drawable = obj->asDrawable();
+    unsigned int mask = node ? node->getNodeMask() : (drawable ? drawable->getNodeMask() : 1);
+    return setVisibleOperation(item, mask == 0);
+}
+
+TreeView::TreeData* SceneHierarchy::findItemByName(const std::string& name) const
+{
+    std::string query = name;
+    query.erase(std::remove_if(query.begin(), query.end(),
+                               [](char c) { return std::isspace((unsigned char)c) != 0; }),
+                query.end());
+    std::transform(query.begin(), query.end(), query.begin(),
+                   [](char c) { return (char)std::tolower((unsigned char)c); });
+    if (query.empty()) return NULL;
+
+    struct Finder
+    {
+        const SceneHierarchy* self; const std::string* query;
+        TreeView::TreeData* find(TreeView::TreeData* parent) const
+        {
+            if (!parent) return NULL;
+            for (size_t i = 0; i < parent->children.size(); ++i)
+            {
+                TreeView::TreeData* child = parent->children[i].get();
+                osg::Object* obj = self->getItemObject(child);
+                if (obj)
+                {
+                    std::string n = obj->getName().empty() ? obj->className() : obj->getName();
+                    n.erase(std::remove_if(n.begin(), n.end(),
+                                           [](char c) { return std::isspace((unsigned char)c) != 0; }),
+                            n.end());
+                    std::transform(n.begin(), n.end(), n.begin(),
+                                   [](char c) { return (char)std::tolower((unsigned char)c); });
+                    if (n.find(*query) != std::string::npos) return child;
+                }
+                TreeView::TreeData* found = find(child);
+                if (found) return found;
+            }
+            return NULL;
+        }
+    };
+    Finder finder = { this, &query };
+    return finder.find(_sceneTreeData.get());
 }
 
 bool SceneHierarchy::moveOperation(TreeView::TreeData* item, bool moveUp)
@@ -728,36 +1243,9 @@ bool SceneHierarchy::moveOperation(TreeView::TreeData* item, bool moveUp)
 
 bool SceneHierarchy::addGeometryOperation(TreeView::TreeData* item, const std::string& primitive)
 {
-    osg::ref_ptr<osg::Object> target = item ? getObject(item) : NULL; if (!target.valid()) return false;
     osg::ref_ptr<osg::Geometry> geometry = createPrimitiveGeometry(primitive);
     if (!geometry.valid()) return false;
-
-    // Find the Geode that will hold the new geometry; create one (under a group) if needed
-    osg::ref_ptr<osg::Object> geodeOwner; osg::ref_ptr<osg::Geode> geode;
-    if (dynamic_cast<osg::Geode*>(target.get()) != NULL)
-        geode = static_cast<osg::Geode*>(target.get());
-    else if (dynamic_cast<osg::Group*>(target.get()) != NULL)
-        geodeOwner = target;
-    else  // target is a drawable: attach to its parent's Geode/Group
-    {
-        osg::Object* parentObj = getObject(getParentItem(item));
-        if (dynamic_cast<osg::Geode*>(parentObj) != NULL)
-            geode = static_cast<osg::Geode*>(parentObj);
-        else if (parentObj && dynamic_cast<osg::Group*>(parentObj) != NULL)
-            geodeOwner = parentObj;
-    }
-
-    if (!geode.valid())
-    {
-        if (!geodeOwner.valid()) return false;
-        osg::ref_ptr<osg::Object> newGeode = _entries["osg"]->create("osg::Geode");
-        geode = dynamic_cast<osg::Geode*>(newGeode.get());
-        if (!geode || !_entries["osg"]->callMethod(geodeOwner.get(), "addChild", geode.get()))
-            return false;
-        addItem(findItem(geodeOwner.get()), geode.get(), true);
-    }
-
-    if (!_entries["osg"]->callMethod(geode.get(), "addDrawable", geometry.get())) return false;
-    addItem(findItem(geode.get()), geometry.get(), false);
-    return true;
+    if (_entries["osg"].valid())
+        _entries["osg"]->setProperty(geometry.get(), "Name", primitive);
+    return addObjectOperation(item ? item : getSceneRootItem(), geometry.get(), true);
 }

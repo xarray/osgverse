@@ -4,6 +4,7 @@
 #include <osg/io_utils>
 #include <osg/MatrixTransform>
 #include <osg/NodeVisitor>
+#include <osg/PolygonMode>
 #include <osgDB/ConvertUTF>
 
 #include <VerseCommon.h>
@@ -12,6 +13,7 @@
 #include <ui/SceneHierarchy.h>
 #include <ui/SceneNavigation.h>
 #include <ui/SerializerInterface.h>
+#include <ui/Utilities.h>
 #include <pipeline/SkyBox.h>
 #include <pipeline/NodeSelector.h>
 #include <pipeline/Pipeline.h>
@@ -101,12 +103,40 @@ public:
     osgVerse::SceneHierarchy* getHierarchyData() { return _hierarchyData.get(); }
     osgVerse::SceneNavigation* getNavigationData() { return _navigationData.get(); }
 
+    // Scene file and editing operations shared by the menu bar and hierarchy popup
+    void newScene();
+    bool openScene(const std::string& file);
+    bool saveScene(const std::string& file);
+    bool saveSceneAs();
+    void importScene();
+    void addNodeOfType(const std::string& type);
+    void addGeometryOfType(const std::string& primitive);
+    void addLight();
+    void removeSelectedNode();
+    void renameSelectedNode();
+    void setSelectedVisible(bool visible);
+    void copySelected(bool asShare);
+    void cutSelected();
+    void pasteClipboard();
+    void unshareSelected();
+    void findNode();
+    void changeView(int viewType);  // 0: perspective, 1: top, 2: front, 3: left
+    void toggleWireframe(bool wireframe);
+    void toggleFullScreen();
+    void setLayoutPreset(int preset);  // 0: default, 1: tall, 2: clean
+    void addRecentFile(const std::string& file);
+    void updateRecentMenu();
+    void setMenuItemChecked(const std::string& name, bool checked);
+
     virtual void runInternal(osgVerse::ImGuiManager* mgr);
 
 protected:
     void createEditorMenu1();
     void createEditorMenu2();
     void createEditorMenu3();
+    std::string defaultDialogDirectory() const;
+    void notifyError(const std::string& title, const std::string& message);
+    void notifyInfo(const std::string& title, const std::string& message);
 
     osg::ref_ptr<osgVerse::MainMenuBar> _mainMenu;
     osg::ref_ptr<osgVerse::Window> _hierarchy, _properties, _navigation;
@@ -116,6 +146,10 @@ protected:
     osg::ref_ptr<osgVerse::LibraryEntry> _entry;
     std::vector<osg::ref_ptr<osgVerse::SerializerBaseItem>> _interfaces;
     unsigned int _uiFrameNumber;
+    std::string _currentSceneFile, _workspaceDir;
+    std::vector<std::string> _recentFiles;
+    osg::Vec3d _homeEye, _homeCenter, _homeUp;
+    bool _hasHome, _wireframe;
 };
 
 struct GlobalData

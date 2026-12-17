@@ -58,6 +58,7 @@ namespace osgVerse
                                     const std::string&, bool)> ActionCallback3;
         typedef std::function<void (const std::string&)> FileDialogCallback;
         typedef std::function<void (bool)> ConfirmDialogCallback;
+        typedef std::function<void (const std::string&, bool)> InputDialogCallback;
         
         virtual bool show(ImGuiManager* mgr, ImGuiContentHandler* content) = 0;
         virtual void showEnd() { /* nothing to do by default */ }
@@ -83,6 +84,14 @@ namespace osgVerse
             const std::string& btn0 = "OK", const std::string& btn1 = "");
         static bool showConfirmDialog(bool& result);
 
+        /** Register a modal/non-modal single line text input dialog. The callback receives the
+            edited text and true when confirmed, or an empty string and false when cancelled. */
+        static void registerInputDialog(
+            InputDialogCallback cb, const std::string& name, const std::string& title,
+            const std::string& defaultText = "", bool modal = true,
+            const std::string& btn0 = "OK", const std::string& btn1 = "Cancel");
+        static bool showInputDialog(bool& confirmed);
+
         /** Register a non-modal floating window, which will be shown at each frame
             until it is closed by the user (isOpen == false) */
         static void registerFloatingWindow(Window* w);
@@ -92,6 +101,12 @@ namespace osgVerse
             std::string name, title, btn0, btn1; bool modal, init;
             ConfirmDialogCallback callback;
         } s_confirmDialogRunner;
+        static struct InputDialogData
+        {
+            std::string name, title, btn0, btn1, value;
+            bool modal, init;
+            InputDialogCallback callback;
+        } s_inputDialogRunner;
     };
 
     struct Window : public ImGuiComponentBase
@@ -144,6 +159,26 @@ namespace osgVerse
         virtual bool show(ImGuiManager* mgr, ImGuiContentHandler* content);
         ImageButton(const std::string& n)
             : name(n), uv1(1.0f, 1.0f), imageOnly(false), callback(ActionCallback()) {}
+    };
+
+    /** A floating image viewer dialog with zoom controls and an optional replace action.
+        'imageName' refers to a texture registered with ImGuiManager::setGuiTexture() */
+    struct ImageViewerWindow : public Window
+    {
+        std::string imageName;
+        osg::Vec2 imageSize;
+        float zoom; bool fitToWindow;
+        ActionCallback replaceCallback;
+
+        virtual bool show(ImGuiManager* mgr, ImGuiContentHandler* content);
+        ImageViewerWindow(const std::string& n)
+            : Window(n), imageSize(0.0f, 0.0f), zoom(1.0f), fitToWindow(true),
+              replaceCallback(ActionCallback())
+        {
+            absolutePosSize = true; alpha = 0.97f;
+            pos = osg::Vec2(160.0f, 120.0f); size = osg::Vec2(720.0f, 560.0f);
+            flags = ImGuiWindowFlags_NoCollapse;
+        }
     };
 
     struct CheckBox : public ImGuiComponentBase
