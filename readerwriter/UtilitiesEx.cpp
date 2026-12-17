@@ -1043,13 +1043,14 @@ namespace
 
     struct GlobalNodeOptimizer : public InitParameters::NodeOptimizerBase
     {
-        bool toRemoveFixedFunc, toCreateTangent, toMergeGeode, toOptimize;
+        bool toRemoveFixedFunc, toCreateTangent, toMergeGeode, toOptimize, toShareTextures;
         GlobalNodeOptimizer(int flags)
         {
             toRemoveFixedFunc = (flags & FixedFunctionRemoval) != 0;
             toCreateTangent = (flags & TangentCreation) != 0;
             toMergeGeode = (flags & GeodeMerging) != 0;
             toOptimize = (flags & ClassicOptimizing) != 0;
+            toShareTextures = (flags & SharingTextures) != 0;
         }
 
         virtual void removeFixedFunctionData(osg::Node& node)
@@ -1068,6 +1069,34 @@ namespace
         {
             if (toOptimize) { osgUtil::Optimizer opt; opt.optimize(&node); }
             if (toMergeGeode) { MergeGeomVisitor mgv; node.accept(mgv); }
+        }
+
+        virtual void shareTextures(osg::Node& node)
+        {
+            if (!toShareTextures) return;
+            osgVerse::ResourceManager::instance()->shareNodeResources(node,
+                osgVerse::ResourceManager::SHARE_IMAGES | osgVerse::ResourceManager::SHARE_TEXTURES);
+        }
+
+        virtual void shareBuffers(osg::Node& node)
+        {
+            osgVerse::ResourceManager::instance()->shareNodeResources(
+                node, osgVerse::ResourceManager::SHARE_BUFFERS);
+        }
+
+        virtual void shareShaders(osg::Node& node)
+        {
+            osgVerse::ResourceManager::instance()->shareNodeResources(
+                node, osgVerse::ResourceManager::SHARE_SHADERS);
+        }
+
+        virtual void shareResources(osg::Node& node, bool textures, bool buffers, bool shaders)
+        {
+            unsigned int options = 0;
+            if (textures) options |= osgVerse::ResourceManager::SHARE_IMAGES | osgVerse::ResourceManager::SHARE_TEXTURES;
+            if (buffers) options |= osgVerse::ResourceManager::SHARE_BUFFERS;
+            if (shaders) options |= osgVerse::ResourceManager::SHARE_SHADERS;
+            if (options != 0) osgVerse::ResourceManager::instance()->shareNodeResources(node, options);
         }
     };
 

@@ -350,6 +350,20 @@ namespace osgVerse
             virtual void removeFixedFunctionData(osg::Node& node) = 0;
             virtual void createTangentArray(osg::Node& node) = 0;
             virtual void mergeMultipleGeometries(osg::Node& node) = 0;
+
+            /** Share loaded resources through ResourceManager. shareTextures() is called
+                automatically after reading a node when the SharingTextures flag is set;
+                shareBuffers()/shareShaders()/shareResources() can be called explicitly to
+                force sharing buffers and shaders in an already loaded scene graph. */
+            virtual void shareTextures(osg::Node& node) {}
+            virtual void shareBuffers(osg::Node& node) {}
+            virtual void shareShaders(osg::Node& node) {}
+            virtual void shareResources(osg::Node& node, bool textures, bool buffers, bool shaders)
+            {
+                if (textures) shareTextures(node);
+                if (buffers) shareBuffers(node);
+                if (shaders) shareShaders(node);
+            }
         };
 
         // Used for sorting read gaussian splatting objects

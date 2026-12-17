@@ -753,8 +753,12 @@ namespace osgVerse
         /** Get hash of a buffer object */
         static unsigned long long getBuffer(osg::BufferData& buffer);
 
-        /** Get hash of a shader object */
+        /** Get hash of a shader object (type and source/binary are included) */
         static unsigned long long getShader(osg::Shader& shader);
+
+        /** Get hash of a texture object (state parameters and images are included;
+            includeImageData=false gives a cheap layout hash with file names/metadata) */
+        static unsigned long long getTexture(osg::Texture& texture, bool includeImageData = true);
     };
 #endif
 

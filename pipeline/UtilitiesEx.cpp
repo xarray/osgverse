@@ -63,12 +63,24 @@ unsigned long long Hash::getImage(osg::Image& image)
 {
     unsigned int allSize = image.getTotalDataSize(), numMipmaps = image.getNumMipmapLevels();
     XXH64_state_t* state = (XXH64_state_t*)startStream();
-    XXH64_update(state, image.data(), image.getTotalSizeInBytes());
-    for (unsigned int j = 1; j < numMipmaps; ++j)
+    int meta[8] = { image.s(), image.t(), image.r(), (int)image.getPixelFormat(),
+                    (int)image.getDataType(), (int)image.getInternalTextureFormat(),
+                    (int)numMipmaps, (int)allSize };
+    XXH64_update(state, (const char*)meta, sizeof(meta));
+    if (image.data() && allSize > 0)
     {
-        unsigned int size = (j < numMipmaps - 1 ? image.getMipmapOffset(j + 1) : allSize)
-                          - image.getMipmapOffset(j);
-        XXH64_update(state, image.getMipmapData(j), size);
+        if (numMipmaps <= 1)
+            XXH64_update(state, image.data(), image.getTotalSizeInBytes());
+        else
+        {
+            for (unsigned int j = 0; j < numMipmaps; ++j)
+            {
+                unsigned int offset = image.getMipmapOffset(j);
+                unsigned int next = (j + 1 < numMipmaps) ? image.getMipmapOffset(j + 1) : allSize;
+                if (next > offset)
+                    XXH64_update(state, image.getMipmapData(j), next - offset);
+            }
+        }
     }
     XXH64_hash_t v = XXH64_digest(state);
     XXH64_freeState(state); return v;
@@ -77,7 +89,24 @@ unsigned long long Hash::getImage(osg::Image& image)
 unsigned long long Hash::getBuffer(osg::BufferData& buffer)
 {
     XXH64_state_t* state = (XXH64_state_t*)startStream();
-    XXH64_update(state, buffer.getDataPointer(), buffer.getTotalDataSize());
+    std::string cls = buffer.libraryName(); cls += ":"; cls += buffer.className();
+    XXH64_update(state, cls.data(), cls.size());
+    unsigned int allSize = buffer.getTotalDataSize();
+    const osg::Array* array = buffer.asArray();
+    const osg::PrimitiveSet* primitive = buffer.asPrimitiveSet();
+    int meta[8] = {
+        (int)allSize,
+        array ? (int)array->getType() : -1,
+        array ? (int)array->getDataSize() : -1,
+        array ? (int)array->getBinding() : -1,
+        array ? ((array->getNormalize() ? 1 : 0) | (array->getPreserveDataType() ? 2 : 0)) : -1,
+        primitive ? (int)primitive->getType() : -1,
+        primitive ? (int)primitive->getMode() : -1,
+        primitive ? primitive->getNumInstances() : -1,
+    };
+    XXH64_update(state, (const char*)meta, sizeof(meta));
+    if (buffer.getDataPointer() && allSize > 0)
+        XXH64_update(state, buffer.getDataPointer(), allSize);
     XXH64_hash_t v = XXH64_digest(state);
     XXH64_freeState(state); return v;
 }
@@ -85,15 +114,72 @@ unsigned long long Hash::getBuffer(osg::BufferData& buffer)
 unsigned long long Hash::getShader(osg::Shader& shader)
 {
     XXH64_state_t* state = (XXH64_state_t*)startStream();
+    int type = (int)shader.getType();
+    XXH64_update(state, (const char*)&type, sizeof(type));
     if (shader.getShaderBinary())
     {
         osg::ShaderBinary* bin = shader.getShaderBinary();
+        int size = bin->getSize();
+        XXH64_update(state, (const char*)&size, sizeof(size));
         XXH64_update(state, bin->getData(), bin->getSize());
     }
     else
     {
         const std::string& src = shader.getShaderSource();
         XXH64_update(state, src.data(), src.size());
+    }
+    XXH64_hash_t v = XXH64_digest(state);
+    XXH64_freeState(state); return v;
+}
+
+unsigned long long Hash::getTexture(osg::Texture& texture, bool includeImageData)
+{
+    XXH64_state_t* state = (XXH64_state_t*)startStream();
+    std::string cls = texture.libraryName(); cls += ":"; cls += texture.className();
+    XXH64_update(state, cls.data(), cls.size());
+    int meta[16] = {
+        (int)texture.getTextureTarget(),
+        (int)texture.getWrap(osg::Texture::WRAP_S),
+        (int)texture.getWrap(osg::Texture::WRAP_T),
+        (int)texture.getWrap(osg::Texture::WRAP_R),
+        (int)texture.getFilter(osg::Texture::MIN_FILTER),
+        (int)texture.getFilter(osg::Texture::MAG_FILTER),
+        texture.getBorderWidth(),
+        (int)texture.getInternalFormatMode(),
+        (int)texture.getSourceFormat(),
+        (int)texture.getSourceType(),
+        (int)texture.getUnRefImageDataAfterApply(),
+        (int)texture.getResizeNonPowerOfTwoHint(),
+        (int)texture.getUseHardwareMipMapGeneration(),
+        (int)texture.getNumImages(),
+        0, 0
+    };
+    XXH64_update(state, (const char*)meta, sizeof(meta));
+    osg::Vec4d border = texture.getBorderColor();
+    double borderData[4] = { border.x(), border.y(), border.z(), border.w() };
+    XXH64_update(state, (const char*)borderData, sizeof(borderData));
+    float values[4] = { texture.getMaxAnisotropy(), texture.getMinLOD(),
+                        texture.getMaxLOD(), texture.getLODBias() };
+    XXH64_update(state, (const char*)values, sizeof(values));
+    osg::Vec4i swizzle = texture.getSwizzle();
+    int swizzleData[4] = { swizzle.x(), swizzle.y(), swizzle.z(), swizzle.w() };
+    XXH64_update(state, (const char*)swizzleData, sizeof(swizzleData));
+
+    for (unsigned int i = 0; i < texture.getNumImages(); ++i)
+    {
+        osg::Image* image = texture.getImage(i);
+        int hasImage = image ? 1 : 0;
+        XXH64_update(state, (const char*)&hasImage, sizeof(hasImage));
+        if (!image) continue;
+        int imgMeta[8] = { image->s(), image->t(), image->r(), (int)image->getPixelFormat(),
+                           (int)image->getDataType(), (int)image->getInternalTextureFormat(),
+                           (int)image->getNumMipmapLevels(), (int)image->getTotalDataSize() };
+        XXH64_update(state, (const char*)imgMeta, sizeof(imgMeta));
+        if (includeImageData && image->data() && image->getTotalDataSize() > 0)
+        {
+            unsigned long long imageHash = getImage(*image);
+            XXH64_update(state, (const char*)&imageHash, sizeof(imageHash));
+        }
     }
     XXH64_hash_t v = XXH64_digest(state);
     XXH64_freeState(state); return v;

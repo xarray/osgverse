@@ -242,6 +242,9 @@ osgDB::ReaderWriter::ReadResult GlobalReadFileCallback::readNode(const std::stri
         {
             nodeOptimizer->removeFixedFunctionData(*resultNode);
             nodeOptimizer->createTangentArray(*resultNode);
+            // Share textures/images before merging so duplicated materials of the new scene
+            // reuse existing GPU textures (no-op unless SharingTextures is enabled)
+            nodeOptimizer->shareTextures(*resultNode);
             nodeOptimizer->mergeMultipleGeometries(*resultNode);
         }
         if (gaussianSorter.valid())
