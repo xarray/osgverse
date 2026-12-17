@@ -2,7 +2,7 @@
 
 本文档说明 osgVerse 的 `osgdb_bim` 插件（基于 `helpers/bim_reader` 子模块）如何把
 IFC / NWC / NWD / NWF / RVT / RFA / DWG / DXF / SVF / SketchUp SKP 等数据读成可渲染的 OSG 场景，如何通过
-`UserData` 完整保留并查询 BIM 属性，以及如何把场景写回 DXF / GLB / IFC4 / DWG（pre-R13）/ SKP（VFF）。
+`UserData` 完整保留并查询 BIM 属性，以及如何把场景写回 DXF / GLB / IFC4 / DWG（R12 / R2000 / R2004）/ SKP（VFF）。
 
 相关源码：
 
@@ -18,8 +18,8 @@ IFC / NWC / NWD / NWF / RVT / RFA / DWG / DXF / SVF / SketchUp SKP 等数据读�
 |---|---|---|
 | 读（`readNode`） | IFC / ifczip / NWC / NWD / NWF / RVT / RFA / DWG / DXF / DGN / SVF / SolidWorks / CATIA / STEP / IGES / Tekla（db1,db2,dg）/ Archicad（pla,pln,bimx）/ Fragments（frag）/ SketchUp（skp，VFF 2021+） | 返回 `osg::Node`，几何以米为单位，BIM 语义全部挂在 `UserData` |
 | 读（`readObject`） | DWG / DXF（平面图） | 返回 `osgVerse::FeatureCollection`，每个元素一条 `GL_LINES` 要素 |
-| 写（`writeNode` / `writeObject`） | DXF（ASCII）/ GLB（glTF 2.0）/ IFC4 STEP / DWG（pre-R13 AC1009）/ SKP（SketchUp VFF 2021+） | 几何级写回：世界坐标三角面/线段 + 元素身份（+ 属性 / 文字，取决于目标格式） |
-| 写（`FeatureCollection`） | DXF / DWG（pre-R13 AC1009） | 2D 平面要素写回，多边形自动三角化 |
+| 写（`writeNode` / `writeObject`） | DXF（ASCII）/ GLB（glTF 2.0）/ IFC4 STEP / DWG（R12 AC1009 默认，`DwgVersion=R2000` AC1015 / `R2004` AC1018）/ SKP（SketchUp VFF 2021+） | 几何级写回：世界坐标三角面/线段 + 元素身份（+ 属性 / 文字，取决于目标格式） |
+| 写（`FeatureCollection`） | DXF / DWG（R12 / R2000 / R2004） | 2D 平面要素写回，多边形自动三角化 |
 
 所有长度对外一律是**米**：读取时按 `ModelInfo::unitToMeter` 换算，写出时按同一个值还原
 目标格式的单位（DXF `$INSUNITS`、IFC 长度单位）。
@@ -101,6 +101,8 @@ osg::ref_ptr<osg::Node> node = osgDB::readNodeFile("model.dwg.verse_bim", opt.ge
 | `HealShapes=1` | OCCT：网格化前运行 `ShapeFix_Shape`（默认 0） |
 | `MeshAngularDeflection=x` | OCCT：B-rep 网格化角偏差（弧度，默认 0.5） |
 | `MeshInParallel=0` | OCCT：关闭并行网格化（默认开启） |
+| `FragmentsCellSize=x` | Fragments：cell 分组尺寸（米）；`0` 自动（约 1024 元素/cell），负数禁用分组（默认 0） |
+| `FragmentsCellDistance=x` | Fragments：通过 `osg::LOD` 超过该距离隐藏 cell；`<=0` 始终可见（默认 0） |
 | `MetadataJson=0` | 不给元素附加 `MetadataJSON` 用户值（默认 1） |
 | `STREAM_FILENAME=name.ext` | 流式读取时提供文件名提示（格式识别 / NWF 兄弟模型解析） |
 
@@ -112,6 +114,7 @@ osg::ref_ptr<osg::Node> node = osgDB::readNodeFile("model.dwg.verse_bim", opt.ge
 | `WriteMaterials=0` | DXF/SKP：不写材质/颜色记录（默认 1） |
 | `IncludeGeometrylessProxies=1` | IFC：保留无几何的 Proxy 元素（默认跳过） |
 | `Schema=IFC4` | IFC：写出 schema 名（当前仅支持 IFC4） |
+| `DwgVersion=R12\|R2000\|R2004` | DWG 输出版本：`R12`（AC1009，默认）、`R2000`（AC1015，图层/句柄/ACI 颜色/文字对齐）或 `R2004`（AC1018，页容器/真彩色） |
 
 说明：
 
@@ -284,7 +287,7 @@ const bim::ElementInfoObject* findPickedElement(const osg::Node* node)
 osgDB::writeNodeFile(*node, "out.dxf.verse_bim");   // DXF（文本 UTF-8 / AC1021）
 osgDB::writeNodeFile(*node, "out.glb.verse_bim");   // GLB
 osgDB::writeNodeFile(*node, "out.ifc.verse_bim");   // IFC4 STEP
-osgDB::writeNodeFile(*node, "out.dwg.verse_bim");   // DWG（pre-R13 / AC1009 扁平输出）
+osgDB::writeNodeFile(*node, "out.dwg.verse_bim");   // DWG（默认 R12 AC1009 扁平输出；可用 DwgVersion 选 R2000/R2004）
 osgDB::writeNodeFile(*node, "out.skp.verse_bim");   // SketchUp VFF 2021+
 ```
 
@@ -307,9 +310,11 @@ osgDB::writeNodeFile(*node, "out.skp.verse_bim");   // SketchUp VFF 2021+
 
 补充说明：
 
-- **DWG 写出**：bim_reader 的 DWG writer 只覆盖 pre-R13（AC1009 / R12）扁平容器
-  （3DFACE / LINE / POINT / TEXT + LAYER/LTYPE/STYLE 表），不支持 R2000+ 或真彩色；
-  需要保留属性/文字请优先用 DXF。
+- **DWG 写出**：默认输出 pre-R13（AC1009 / R12）扁平容器（3DFACE / LINE / POINT / TEXT +
+  LAYER/LTYPE/STYLE 表）。通过插件选项 `DwgVersion=R2000`（AC1015）可获得完整 AC15 容器
+  （句柄、图层表、ACI 近似颜色、文字对齐/宽度因子、`$INSUNITS=6`），`DwgVersion=R2004`
+  （AC1018）进一步支持页式容器、LZ77 压缩与 ENC 真彩色；两版仍为几何级扁平写回（无块/GUID），
+  需要完整属性集请优先用 DXF。
 - **SKP 写出**：VFF 2021+ 容器，每个 Scene 元素写成组件定义 + 根实例，面/边/文本、材质 XML、
   图层、`BIM_READER` 身份字典与各 PropertySet 属性字典；当前按三角形逐面写出（未合并共面），
   不支持纹理/UV、场景页、尺寸/曲线；`NoProperties` 对 SKP 写出不生效（若要裁剪属性请在调用前
@@ -322,7 +327,7 @@ osgDB::writeNodeFile(*node, "out.skp.verse_bim");   // SketchUp VFF 2021+
 ```cpp
 osg::ref_ptr<osg::Object> obj = osgDB::readObjectFile("plan.dwg.verse_bim");
 osgDB::writeObjectFile(*obj, "plan_out.dxf.verse_bim");
-osgDB::writeObjectFile(*obj, "plan_out.dwg.verse_bim");   // pre-R13 AC1009 扁平输出
+osgDB::writeObjectFile(*obj, "plan_out.dwg.verse_bim");   // 默认 R12 AC1009；可用 DwgVersion 选 R2000/R2004
 ```
 
 写回时每个 Feature 变成一个元素，多边形经 `osgVerse::addFeatureToGeometry()` 三角化；
@@ -362,10 +367,10 @@ osgVerse_Viewer model.dwg --agent --agent-frames 30 --agent-output /tmp/shot
 
 ## 7. 已知限制与注意事项
 
-1. **DWG 读写**：读取支持 pre-R13、R13–R2000 与 R2007+ 容器，R13（AC1012）及更早版本按 pre-R2000 布局解析；写出仅支持 pre-R13（AC1009 / R12）扁平容器，R2000+ 写回未实现。
+1. **DWG 读写**：读取支持 pre-R13、R13–R2000 与 R2007+ 容器，R13（AC1012）及更早版本按 pre-R2000 布局解析；写出默认 R12（AC1009），可通过 `DwgVersion=R2000` / `R2004` 选择 AC1015 / AC1018；R2007+ 写回仍不支持。
 2. **NWD 单位**：优先使用文件中声明的长度单位；老 `lichunk-007` 文件没有单位声明流时仍按毫米假设（`unitSource` 标记为 `assumed-mm`），可用 `Units`/`UnitToMetre` 校正。
 3. **SVF 只能按路径读取**，且元素量极大时请设置 `MaxElements`。
-4. **文字**：R2018+ 的多行 ATTRIB（内嵌 MTEXT）当前按空值跳过；GLB/IFC 不写文字。
+4. **文字**：R2018+ 的多行 ATTRIB/ATTDEF（内嵌 MTEXT）已解码为多行文本；GLB/IFC 不写文字。
 5. **属性开关**：DWG/DXF 的文字 `Text` 属性集不受 `NoProperties` 影响。
 6. **模型级数据同步**：`ModelInfoObject` 在 `Scene::setInfo()` / `computeStats()` 时同步；
    如果读完后手工修改了 `scene.info()` 再取 `root()`，请重新调用 `computeStats()`。

@@ -37,7 +37,8 @@
 //        Archicad (pla,pln,bimx) / Fragments (frag) / SketchUp (skp, VFF 2021+)
 //        -> osg::Node
 // Write: osg::Node -> DXF (ASCII) / GLB (glTF 2.0) / IFC4 STEP /
-//        DWG (pre-R13 AC1009) / SKP (SketchUp VFF 2021+)
+//        DWG (R12 AC1009 by default, R2000 AC1015 / R2004 AC1018 via
+//        WriteOptions::dwgVersion) / SKP (SketchUp VFF 2021+)
 //
 // Every node returned by readNode() keeps the BIM semantics in OSG UserData,
 // so any visitor / pick handler can query it at any time:
@@ -84,9 +85,14 @@
 //   MeshAngularDeflection=x : OCCT angular deflection in radians
 //   MeshInParallel=0  : OCCT: disable parallel BRep meshing
 //   NoProperties=1    : skip property sets on write
+//   FragmentsCellSize=x : Fragments: cell size in metres (0 = automatic,
+//                        <0 = disable cell grouping)
+//   FragmentsCellDistance=x : Fragments: hide cells beyond this distance via
+//                        osg::LOD (<=0 = always visible)
 //   WriteMaterials=0  : DXF/SKP: skip material/colour records on write
 //   IncludeGeometrylessProxies=1 : IFC: keep proxy elements without geometry
 //   Schema=IFC4       : IFC write schema name (only IFC4 is implemented)
+//   DwgVersion=R12|R2000|R2004 : DWG output version (default R12/AC1009)
 //   MetadataJson=0    : do not attach the MetadataJSON user value on read
 //   STREAM_FILENAME=x : file name hint for stream input (format detection)
 // ---------------------------------------------------------------------------
@@ -193,6 +199,10 @@ void applyReadOptions(const osgDB::Options* options, bim::ReadOptions& ro)
         double metres = atof(str.c_str());
         if (metres > 0.0) ro.unitToMetre = metres;
     }
+    str = options->getPluginStringData("FragmentsCellSize");
+    if (!str.empty()) ro.fragmentsCellSize = atof(str.c_str());
+    str = options->getPluginStringData("FragmentsCellDistance");
+    if (!str.empty()) ro.fragmentsCellDistance = atof(str.c_str());
 }
 
 void applyWriteOptions(const osgDB::Options* options, bim::WriteOptions& wo)
@@ -209,6 +219,8 @@ void applyWriteOptions(const osgDB::Options* options, bim::WriteOptions& wo)
     {
         std::string schema = options->getPluginStringData("Schema");
         if (!schema.empty()) wo.schema = schema;
+        std::string dwgVersion = options->getPluginStringData("DwgVersion");
+        if (!dwgVersion.empty()) wo.dwgVersion = dwgVersion;
     }
 }
 
@@ -877,9 +889,12 @@ public:
         supportsOption("HealShapes", "OCCT: run ShapeFix_Shape before meshing. Default: 0");
         supportsOption("MeshAngularDeflection", "OCCT: angular deflection in radians for B-rep meshing");
         supportsOption("MeshInParallel", "OCCT: mesh B-rep faces in parallel. Default: 1");
+        supportsOption("FragmentsCellSize", "Fragments: cell size in metres (0 = automatic, <0 = disable)");
+        supportsOption("FragmentsCellDistance", "Fragments: hide cells beyond this distance via osg::LOD (<=0 = always visible)");
         supportsOption("WriteMaterials", "DXF/SKP: write material colours on output. Default: 1");
         supportsOption("IncludeGeometrylessProxies", "IFC: keep proxy elements without geometry. Default: 0");
         supportsOption("Schema", "IFC: output schema name (only IFC4 is implemented)");
+        supportsOption("DwgVersion", "DWG output version: R12 (AC1009, default), R2000 (AC1015) or R2004 (AC1018)");
         supportsOption("MetadataJson", "Attach element identity/properties as a MetadataJSON user "
                                        "value for tiling tools. Default: 1");
         supportsOption("STREAM_FILENAME", "File name hint for stream input (format detection)");

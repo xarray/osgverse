@@ -140,6 +140,15 @@ NEW_EXAMPLE(osgVerse_Test_Earth earth_example.cpp)  # Lightweight earth, atmosph
 NEW_EXAMPLE(osgVerse_Test_OGC ogc_service_example.cpp)  # OGC web services (WMS / WMTS / OGC API) smoke test example
 NEW_TEST(osgVerse_Test_Node_Selector misc/node_selector_test.cpp)  # NodeSelector overlay state and selection bookkeeping
 NEW_TEST(osgVerse_Test_Resource_Manager misc/resource_manager_test.cpp)  # ResourceManager sharing, lifetime and optimizer hooks
+IF(EXISTS "${CMAKE_SOURCE_DIR}/helpers/bim_reader/tests/data/sample.frag")
+    NEW_TEST(osgVerse_Test_BIM_Plugin misc/bim_plugin_test.cpp)  # osgdb_bim options and bim_reader fixture regression
+    TARGET_INCLUDE_DIRECTORIES(osgVerse_Test_BIM_Plugin PRIVATE ${CMAKE_SOURCE_DIR}/helpers/bim_reader/include)
+    TARGET_COMPILE_DEFINITIONS(osgVerse_Test_BIM_Plugin PRIVATE
+        VERSE_BIM_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/helpers/bim_reader/tests/data")
+    IF(TARGET osgdb_verse_bim)
+        ADD_DEPENDENCIES(osgVerse_Test_BIM_Plugin osgdb_verse_bim)
+    ENDIF()
+ENDIF()
 NEW_TEST(osgVerse_Test_IO_roundtrip misc/io_roundtrip_test.cpp)  # osgb/osgt/osg scene round trip (label: io)
 NEW_TEST(osgVerse_Test_Tangent_Compression misc/tangent_compression_test.cpp)  # optional lossless tangent compression round trips
 NEW_TEST(osgVerse_Test_Tiles_Metadata misc/tiles_metadata_test.cpp)  # ContextCapture metadata.xml SRS conversion checks
@@ -252,6 +261,9 @@ ADD_VERSE_TEST(osgVerse_Test_OSM_Parser osgVerse_Test_OSM_Parser smoke)
 ADD_VERSE_TEST(osgVerse_Test_Compressing osgVerse_Test_Compressing smoke --advisor)
 ADD_VERSE_TEST(osgVerse_Test_Node_Selector osgVerse_Test_Node_Selector smoke)
 ADD_VERSE_TEST(osgVerse_Test_Resource_Manager osgVerse_Test_Resource_Manager "smoke;io")
+IF(TARGET osgVerse_Test_BIM_Plugin)
+    ADD_VERSE_TEST(osgVerse_Test_BIM_Plugin osgVerse_Test_BIM_Plugin "smoke;bim")
+ENDIF()
 ADD_VERSE_TEST(osgVerse_Test_PBR_Layout osgVerse_Test_PBR_Layout smoke)
 ADD_VERSE_TEST(osgVerse_Test_Modeling_Helpers osgVerse_Test_Modeling_Helpers smoke)
 ADD_VERSE_TEST(osgVerse_Test_IO_roundtrip osgVerse_Test_IO_roundtrip "smoke;io")
