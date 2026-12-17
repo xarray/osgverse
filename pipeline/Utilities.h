@@ -791,11 +791,17 @@ namespace osgVerse
 #endif
 
 #ifdef VERSE_STATIC_BUILD
+#   ifdef VERSE_SUPPORT_CPP17
+#       define USE_VERSE_USD_PLUGIN() USE_OSGPLUGIN(verse_usd)
+#   else
+#       define USE_VERSE_USD_PLUGIN()
+#   endif
 #   define USE_VERSE_PLUGINS() \
     USE_OSGPLUGIN(verse_3dgs) \
     USE_OSGPLUGIN(verse_ept) \
     USE_OSGPLUGIN(verse_fbx) \
     USE_OSGPLUGIN(verse_gltf) \
+    USE_VERSE_USD_PLUGIN() \
     USE_OSGPLUGIN(verse_mesh) \
     USE_OSGPLUGIN(verse_leveldb) \
     USE_OSGPLUGIN(verse_mbtiles) \

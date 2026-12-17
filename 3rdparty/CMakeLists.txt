@@ -632,6 +632,20 @@ SET(SPLITBVH_SOURCE_FILES
     split_bvh/Vec2.h split_bvh/Vec3.h split_bvh/Vec4.h split_bvh/Mat4.h split_bvh/MathUtils.h
 )
 
+# nanousd (Apache-2.0): portable USD Core Spec data layer (USDA/USDC/USDZ read+write).
+# Requires C++17; embedded into osgVerseDependency in static mode (NANOUSD_STATIC).
+SET(NANOUSD_SOURCE_FILES
+    nanousd/src/types.cpp nanousd/src/unicode_identifier.cpp nanousd/src/path.cpp
+    nanousd/src/path_pool.cpp nanousd/src/relative_path.cpp nanousd/src/uri.cpp
+    nanousd/src/value.cpp nanousd/src/asset_resolver.cpp nanousd/src/resource.cpp
+    nanousd/src/usda_parser.cpp nanousd/src/usdc_parser.cpp nanousd/src/usdc_writer.cpp
+    nanousd/src/usda_writer.cpp nanousd/src/usd_parser.cpp nanousd/src/usdz_package.cpp
+    nanousd/src/lz4_decode.cpp nanousd/src/compose.cpp nanousd/src/stage.cpp
+    nanousd/src/schema.cpp nanousd/src/clips.cpp nanousd/src/diagnostic.cpp
+    nanousd/src/spline.cpp nanousd/src/xform.cpp nanousd/src/nanousd_backend.cpp
+    nanousd/src/nanousdapi.cpp
+)
+
 SET(LIB_NAME osgVerseDependency)
 SET(LIBRARY_FILES
 	tiny_obj_loader.h tiny_gltf.h picojson.h nanoflann.hpp exprtk.hpp mio.hpp any.hpp VHACD.h RTree.h
@@ -659,7 +673,7 @@ IF("${VERSE_SYSTEM_ARCHITECT}" MATCHES "ARM")
 ENDIF()
 
 IF(VERSE_SUPPORT_CPP17)
-    SET(LIBRARY_FILES ${LIBRARY_FILES} ${BYTETRACK_SOURCE_FILES} ${MLT_SOURCE_FILES})
+    SET(LIBRARY_FILES ${LIBRARY_FILES} ${BYTETRACK_SOURCE_FILES} ${MLT_SOURCE_FILES} ${NANOUSD_SOURCE_FILES})
 ENDIF(VERSE_SUPPORT_CPP17)
 
 IF(CINOLIB_FOUND)
@@ -790,11 +804,19 @@ INCLUDE_DIRECTORIES(libhv libhv/all libhv/mbedtls imgui flatgeobuf stb ozz level
                     metis/gklib recastnavigation/Detour rlottie rlottie/vector nanobind smplxpp spz split_bvh
                     thorvg/inc thorvg/src/common thorvg/src/renderer thorvg/src/renderer/cpu_engine
                     thorvg/src/modules/raw thorvg/src/modules/sfnt thorvg/src/modules/svg
-                    Discregrid GaussForge "${CMAKE_BINARY_DIR}/3rdparty/leveldb"
+                    Discregrid GaussForge nanousd/include nanousd/src "${CMAKE_BINARY_DIR}/3rdparty/leveldb"
                     "${CMAKE_BINARY_DIR}/3rdparty/thorvg" ${THIRDPARTY_INCLUDE_DIRS})
 NEW_LIBRARY(${LIB_NAME} STATIC)
 TARGET_LINK_LIBRARIES(${LIB_NAME} ${THIRDPARTY_LIBRARIES})
 TARGET_COMPILE_OPTIONS(${LIB_NAME} PUBLIC -D_SCL_SECURE_NO_WARNINGS)
+IF(VERSE_SUPPORT_CPP17)
+    # Static embed of nanousd: no DLL import/export, direct backend vtable lookup.
+    TARGET_COMPILE_DEFINITIONS(${LIB_NAME} PUBLIC NANOUSD_STATIC)
+    TARGET_COMPILE_DEFINITIONS(${LIB_NAME} PRIVATE NANOUSD_EMBEDDED_BACKEND)
+    IF(WIN32)
+        TARGET_LINK_LIBRARIES(${LIB_NAME} psapi)
+    ENDIF()
+ENDIF(VERSE_SUPPORT_CPP17)
 IF(UNIX)
     TARGET_LINK_LIBRARIES(${LIB_NAME} dl)
 ENDIF(UNIX)

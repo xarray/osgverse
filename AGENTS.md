@@ -59,6 +59,7 @@ The project includes many embedded third-party libraries:
 - **meshoptimizer**: Mesh optimization
 - **Eigen**: Linear algebra
 - **entt**: Header-only ECS (v3.16.0, MIT), C++17 only; part of osgVerseDependency
+- **nanousd**: Portable USD Core Spec data layer (Apache-2.0, C++17 only), used by `osgdb_verse_usd`
 - And many more (see THIRDPARTY_LICENSES.md for complete list)
 
 Notes for the vendored ThorVG (`3rdparty/thorvg`): only the CPU rasterizer and the
@@ -72,6 +73,19 @@ Notes for the vendored EnTT (`3rdparty/entt`): v3.16.0 is header-only and needs 
 When `VERSE_SUPPORT_CPP17=OFF` the EnTT include path, `script/EnttBridge.*` and
 `applications/game_tetris` are excluded from the build, so never add an unguarded
 `#include <entt/...>` to a core engine header. See `script/README_EnttBridge.md`.
+
+Notes for the vendored nanousd (`3rdparty/nanousd`): source/header-only from
+`omniverse-labs-ovdnext-v0.2.21/projects/nanousd-labs/nanousd` (Apache-2.0, bundled
+`unordered_dense.h` MIT). It needs C++17, so its sources are only appended to
+`osgVerseDependency` and `plugins/osgdb_usd` is only built when `VERSE_SUPPORT_CPP17=ON`.
+It is embedded statically with `NANOUSD_STATIC` + `NANOUSD_EMBEDDED_BACKEND` (the C API
+dispatch calls the linked backend vtable directly instead of `dlopen`/`LoadLibrary`), and
+`psapi` is linked on Windows for nanousd's optional memory diagnostics. No external
+dependencies were added beyond the C++17 standard library and OS APIs. The `osgdb_verse_usd`
+plugin registers `.usd/.usda/.usdc/.usdz` and exposes `USDSchemaRegistry` in
+`plugins/osgdb_usd/USDLoader.h` for registering more schema/type builders or loading extra
+schema JSON (`nanousd_register_schemas_json`); `pipeline/Utilities.cpp` maps the
+`.usd/.usda/.usdc/.usdz` aliases to the `verse_usd` extension. Do not port nanousd down to C++14: `VERSE_SUPPORT_CPP17=OFF` removes nanousd sources, the plugin target, its static registration and the Windows `psapi` link as a unit (same pattern as EnTT).
 
 ## Project Structure
 
@@ -134,6 +148,7 @@ osgVerse/
 ├── plugins/                    # OSG plugins
 │   ├── osgdb_fbx/             # FBX format
 │   ├── osgdb_gltf/            # GLTF format
+│   ├── osgdb_usd/             # USD/USDA/USDC/USDZ format (nanousd)
 │   ├── osgdb_ktx/             # KTX format
 │   ├── osgdb_3dgs/            # 3D Gaussian Splatting
 │   ├── osgdb_ffmpeg/          # Video support

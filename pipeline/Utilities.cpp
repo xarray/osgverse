@@ -365,6 +365,10 @@ namespace osgVerse
         regObject->addFileExtensionAlias("gltf", "verse_gltf");
         regObject->addFileExtensionAlias("glb", "verse_gltf");
         regObject->addFileExtensionAlias("vrm", "verse_gltf");
+        regObject->addFileExtensionAlias("usd", "verse_usd");
+        regObject->addFileExtensionAlias("usda", "verse_usd");
+        regObject->addFileExtensionAlias("usdc", "verse_usd");
+        regObject->addFileExtensionAlias("usdz", "verse_usd");
         //regObject->addFileExtensionAlias("tiff", "verse_tiff");
         regObject->addFileExtensionAlias("json", "verse_tiles");
         regObject->addFileExtensionAlias("s3c", "verse_tiles");

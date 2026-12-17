@@ -143,7 +143,7 @@
 | 例程 | ui | 新增 | 60% | P3.2 | 常用 UI 组件（Label/Button/CheckBox/ComboBox/InputField/Slider/ListView）演示 | imgui_test 仅覆盖 Button/Checkbox 等部分 |
 | 插件 | osgdb_points | 新增 |  | P3.2 | 点云写出增强与真实样本回归：LAS 1.4 WKT/GeoTIFF CRS 记录、LAZ 分块/压缩参数、多扫描文档与真实 LAS/LAZ 合成样本 round-trip 自动测试 | 第一批写出已完成：LAS/LAZ/XYZ/PTS/JSON + PLY/PCD/EdgeWise/SBF/PinPoint，`work/verify_points.ps1` 12 种写出回读均 3 点一致；仍缺 CRS 记录与批量真实数据回归 |
 | 系统 |  | 新增 |  | P3.2 | 统一的输入设备抽象与手柄映射配置 | 现有窗口/UI 输入分散，XR 输入亦缺绑定配置 |
-| 数据读写 | readerwriter | 新增 |  | P3.2 | USD take 读取插件（TinyUSDZ）：解析 tools/ar34/export 导出的 <shot>.usda（含 dyn_<shot>_f<frame>.json 动态 draw set 与相机轨迹），离线回放验证外观后再接实时协议 | 可选路径（实时协议不需要 USD）；TinyUSDZ 无外部依赖、MIT，读 usda 足够，注意验证 sublayer/reference 支持度 |
+| 数据读写 | readerwriter | 新增 |  | P3.2 | USD take 读取插件（TinyUSDZ）：解析 tools/ar34/export 导出的 <shot>.usda（含 dyn_<shot>_f<frame>.json 动态 draw set 与相机轨迹），离线回放验证外观后再接实时协议 | 可选路径（实时协议不需要 USD）；TinyUSDZ 无外部依赖、MIT，读 usda 足够，注意验证 sublayer/reference 支持度；已新增通用 `osgdb_verse_usd`（嵌入 nanousd，支持 usda/usdc/usdz 与 sublayer/reference 组合），本项可直接复用其读取能力，无需再引入 TinyUSDZ |
 | 插件 | osgdb_mapinfo | 新增 |  | P3.3 | MapInfo TAB/MAP 二进制读取 | MAP 二进制需参考 MITAB/逆向，工作量大；建议先交付 MIF 文本格式 |
 | 插件 | osgdb_ecw | 新增 |  | P3.3 | ECW 影像读取 | ECW 需商业 ERDAS ECW SDK，无法自研；只能作为可选外部依赖或走 GDAL ECW 插件 |
 | 插件 | osgdb_grib | 新增 |  | P3.4 | GRIB V1/V2 气象数据读取 | 先做 GRIB1/2 simple packing 的 mini 解码；JPEG2000 打包需 openjpeg（较大），PNG 打包可用已有 libpng，暂列外部可选 |

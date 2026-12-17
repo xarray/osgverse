@@ -223,6 +223,7 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
 1. Mesh and mesh tiles:
   - osgdb_verse_fbx: a plugin with full-featured FBX format support.
   - osgdb_verse_gltf: a plugin with full-featured GLTF & GLB format support, also with .b3dm, .i3dm and .pnts.
+  - osgdb_verse_usd: a plugin for reading/writing Universal Scene Description (USD/USDA/USDC/USDZ) via the embedded nanousd data layer. It supports Xform hierarchies, Mesh, implicit shapes (Sphere/Cylinder/Capsule/Cube/Cone), Points, BasisCurves, UsdPreviewSurface materials with texture connections, lights, and an extensible schema-builder registry. Options: `UpAxis` (0 = Y-up converted to OSG Z-up, 1 = Z-up; default from stage metadata), `ApplyMetersPerUnit` (default 1; 0 disables root scale), `Time`, and `Mode` (`ascii` default or `binary` for `.usd` output).
   - osgdb_verse_mesh: a plugin for reading/writing common mesh formats like OBJ, PLY, STL and OFF.
   - osgdb_verse_terrain: a plugin for reading Cesium terrain format (quantized-mesh format).
   - osgdb_verse_tiles: a plugin for reading Cesium 3dtiles (tileset.json) and Osgb files (metadata.xml, or just the root folder).
@@ -270,7 +271,7 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
     - All layouts will be converted to osgVerse standard: D4,N3,S4,O1R1M1,A3,E3
 
 #### Assets
-1. models: 3D models for test use, mainly in GLTF format.
+1. models: 3D models for test use, mainly in GLTF format. `USDPBRMaterials.usda` is a small USD PBR material sample (5 UsdPreviewSurface metal/dielectric spheres) for testing `osgdb_verse_usd`.
 2. shaders: Shaders for osgVerse rendering pipeline use.
 3. skyboxes: Skyboxes for test use, may be one HDR image or 6 cubemaps.
 4. misc: Chinese IME CiKu files, font files, screenshots...
