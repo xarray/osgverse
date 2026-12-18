@@ -2085,6 +2085,32 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
   15.7s），默认 5 级固定 cut 为 9.77M / 4.85M / 1.21M / 296k / 78k 三角形，2px 误差下
   只回退绘制 level 3（约 30 万三角形）并成功截图。
 
+## Nanite 空间分块实例（2026-12-18）
+
+- `modeling/NaniteGeometry.h/.cpp` 新增 `NaniteChunkStrategy`（`NANITE_CHUNK_NONE` /
+  `NANITE_CHUNK_GRID` / `NANITE_CHUNK_OCTREE`）与 `NaniteBuildOptions`（`maxTriangles`、
+  `chunkStrategy`、`gridResolution`、`targetChunkTriangles`、`octreeMaxDepth`、`verbose`），
+  策略由调用方通过 options 切换。
+- 新增 `NaniteGeometry::buildChunks(vertices, indices, options)`：将模型按空间切成多个
+  独立 `NaniteGeometry`（各自拥有完整 cluster DAG，保留世界空间坐标）。GRID 按 bbox 长宽比
+  自适应每轴分辨率（`gridResolution<=0` 时按 `targetChunkTriangles` 推导），按三角形质心
+  归入单元并丢弃空格；OCTREE 在包围盒最长轴用 `std::nth_element` 按中位数二分，直到三角形
+  数不超过目标（默认 131072）或达到 `octreeMaxDepth`（默认 8）。
+- 新增 `NaniteGeometry::makeFixedCutErrors(vector<const NaniteGeometry*>, numLevels)`：
+  汇总所有 chunk 的 group error 候选并通过事件 sweep 统计各阈值 cut 三角形数，使所有 chunk
+  共享同一套固定 cut 误差阈值（每级至少缩减 25% 三角形）；原单实例方法转发到多 chunk 版本。
+- `pipeline/NaniteRenderer.h/.cpp` 改为按 chunk 持有 DAG/包围盒/固定级网格；每帧用
+  `osg::Polytope`（由 `update()` 传入的 `viewProjection` 变换）做 chunk 级球体视锥剔除，
+  并按各自包围球半径独立选择 cut level；`Options` 新增 `frustumCulling`，`Stats` 新增
+  `activeChunks/totalChunks`，不同 chunk 选级不一致时 `Stats::level = -1`。支持
+  `std::vector<osg::ref_ptr<NaniteGeometry>>` 构造。
+- `tests/misc/nanite_test.cpp` 新增 `--chunk none|grid|octree`、`--grid N`、`--chunk-tris N`、
+  `--octree-depth N`、`--no-frustum-cull`，HUD 显示 `activeChunks/totalChunks` 及
+  `level X` / `mixed levels`。
+- 验证：DamagedHelmet（15452 三角形，`--levels 4 --frames 3`）下 `--chunk grid --grid 4`
+  得到 62 chunks（0.016s）、`--chunk octree --chunk-tris 2000` 得到 8 chunks（0.019s），
+  均可正常渲染出图，与 `--chunk none` 结果视觉一致。
+
 ## Contributing
 
 When contributing:

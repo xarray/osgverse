@@ -204,6 +204,11 @@ int main(int argc, char** argv)
     int cutLevel = -1; arguments.read("--level", cutLevel);
     int levels = 5; arguments.read("--levels", levels);
     int instances = 1; arguments.read("--instances", instances);
+    std::string chunkMode("grid"); arguments.read("--chunk", chunkMode);  // none|grid|octree
+    int gridResolution = 4; arguments.read("--grid", gridResolution);
+    int chunkTriangles = 0; arguments.read("--chunk-tris", chunkTriangles);
+    int octreeDepth = 8; arguments.read("--octree-depth", octreeDepth);
+    bool noFrustumCull = arguments.read("--no-frustum-cull");
     int maxLevel = -1; arguments.read("--max-level", maxLevel);
     int interval = 5; arguments.read("--interval", interval);
     int segments = 12; arguments.read("--segments", segments);
@@ -218,6 +223,14 @@ int main(int argc, char** argv)
     if (maxTriangles < 4) maxTriangles = 4;
     else if (maxTriangles > 256) maxTriangles = 256;
     if (levels < 1) levels = 1;
+
+    osgVerse::NaniteChunkStrategy chunkStrategy = osgVerse::NANITE_CHUNK_GRID;
+    if (chunkMode == "none" || chunkMode == "off" || chunkMode == "0")
+        chunkStrategy = osgVerse::NANITE_CHUNK_NONE;
+    else if (chunkMode == "octree" || chunkMode == "tree" || chunkMode == "2")
+        chunkStrategy = osgVerse::NANITE_CHUNK_OCTREE;
+    else
+        chunkStrategy = osgVerse::NANITE_CHUNK_GRID;
 
     int renderColorMode = osgVerse::NaniteFallbackRenderer::COLOR_CLUSTER;
     if (colorMode == "depth") renderColorMode = osgVerse::NaniteFallbackRenderer::COLOR_DEPTH;
@@ -267,9 +280,32 @@ int main(int argc, char** argv)
               << triangles.size() / 3 << " triangles; normals=" << (hasNormals ? "yes" : "no")
               << ", texcoords=" << (hasUvs ? "yes" : "no") << std::endl;
 
-    // Bake the cluster DAG (phase 0 data layer)
-    osg::ref_ptr<osgVerse::NaniteGeometry> dag = new osgVerse::NaniteGeometry;
-    if (!dag->build(vertices, triangles, (size_t)maxTriangles, verbose)) return 1;
+    // Bake the cluster DAG(s) (phase 0 data layer). Fallback mode supports splitting the
+    // model into spatial chunks selected through NaniteBuildOptions::chunkStrategy.
+    osgVerse::NaniteBuildOptions buildOptions;
+    buildOptions.maxTriangles = size_t(maxTriangles);
+    buildOptions.chunkStrategy = (mode == "fallback") ? chunkStrategy : osgVerse::NANITE_CHUNK_NONE;
+    buildOptions.gridResolution = gridResolution;
+    buildOptions.targetChunkTriangles = size_t(std::max(chunkTriangles, 0));
+    buildOptions.octreeMaxDepth = octreeDepth;
+    buildOptions.verbose = verbose;
+
+    osg::ref_ptr<osgVerse::NaniteGeometry> dag;
+    std::vector<osg::ref_ptr<osgVerse::NaniteGeometry>> chunks;
+    if (mode == "fallback")
+    {
+        chunks = osgVerse::NaniteGeometry::buildChunks(vertices, triangles, buildOptions);
+        if (chunks.empty())
+        {
+            OSG_WARN << "[Nanite] Failed to build Nanite chunks" << std::endl;
+            return 1;
+        }
+    }
+    else
+    {
+        dag = new osgVerse::NaniteGeometry;
+        if (!dag->build(vertices, triangles, buildOptions)) return 1;
+    }
 
     osg::ref_ptr<osg::Program> program = createSimpleProgram();
     if (!program.valid()) return 1;
@@ -278,7 +314,8 @@ int main(int argc, char** argv)
     osg::ref_ptr<osgVerse::NaniteFallbackRenderer> fallback;
     osg::ref_ptr<DynamicCutGeometry> dynamicCut;
     osg::ref_ptr<osg::Geode> legacyGeode;
-    osg::BoundingBoxd bounds = dag->getBoundingBox();
+    osg::BoundingBoxd bounds;
+    if (dag.valid()) bounds = dag->getBoundingBox();
 
     if (mode == "clusters")
     {
@@ -306,8 +343,9 @@ int main(int argc, char** argv)
         options.pixelError = pixels;
         options.instances = instances;
         options.levels = levels;
+        options.frustumCulling = !noFrustumCull;
         options.verbose = verbose;
-        fallback = new osgVerse::NaniteFallbackRenderer(dag.get(), options, SHADER_DIR);
+        fallback = new osgVerse::NaniteFallbackRenderer(chunks, options, SHADER_DIR);
         if (!fallback->isValid()) return 1;
         root->addChild(fallback->getRoot());
         bounds = fallback->getBoundingBox();
@@ -357,12 +395,15 @@ int main(int argc, char** argv)
             }
             else if (fallback.valid())
             {
-                fallback->update(eye, proj, znear, height);
+                osg::Matrixd vp = camera->getViewMatrix() * camera->getProjectionMatrix();
+                fallback->update(eye, proj, znear, height, &vp);
                 osgVerse::NaniteFallbackRenderer::Stats stats = fallback->getStats();
-                info << "Nanite fallback (" << fallback->getNumLevels() << " fixed cuts, ";
+                info << "Nanite fallback (" << fallback->getNumLevels() << " fixed cuts, "
+                     << stats.activeChunks << "/" << stats.totalChunks << " chunks, ";
                 if (cutLevel >= 0) info << "fixed level " << cutLevel;
                 else info << "view-driven " << pixels << "px";
-                info << "): level " << stats.level << ", " << stats.clusters << " clusters, "
+                info << "): " << (stats.level >= 0 ? "level " + std::to_string(stats.level) : std::string("mixed levels"))
+                     << ", " << stats.clusters << " clusters, "
                      << stats.triangles << " triangles, " << stats.totalInstances << " instances"
                      << " / " << triangles.size() / 3 << " total per instance";
                 if (force) std::cout << info.str() << std::endl;

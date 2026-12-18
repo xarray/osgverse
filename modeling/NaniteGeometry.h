@@ -2,6 +2,7 @@
 #define OSGVERSE_NANITE_GEOMETRY_HPP
 
 #include <osg/Referenced>
+#include <osg/ref_ptr>
 #include <osg/BoundingBox>
 #include <osg/Vec3>
 #include <vector>
@@ -9,6 +10,28 @@
 
 namespace osgVerse
 {
+    /** Spatial partitioning strategy used when splitting a large model into several
+        NaniteGeometry instances (chunks). Each chunk owns an independent cluster DAG. */
+    enum NaniteChunkStrategy
+    {
+        NANITE_CHUNK_NONE = 0,
+        NANITE_CHUNK_GRID = 1,      //!< uniform 3D grid; resolution is derived from the bbox aspect
+        NANITE_CHUNK_OCTREE = 2     //!< recursive median split until a triangle target is reached
+    };
+
+    struct NaniteBuildOptions
+    {
+        NaniteBuildOptions()
+            : maxTriangles(128), chunkStrategy(NANITE_CHUNK_NONE), gridResolution(4),
+              targetChunkTriangles(0), octreeMaxDepth(8), verbose(true) {}
+
+        size_t maxTriangles;              //!< target triangle count per cluster (4..256)
+        NaniteChunkStrategy chunkStrategy;
+        int gridResolution;               //!< cells along the longest bbox axis for GRID (0 = derive from target)
+        size_t targetChunkTriangles;      //!< target triangles per chunk (0 = default)
+        int octreeMaxDepth;               //!< maximum recursion depth for OCTREE
+        bool verbose;
+    };
     /** Interleaved vertex layout used by the cluster DAG builder. The attribute layout
         matches meshoptimizer's clusterlod reference layout so UV seams can be protected. */
     struct NaniteVertex
@@ -68,6 +91,23 @@ namespace osgVerse
         bool build(const std::vector<NaniteVertex>& vertices, const std::vector<unsigned int>& indices,
                    size_t maxTriangles, bool verbose);
 
+        /** Build one DAG for the whole mesh, using maxTriangles/verbose from options. */
+        bool build(const std::vector<NaniteVertex>& vertices, const std::vector<unsigned int>& indices,
+                   const NaniteBuildOptions& options);
+
+        /** Build one or more NaniteGeometry chunks according to options.chunkStrategy.
+            NONE returns a single chunk, GRID splits by a bbox-aspect-aware grid and
+            OCTREE recursively splits triangle centroids by the longest axis. Each chunk
+            keeps world-space vertices and owns a complete independent cluster DAG. */
+        static std::vector<osg::ref_ptr<NaniteGeometry>> buildChunks(
+            const std::vector<NaniteVertex>& vertices, const std::vector<unsigned int>& indices,
+            const NaniteBuildOptions& options);
+
+        /** Shared fixed-cut error thresholds over one or more chunks, so every chunk can
+            select a cut level using the same object-space error scale. */
+        static std::vector<float> makeFixedCutErrors(const std::vector<const NaniteGeometry*>& geoms,
+                                                     int numLevels);
+
         /** Screen-space error of a group, normalized to 0..1 (multiply by screen height for pixels). */
         static float screenError(const NaniteGroup& g, const osg::Vec3& eye, float proj, float znear);
 
@@ -86,7 +126,7 @@ namespace osgVerse
 
         /** Object-space error thresholds for `numLevels` fixed cut levels: level 0 is the
             finest (error 0), the last level is the coarsest. */
-        std::vector<float> makeFixedCutErrors(int numLevels) const;
+        std::vector<float> makeFixedCutErrors(int numLevels) const { return makeFixedCutErrors({ this }, numLevels); }
 
         /** Materialize a cut into vertex/index arrays (vertices duplicated per cluster). */
         NaniteCutMesh buildCutMesh(const std::vector<unsigned int>& cut) const;

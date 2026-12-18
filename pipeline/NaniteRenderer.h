@@ -38,7 +38,7 @@ namespace osgVerse
         {
             Options()
                 : colorMode(COLOR_CLUSTER), wireframe(false), unlit(false), fixedLevel(-1),
-                  pixelError(2.0f), instances(1), levels(5), verbose(true)
+                  pixelError(2.0f), instances(1), levels(5), frustumCulling(true), verbose(true)
             { lightDir[0] = 0.2f; lightDir[1] = 0.3f; lightDir[2] = 0.9f; }
 
             int colorMode;
@@ -48,31 +48,42 @@ namespace osgVerse
             float pixelError;     //!< screen-space error threshold in pixels
             int instances;        //!< number of instanced copies (1..MAX_INSTANCES)
             int levels;           //!< number of fixed cut levels
+            bool frustumCulling;  //!< CPU frustum-cull chunks using viewProjection passed to update()
             float lightDir[3];
             bool verbose;
         };
 
         struct Stats
         {
-            Stats() : level(-1), triangles(0), clusters(0), totalInstances(0), activeLevels(0) {}
-            int level;                         //!< selected level for a single instance / all equal, -1 if mixed
+            Stats() : level(-1), triangles(0), clusters(0), totalInstances(0), activeLevels(0),
+                      activeChunks(0), totalChunks(0) {}
+            int level;                         //!< selected level if all active chunks/instances agree, otherwise -1
             unsigned int triangles, clusters;  //!< drawn triangles / clusters (including all instances)
             int totalInstances, activeLevels;
+            int activeChunks, totalChunks;
             std::vector<int> levelInstances;
         };
 
+        /** Build a renderer from one or more spatial chunks. All chunks share the same
+            fixed-cut error thresholds, but each chunk selects/culls its cut independently. */
+        NaniteFallbackRenderer(const std::vector<osg::ref_ptr<NaniteGeometry>>& chunks,
+                               const Options& options, const std::string& shaderDir);
+
+        /** Convenience constructor for a single NaniteGeometry (no chunking). */
         NaniteFallbackRenderer(NaniteGeometry* geometry, const Options& options,
                                const std::string& shaderDir);
 
         osg::Group* getRoot() const { return _root.get(); }
         bool isValid() const { return _valid; }
 
-        /** Per-frame CPU update: assign instances to fixed cut levels and upload their matrices. */
-        void update(const osg::Vec3& eye, float projScale, float znear, int viewportHeight);
+        /** Per-frame CPU update: cull chunks/instances, assign fixed cut levels and upload
+            their matrices. viewProjection is optional (used for CPU chunk frustum culling). */
+        void update(const osg::Vec3& eye, float projScale, float znear, int viewportHeight,
+                    const osg::Matrixd* viewProjection = NULL);
 
         Stats getStats() const { return _stats; }
         const osg::BoundingBoxd& getBoundingBox() const { return _bounds; }
-        int getNumLevels() const { return int(_levels.size()); }
+        int getNumLevels() const { return int(_levelErrors.size()); }
         const std::vector<float>& getLevelErrors() const { return _levelErrors; }
         const std::vector<unsigned int>& getLevelTriangles() const { return _levelTriangles; }
         const std::vector<unsigned int>& getLevelClusters() const { return _levelClusters; }
@@ -99,18 +110,27 @@ namespace osgVerse
             int instanceCount;
         };
 
-        osg::ref_ptr<NaniteGeometry> _dag;
+        struct Chunk
+        {
+            Chunk() {}
+            osg::ref_ptr<NaniteGeometry> dag;
+            osg::BoundingBoxd bounds;
+            std::vector<Level> levels;
+        };
+
+        void initialize(const std::vector<osg::ref_ptr<NaniteGeometry>>& chunks,
+                        const std::string& shaderDir);
+
         Options _options;
         osg::ref_ptr<osg::Group> _root;
         osg::ref_ptr<osg::Program> _program;
-        std::vector<Level> _levels;
+        std::vector<Chunk> _chunks;
         std::vector<float> _levelErrors;
         std::vector<unsigned int> _levelTriangles, _levelClusters;
         std::vector<osg::Matrix> _instanceMatrices;
         std::vector<osg::Vec3> _instanceCenters;
         osg::BoundingBoxd _bounds;
         osg::Vec3 _lastEye;
-        float _modelRadius;
         bool _useInstancing;
         bool _valid;
         Stats _stats;
