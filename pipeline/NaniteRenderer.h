@@ -45,7 +45,7 @@ namespace osgVerse
             Options()
                 : colorMode(COLOR_CLUSTER), wireframe(false), unlit(false), fixedLevel(-1),
                   pixelError(2.0f), instances(1), levels(5), frustumCulling(true),
-                  gpuDriven(false), verbose(true)
+                  gpuDriven(false), gpuStats(true), verbose(true)
             { lightDir[0] = 0.2f; lightDir[1] = 0.3f; lightDir[2] = 0.9f; }
 
             int colorMode;
@@ -57,6 +57,7 @@ namespace osgVerse
             int levels;           //!< number of fixed cut levels
             bool frustumCulling;  //!< cull chunks outside the view frustum
             bool gpuDriven;       //!< use compute culling + merged per-level multi-draw (needs GL 4.3+)
+            bool gpuStats;        //!< asynchronously read GPU culling stats for getStats()
             float lightDir[3];
             bool verbose;
         };
@@ -64,13 +65,20 @@ namespace osgVerse
         struct Stats
         {
             Stats() : level(-1), triangles(0), clusters(0), totalInstances(0), activeLevels(0),
-                      activeChunks(0), totalChunks(0) {}
+                      activeChunks(0), totalChunks(0), drawCalls(0) {}
             int level;                         //!< selected level if all active chunks/instances agree, otherwise -1
             unsigned int triangles, clusters;  //!< drawn triangles / clusters (including all instances)
             int totalInstances, activeLevels;
             int activeChunks, totalChunks;
+            unsigned int drawCalls;            //!< draw calls issued by the selected renderer path
             std::vector<int> levelInstances;
         };
+
+        /** Call before creating the graphics context when gpuDriven is requested. On
+            desktop GL2-only (compatibility profile) builds this requests OpenGL 4.3 with a
+            compatibility profile mask, like the NIS upscaler: compatibility does not mean
+            OpenGL 4 compute/SSBO cannot be used. No-op on GLES/WebGL builds. */
+        static void requestGpuContext(const char* version = "4.3");
 
         /** Build a renderer from one or more spatial chunks. All chunks share the same
             fixed-cut error thresholds, but each chunk selects/culls its cut independently. */
@@ -83,7 +91,11 @@ namespace osgVerse
 
         osg::Group* getRoot() const { return _root.get(); }
         bool isValid() const { return _valid; }
-        bool isGpuDriven() const { return _gpu != NULL; }
+        bool isGpuDriven() const;
+
+        /** Empty unless gpuDriven was requested but could not be used, in which case it
+            explains why the CPU fallback renderer is active. */
+        const std::string& getFallbackReason() const { return _fallbackReason; }
 
         /** Per-frame update: cull chunks/instances, assign fixed cut levels and upload
             their matrices. viewProjection is optional (used for CPU frustum culling);
@@ -130,10 +142,16 @@ namespace osgVerse
 
         void initialize(const std::vector<osg::ref_ptr<NaniteGeometry>>& chunks,
                         const std::string& shaderDir);
+        bool loadCpuProgram();
+        void buildCpuGeometry();
 
         Options _options;
         osg::ref_ptr<osg::Group> _root;
         osg::ref_ptr<osg::Program> _program;
+        osg::ref_ptr<osg::Node> _gpuNode;
+        std::string _shaderDir;
+        std::string _fallbackReason;
+        bool _cpuFallbackBuilt;
         std::vector<Chunk> _chunks;
         std::vector<float> _levelErrors;
         std::vector<unsigned int> _levelTriangles, _levelClusters;

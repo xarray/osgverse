@@ -2145,6 +2145,72 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
   文本区域）；San_Miguel 低模（544 万三角形，`--chunk grid --grid 2 --levels 4`）
   成功以 2 chunks 渲染，GPU 统计 level 3、1799 clusters、169027 triangles，截图非空。
 
+## Nanite P2 收尾优化（2026-12-18）
+
+- **异步/可选统计读回**：`NaniteGpuDrawable` 为每个 context 维护 3 个 stats SSBO 槽位
+  与 `GLsync` fence；compute/draw 后发 fence，下一帧用 `glClientWaitSync(...,0)` 轮询
+  已完成的槽位并用 `glMapBufferRange` 读取，不再每帧同步 `glGetBufferSubData` 阻塞管线。
+  新增 `Options::gpuStats`（默认 true）与测试参数 `--no-gpu-stats` 关闭读回；关闭时不发
+  fence/map，HUD 仅显示总 chunk 数与 draw calls。NVIDIA 驱动在启用读回时仍会输出 map
+  SSBO 的 performance 提示（非阻塞），关闭读回可完全消除该提示。
+- **按 GL context 管理资源**：`NaniteGpuDrawable` 将 program/VAO/VBO/IBO/SSBO/fence 封装
+  在 `ContextResources` 中，按 `State::getContextID()` 存入 map；实现
+  `releaseGLObjects()` 按 context 删除 fence/program/buffer/VAO。`GpuData` 中合并后的
+  主机端顶点/索引缓冲保留（不再上传后立即释放），从而同一 drawable 可被多个 GL context
+  重复初始化。
+- **GPU 不可用时自动回退 CPU**：drawable 初始化失败（GL 缺少 compute/SSBO/multi-draw
+  函数或着色器加载/编译失败）时设置 `GpuData::failed`；`update()` 检测到失败后移除 GPU
+  geode、清空 GPU 主机缓冲，并懒加载 `fallback.vert/frag`、调用抽出的
+  `buildCpuGeometry()` 构建 CPU 几何，随后继续走原有 CPU 剔除/选级路径；`isGpuDriven()`
+  随之为 false。通过临时移除 `gpu_cull.comp.glsl` 验证：首帧空白后自动切换为
+  `[CPU]` 统计并正常渲染（62 draws / 15452 triangles）。`loadCpuProgram()` /
+  `buildCpuGeometry()` 同时被 CPU 模式初始化复用，shader 路径统一用
+  `joinNaniteShaderPath()` 拼接。
+- **draw call 统计**：`Stats::drawCalls` 记录实际提交的绘制调用数——CPU 路径为活跃
+  chunk-level Geode 数（实例化仍算 1 次），GPU 路径为非空 level 数 × 实例数；HUD/日志
+  一并显示。
+- **基准测试**：`tests/misc/nanite_test.cpp` 新增 `--benchmark`（输出 firstFrame /
+  steadyAvg / avg / total / setup）与 `--gl-version`（默认 4.3，用于测试回退）；统计打印
+  为每个模式只输出一次，GPU 异步统计在后续帧发布后才打印；新增 `--no-gpu-stats`。
+- 基准（关闭垂直同步 `__GL_SYNC_TO_VBLANK=0`）：
+  - DamagedHelmet `--chunk grid --grid 8`（280 chunks、2 fixed cuts）：CPU steadyAvg
+    0.831ms / 280 draws，GPU `--no-gpu-stats` 0.564ms / 2 draws；`--grid 4`（62 chunks）
+    CPU 0.707ms / 62 draws vs GPU 0.626ms / 3 draws。
+  - San_Miguel 低模（544 万三角形，`--chunk grid --grid 2 --levels 4`，2 chunks）：
+    CPU steadyAvg 0.445ms / 2 draws vs GPU 0.839ms / 4 draws（低 chunk 数下 compute+barrier
+    固定开销大于收益）；setup 约 26.7s vs 27.1s。GPU 首帧 467ms（一次性上传全部 fixed-cut
+    level 的合并缓冲），CPU 首帧约 21ms（OSG 只按需上传当前可见 level 的 VBO），后续可为
+    GPU 路径增加分帧/懒上传优化。
+
+## Nanite：GLES/WebGL 与兼容模式回退原因（2026-12-18）
+
+- 新增编译期开关 `VERSE_NANITE_GPU_SUPPORTED`（`OSG_GLES2_AVAILABLE`/`OSG_GLES3_AVAILABLE`
+  或 `VERSE_EMBEDDED_GLES2/GLES3` 时为 0）：GLES/WebGL 构建中 `initialize()` 直接跳过
+  GPU 数据构建并走 CPU 路径，记录 `_fallbackReason = "requires desktop OpenGL 4.3+
+  (GLES/WebGL build)"`；`NaniteRenderer.cpp` 已用 `build/verse_es` 的编译命令验证
+  可在 GLES3 构建下编译通过。外置 GLES 构建原本通过 `NOT VERSE_USE_EXTERNAL_GLES`
+  排除了 `osgVerse_Test_Nanite` target。
+- 新增 `NaniteFallbackRenderer::getFallbackReason()`：GPU 请求未能使用时返回原因，CPU
+  路径正常时不设置。失败原因在 drawable 初始化中写入 `GpuData::failureReason`：
+  `"OpenGL 4.3+ not available"`（缺少 compute/SSBO/multi-draw 函数）、
+  `"GPU shaders not found"`、`"GPU shader compile/link failed"`；`update()` 回退 CPU 时
+  复制到 `_fallbackReason` 并输出 WARN。HUD / 日志的 fallback 行现在会带原因，例如：
+  `Nanite fallback [CPU] [GPU shaders not found] (3 fixed cuts, ...)`。
+- 新增静态辅助 `NaniteFallbackRenderer::requestGpuContext(version = "4.3")`（与 NIS 一致）：
+  在创建窗口前调用；桌面 GL3 构建设置 `setGLContextVersion`，GL2-only（compatibility）
+  构建额外设置 `setGLContextProfileMask(0x00000002)` 以保留兼容 profile，同时仍可获得
+  OpenGL 4.x compute/SSBO；GLES/WebGL 构建为空操作。`nanite_test.cpp` 的
+  `--renderer gpu` 改用它，并仅在桌面构建中请求上下文。
+- 验证：`build/sdk/bin`（`verse_def` compat 构建）在 `--renderer gpu` 下获得 OpenGL
+  4.6 compatibility 上下文并成功走 `[GPU]`（62 chunks、3 draws）；模拟缺失 GPU shader
+  时日志输出 `GPU-driven path unavailable (GPU shaders not found)`，HUD 行为
+  `[CPU] [GPU shaders not found]` 并正常渲染 62 draws。
+- `tests/misc/nanite_test.cpp` 默认渲染器改为 GPU（`--renderer gpu` 默认；`--renderer cpu`
+  或 `--cpu` 强制 CPU，`--gpu` 兼容保留）；GPU 初始化失败时自动回退 CPU 并在 fallback
+  行显示原因。验证：core 构建默认 GL 4.3.0 走 `[GPU]` 3 draws；compat 构建默认 GL 4.6.0
+  compatibility 走 `[GPU]` 3 draws；`--cpu` 走 `[CPU]` 62 draws；缺失 GPU shader 时显示
+  `[CPU] [GPU shaders not found]` 并正常渲染。
+
 ## Contributing
 
 When contributing:

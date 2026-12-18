@@ -7,6 +7,7 @@
 #include <osg/Geode>
 #include <osg/Drawable>
 #include <osg/State>
+#include <osg/DisplaySettings>
 #include <osg/GLExtensions>
 #include <osg/Polytope>
 #include <osg/Plane>
@@ -18,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -29,11 +31,46 @@
 #ifndef GL_SHADER_STORAGE_BUFFER
 #define GL_SHADER_STORAGE_BUFFER 0x90D2
 #endif
+#ifndef GL_DRAW_INDIRECT_BUFFER
+#define GL_DRAW_INDIRECT_BUFFER 0x8F3F
+#endif
+#ifndef GL_STREAM_READ
+#define GL_STREAM_READ 0x88E1
+#endif
 #ifndef GL_SHADER_STORAGE_BARRIER_BIT
 #define GL_SHADER_STORAGE_BARRIER_BIT 0x00002000
 #endif
 #ifndef GL_COMMAND_BARRIER_BIT
 #define GL_COMMAND_BARRIER_BIT 0x00000040
+#endif
+#ifndef GL_SYNC_GPU_COMMANDS_COMPLETE
+#define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+#endif
+#ifndef GL_SYNC_FLUSH_COMMANDS_BIT
+#define GL_SYNC_FLUSH_COMMANDS_BIT 0x00000001
+#endif
+#ifndef GL_ALREADY_SIGNALED
+#define GL_ALREADY_SIGNALED 0x911A
+#endif
+#ifndef GL_TIMEOUT_EXPIRED
+#define GL_TIMEOUT_EXPIRED 0x911B
+#endif
+#ifndef GL_CONDITION_SATISFIED
+#define GL_CONDITION_SATISFIED 0x911C
+#endif
+#ifndef GL_WAIT_FAILED
+#define GL_WAIT_FAILED 0x911D
+#endif
+#ifndef GL_MAP_READ_BIT
+#define GL_MAP_READ_BIT 0x0001
+#endif
+
+// GLES/WebGL builds have no desktop OpenGL 4.3 compute/SSBO/indirect path
+#if defined(OSG_GLES2_AVAILABLE) || defined(OSG_GLES3_AVAILABLE) || \
+    defined(VERSE_EMBEDDED_GLES2) || defined(VERSE_EMBEDDED_GLES3)
+#  define VERSE_NANITE_GPU_SUPPORTED 0
+#else
+#  define VERSE_NANITE_GPU_SUPPORTED 1
 #endif
 
 namespace osgVerse
@@ -84,16 +121,18 @@ namespace osgVerse
         GpuData()
             : owner(NULL), stats(NULL), levelCount(0), chunkCount(0), instanceCount(0),
               pixelError(2.0f), fixedLevel(-1), frustumCulling(true), unlit(false),
-              viewportHeight(720.0f)
+              gpuStats(true), failed(false), viewportHeight(720.0f)
         { lightDir[0] = 0.2f; lightDir[1] = 0.3f; lightDir[2] = 0.9f; }
 
         NaniteFallbackRenderer* owner;
         NaniteFallbackRenderer::Stats* stats;
         std::string shaderDir;
+        std::string failureReason;
         int levelCount, chunkCount, instanceCount;
         float pixelError;
         int fixedLevel;
-        bool frustumCulling, unlit;
+        bool frustumCulling, unlit, gpuStats;
+        bool failed;
         float lightDir[3];
 
         std::vector<NaniteGpuLevelData> levels;
@@ -137,7 +176,8 @@ namespace osgVerse
                ext->glBufferData && ext->glBufferSubData && ext->glBindBufferBase &&
                ext->glDispatchCompute && ext->glMemoryBarrier && ext->glMultiDrawElementsIndirect &&
                ext->glGenVertexArrays && ext->glBindVertexArray && ext->glEnableVertexAttribArray &&
-               ext->glVertexAttribPointer && ext->glGetBufferSubData;
+               ext->glVertexAttribPointer && ext->glMapBufferRange && ext->glUnmapBuffer &&
+               ext->glFenceSync && ext->glClientWaitSync && ext->glDeleteSync;
     }
 
     static GLuint compileNaniteShader(osg::GLExtensions* ext, GLenum type,
@@ -198,6 +238,8 @@ namespace osgVerse
     class NaniteGpuDrawable : public osg::Drawable
     {
     public:
+        enum { STATS_SLOTS = 3 };
+
         struct LevelGL
         {
             LevelGL() : vao(0), vbo(0), ibo(0), indexCount(0) {}
@@ -205,34 +247,48 @@ namespace osgVerse
             unsigned int indexCount;
         };
 
-        NaniteGpuDrawable(GpuData* data)
-            : osg::Drawable(), _data(data), _initialized(false), _failed(false),
-              _computeProg(0), _graphicsProg(0), _chunkBoundsBuf(0), _chunkLevelsBuf(0),
-              _instanceOffsetsBuf(0), _commandsBuf(0), _statsBuf(0), _statsCount(0),
-              _cViewProjection(-1), _cEye(-1), _cProjScale(-1), _cZnear(-1),
-              _cViewportHeight(-1), _cPixelError(-1), _cFixedLevel(-1), _cLevelCount(-1),
-              _cChunkCount(-1), _cInstanceCount(-1), _cFrustumCulling(-1), _cLevelErrors(-1),
-              _gViewProjection(-1), _gViewMatrix(-1), _gInstanceMatrix(-1),
-              _gLightDir(-1), _gShadeMix(-1)
+        // Per-GL-context resources so the same drawable can be rendered by several contexts
+        struct ContextResources
+        {
+            ContextResources()
+                : initialized(false), failed(false), computeProg(0), graphicsProg(0),
+                  chunkBoundsBuf(0), chunkLevelsBuf(0), instanceOffsetsBuf(0),
+                  commandsBuf(0), statsWriteSlot(0), statsCount(0),
+                  cViewProjection(-1), cEye(-1), cProjScale(-1), cZnear(-1),
+                  cViewportHeight(-1), cPixelError(-1), cFixedLevel(-1), cLevelCount(-1),
+                  cChunkCount(-1), cInstanceCount(-1), cFrustumCulling(-1), cLevelErrors(-1),
+                  gViewProjection(-1), gViewMatrix(-1), gInstanceMatrix(-1),
+                  gLightDir(-1), gShadeMix(-1)
+            {
+                for (int i = 0; i < STATS_SLOTS; ++i)
+                {
+                    statsBufs[i] = 0; statsFences[i] = 0; statsPending[i] = false;
+                }
+            }
+
+            bool initialized, failed;
+            GLuint computeProg, graphicsProg;
+            GLuint chunkBoundsBuf, chunkLevelsBuf, instanceOffsetsBuf, commandsBuf;
+            GLuint statsBufs[STATS_SLOTS];
+            GLsync statsFences[STATS_SLOTS];
+            bool statsPending[STATS_SLOTS];
+            int statsWriteSlot;
+            int statsCount;
+            std::vector<LevelGL> levelGL;
+            GLint cViewProjection, cEye, cProjScale, cZnear, cViewportHeight;
+            GLint cPixelError, cFixedLevel, cLevelCount, cChunkCount;
+            GLint cInstanceCount, cFrustumCulling, cLevelErrors;
+            GLint gViewProjection, gViewMatrix, gInstanceMatrix;
+            GLint gLightDir, gShadeMix;
+        };
+
+        NaniteGpuDrawable(GpuData* data) : osg::Drawable(), _data(data)
         {
             setCullingActive(false);
         }
 
         NaniteGpuDrawable(const NaniteGpuDrawable& copy, const osg::CopyOp& copyop = osg::CopyOp::SHALLOW_COPY)
-            : osg::Drawable(copy, copyop), _data(copy._data), _initialized(copy._initialized),
-              _failed(copy._failed), _computeProg(copy._computeProg), _graphicsProg(copy._graphicsProg),
-              _chunkBoundsBuf(copy._chunkBoundsBuf), _chunkLevelsBuf(copy._chunkLevelsBuf),
-              _instanceOffsetsBuf(copy._instanceOffsetsBuf), _commandsBuf(copy._commandsBuf),
-              _statsBuf(copy._statsBuf), _statsCount(copy._statsCount), _levelGL(copy._levelGL),
-              _cViewProjection(copy._cViewProjection), _cEye(copy._cEye), _cProjScale(copy._cProjScale),
-              _cZnear(copy._cZnear), _cViewportHeight(copy._cViewportHeight),
-              _cPixelError(copy._cPixelError), _cFixedLevel(copy._cFixedLevel),
-              _cLevelCount(copy._cLevelCount), _cChunkCount(copy._cChunkCount),
-              _cInstanceCount(copy._cInstanceCount), _cFrustumCulling(copy._cFrustumCulling),
-              _cLevelErrors(copy._cLevelErrors), _gViewProjection(copy._gViewProjection),
-              _gViewMatrix(copy._gViewMatrix), _gInstanceMatrix(copy._gInstanceMatrix),
-              _gLightDir(copy._gLightDir), _gShadeMix(copy._gShadeMix)
-        {}
+            : osg::Drawable(copy, copyop), _data(copy._data) {}
 
         virtual osg::Object* cloneType() const { return new NaniteGpuDrawable(_data); }
         virtual osg::Object* clone(const osg::CopyOp& copyop) const { return new NaniteGpuDrawable(*this, copyop); }
@@ -242,43 +298,55 @@ namespace osgVerse
 
         virtual void drawImplementation(osg::RenderInfo& renderInfo) const
         {
-            if (!_data) return;
+            if (!_data || _data->failed) return;
             osg::State& state = *renderInfo.getState();
-            if (!_initialized)
+            unsigned int contextID = state.getContextID();
+            ContextResources& res = _contexts[contextID];
+            if (!res.initialized)
             {
-                _initialized = true;
-                _failed = !initializeGL(state);
+                res.initialized = true;
+                res.failed = !initializeGL(state, res);
+                if (res.failed) _data->failed = true;
             }
-            if (!_failed) render(state);
+            if (!res.failed) render(state, res);
+        }
+
+        virtual void releaseGLObjects(osg::State* state) const
+        {
+            if (state != NULL)
+            {
+                unsigned int contextID = state->getContextID();
+                std::map<unsigned int, ContextResources>::iterator itr = _contexts.find(contextID);
+                if (itr != _contexts.end())
+                {
+                    osg::GLExtensions* ext = state->get<osg::GLExtensions>();
+                    if (ext != NULL) releaseContext(*ext, itr->second);
+                    _contexts.erase(itr);
+                }
+            }
+            osg::Drawable::releaseGLObjects(state);
         }
 
     protected:
         virtual ~NaniteGpuDrawable() {}
 
-        bool initializeGL(osg::State& state) const;
-        void render(osg::State& state) const;
+        bool initializeGL(osg::State& state, ContextResources& res) const;
+        void render(osg::State& state, ContextResources& res) const;
+        void releaseContext(osg::GLExtensions& ext, ContextResources& res) const;
+        void publishStats(const ContextResources& res, const std::vector<unsigned int>& gpuStats) const;
 
         GpuData* _data;
-        mutable bool _initialized, _failed;
-        mutable GLuint _computeProg, _graphicsProg;
-        mutable GLuint _chunkBoundsBuf, _chunkLevelsBuf, _instanceOffsetsBuf;
-        mutable GLuint _commandsBuf, _statsBuf;
-        mutable int _statsCount;
-        mutable std::vector<LevelGL> _levelGL;
-        mutable GLint _cViewProjection, _cEye, _cProjScale, _cZnear, _cViewportHeight;
-        mutable GLint _cPixelError, _cFixedLevel, _cLevelCount, _cChunkCount;
-        mutable GLint _cInstanceCount, _cFrustumCulling, _cLevelErrors;
-        mutable GLint _gViewProjection, _gViewMatrix, _gInstanceMatrix;
-        mutable GLint _gLightDir, _gShadeMix;
+        mutable std::map<unsigned int, ContextResources> _contexts;
     };
 
-    bool NaniteGpuDrawable::initializeGL(osg::State& state) const
+    bool NaniteGpuDrawable::initializeGL(osg::State& state, ContextResources& res) const
     {
         osg::GLExtensions* ext = state.get<osg::GLExtensions>();
         if (!hasNaniteGpuFunctions(ext))
         {
+            _data->failureReason = "OpenGL 4.3+ not available";
             OSG_WARN << "[Nanite] GPU-driven renderer needs OpenGL 4.3+ (compute shaders, "
-                     << "SSBO, multi-draw indirect); nothing will be drawn" << std::endl;
+                     << "SSBO, multi-draw indirect); falling back to CPU path" << std::endl;
             return false;
         }
 
@@ -287,6 +355,7 @@ namespace osgVerse
             !readNaniteShaderFile(joinNaniteShaderPath(_data->shaderDir, "nanite/gpu.frag.glsl"), fsSrc) ||
             !readNaniteShaderFile(joinNaniteShaderPath(_data->shaderDir, "nanite/gpu_cull.comp.glsl"), csSrc))
         {
+            _data->failureReason = "GPU shaders not found";
             OSG_WARN << "[Nanite] Failed to load GPU-driven shaders under " << _data->shaderDir
                      << "nanite/" << std::endl;
             return false;
@@ -295,37 +364,41 @@ namespace osgVerse
         std::vector<std::pair<GLenum, std::string> > gfxStages;
         gfxStages.push_back(std::make_pair(GLenum(GL_VERTEX_SHADER), vsSrc));
         gfxStages.push_back(std::make_pair(GLenum(GL_FRAGMENT_SHADER), fsSrc));
-        _graphicsProg = linkNaniteProgram(ext, gfxStages, "nanite gpu graphics");
+        res.graphicsProg = linkNaniteProgram(ext, gfxStages, "nanite gpu graphics");
 
         std::vector<std::pair<GLenum, std::string> > cullStages;
         cullStages.push_back(std::make_pair(GLenum(GL_COMPUTE_SHADER), csSrc));
-        _computeProg = linkNaniteProgram(ext, cullStages, "nanite gpu cull");
-        if (!_graphicsProg || !_computeProg) return false;
+        res.computeProg = linkNaniteProgram(ext, cullStages, "nanite gpu cull");
+        if (!res.graphicsProg || !res.computeProg)
+        {
+            _data->failureReason = "GPU shader compile/link failed";
+            return false;
+        }
 
-        _cViewProjection = ext->glGetUniformLocation(_computeProg, "uViewProjection");
-        _cEye = ext->glGetUniformLocation(_computeProg, "uEye");
-        _cProjScale = ext->glGetUniformLocation(_computeProg, "uProjScale");
-        _cZnear = ext->glGetUniformLocation(_computeProg, "uZnear");
-        _cViewportHeight = ext->glGetUniformLocation(_computeProg, "uViewportHeight");
-        _cPixelError = ext->glGetUniformLocation(_computeProg, "uPixelError");
-        _cFixedLevel = ext->glGetUniformLocation(_computeProg, "uFixedLevel");
-        _cLevelCount = ext->glGetUniformLocation(_computeProg, "uLevelCount");
-        _cChunkCount = ext->glGetUniformLocation(_computeProg, "uChunkCount");
-        _cInstanceCount = ext->glGetUniformLocation(_computeProg, "uInstanceCount");
-        _cFrustumCulling = ext->glGetUniformLocation(_computeProg, "uFrustumCulling");
-        _cLevelErrors = ext->glGetUniformLocation(_computeProg, "uLevelErrors[0]");
-        _gViewProjection = ext->glGetUniformLocation(_graphicsProg, "uViewProjection");
-        _gViewMatrix = ext->glGetUniformLocation(_graphicsProg, "uViewMatrix");
-        _gInstanceMatrix = ext->glGetUniformLocation(_graphicsProg, "uInstanceMatrix");
-        _gLightDir = ext->glGetUniformLocation(_graphicsProg, "lightDir");
-        _gShadeMix = ext->glGetUniformLocation(_graphicsProg, "shadeMix");
+        res.cViewProjection = ext->glGetUniformLocation(res.computeProg, "uViewProjection");
+        res.cEye = ext->glGetUniformLocation(res.computeProg, "uEye");
+        res.cProjScale = ext->glGetUniformLocation(res.computeProg, "uProjScale");
+        res.cZnear = ext->glGetUniformLocation(res.computeProg, "uZnear");
+        res.cViewportHeight = ext->glGetUniformLocation(res.computeProg, "uViewportHeight");
+        res.cPixelError = ext->glGetUniformLocation(res.computeProg, "uPixelError");
+        res.cFixedLevel = ext->glGetUniformLocation(res.computeProg, "uFixedLevel");
+        res.cLevelCount = ext->glGetUniformLocation(res.computeProg, "uLevelCount");
+        res.cChunkCount = ext->glGetUniformLocation(res.computeProg, "uChunkCount");
+        res.cInstanceCount = ext->glGetUniformLocation(res.computeProg, "uInstanceCount");
+        res.cFrustumCulling = ext->glGetUniformLocation(res.computeProg, "uFrustumCulling");
+        res.cLevelErrors = ext->glGetUniformLocation(res.computeProg, "uLevelErrors[0]");
+        res.gViewProjection = ext->glGetUniformLocation(res.graphicsProg, "uViewProjection");
+        res.gViewMatrix = ext->glGetUniformLocation(res.graphicsProg, "uViewMatrix");
+        res.gInstanceMatrix = ext->glGetUniformLocation(res.graphicsProg, "uInstanceMatrix");
+        res.gLightDir = ext->glGetUniformLocation(res.graphicsProg, "lightDir");
+        res.gShadeMix = ext->glGetUniformLocation(res.graphicsProg, "shadeMix");
 
         const GLsizei vertexStride = 12 * sizeof(float);
-        _levelGL.resize(size_t(_data->levelCount));
+        res.levelGL.resize(size_t(_data->levelCount));
         for (int k = 0; k < _data->levelCount; ++k)
         {
-            LevelGL& level = _levelGL[size_t(k)];
-            NaniteGpuLevelData& host = _data->levels[size_t(k)];
+            LevelGL& level = res.levelGL[size_t(k)];
+            const NaniteGpuLevelData& host = _data->levels[size_t(k)];
             level.indexCount = unsigned(host.indices.size());
             if (level.indexCount == 0 || host.vertices.empty()) continue;
 
@@ -352,10 +425,6 @@ namespace osgVerse
             ext->glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, vertexStride,
                                        (const void*)(size_t(8) * sizeof(float)));
             state.unbindVertexArrayObject();
-
-            // Free the host copies once the GPU buffers own the data
-            std::vector<float>().swap(host.vertices);
-            std::vector<unsigned int>().swap(host.indices);
         }
 
         ext->glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -363,8 +432,8 @@ namespace osgVerse
         // Chunk bounds (xyz center, w radius)
         if (!_data->chunkBounds.empty())
         {
-            ext->glGenBuffers(1, &_chunkBoundsBuf);
-            ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _chunkBoundsBuf);
+            ext->glGenBuffers(1, &res.chunkBoundsBuf);
+            ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.chunkBoundsBuf);
             ext->glBufferData(GL_SHADER_STORAGE_BUFFER,
                               GLsizeiptr(_data->chunkBounds.size() * sizeof(osg::Vec4f)),
                               _data->chunkBounds.data(), GL_STATIC_DRAW);
@@ -372,8 +441,8 @@ namespace osgVerse
         // Per chunk-level index range and cluster count
         if (!_data->chunkLevels.empty())
         {
-            ext->glGenBuffers(1, &_chunkLevelsBuf);
-            ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _chunkLevelsBuf);
+            ext->glGenBuffers(1, &res.chunkLevelsBuf);
+            ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.chunkLevelsBuf);
             ext->glBufferData(GL_SHADER_STORAGE_BUFFER,
                               GLsizeiptr(_data->chunkLevels.size() * sizeof(NaniteGpuChunkLevel)),
                               _data->chunkLevels.data(), GL_STATIC_DRAW);
@@ -381,8 +450,8 @@ namespace osgVerse
         // Per-instance translation offsets
         if (!_data->instanceOffsets.empty())
         {
-            ext->glGenBuffers(1, &_instanceOffsetsBuf);
-            ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _instanceOffsetsBuf);
+            ext->glGenBuffers(1, &res.instanceOffsetsBuf);
+            ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.instanceOffsetsBuf);
             ext->glBufferData(GL_SHADER_STORAGE_BUFFER,
                               GLsizeiptr(_data->instanceOffsets.size() * sizeof(osg::Vec4f)),
                               _data->instanceOffsets.data(), GL_STATIC_DRAW);
@@ -390,117 +459,60 @@ namespace osgVerse
         // Draw commands written every frame by the compute shader
         size_t commandCount = size_t(_data->levelCount) * size_t(_data->instanceCount) *
                               size_t(_data->chunkCount);
-        ext->glGenBuffers(1, &_commandsBuf);
-        ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _commandsBuf);
+        ext->glGenBuffers(1, &res.commandsBuf);
+        ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.commandsBuf);
         ext->glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(commandCount * 20), NULL, GL_DYNAMIC_DRAW);
 
-        // Stats: per-level item/triangle/cluster counts followed by per-chunk visibility flags
-        _statsCount = 3 * _data->levelCount + _data->chunkCount;
-        ext->glGenBuffers(1, &_statsBuf);
-        ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _statsBuf);
-        ext->glBufferData(GL_SHADER_STORAGE_BUFFER,
-                          GLsizeiptr(size_t(std::max(_statsCount, 1)) * sizeof(unsigned int)),
-                          NULL, GL_DYNAMIC_DRAW);
+        // Stats ring: per-level item/triangle/cluster counts + per-chunk visibility flags.
+        // Several slots allow the CPU to read an older slot asynchronously via fences.
+        res.statsCount = 3 * _data->levelCount + _data->chunkCount;
+        for (int i = 0; i < STATS_SLOTS; ++i)
+        {
+            ext->glGenBuffers(1, &res.statsBufs[i]);
+            ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.statsBufs[i]);
+            ext->glBufferData(GL_SHADER_STORAGE_BUFFER,
+                              GLsizeiptr(size_t(std::max(res.statsCount, 1)) * sizeof(unsigned int)),
+                              NULL, GL_STREAM_READ);
+            res.statsFences[i] = 0;
+            res.statsPending[i] = false;
+        }
+        res.statsWriteSlot = 0;
         ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         return true;
     }
 
-    void NaniteGpuDrawable::render(osg::State& state) const
+    void NaniteGpuDrawable::releaseContext(osg::GLExtensions& ext, ContextResources& res) const
     {
-        osg::GLExtensions* ext = state.get<osg::GLExtensions>();
-        if (!ext || !_computeProg || !_graphicsProg) return;
-        GpuData& d = *_data;
-        const int L = d.levelCount, C = d.chunkCount, I = d.instanceCount;
-        if (L <= 0 || C <= 0 || I <= 0 || _statsBuf == 0) return;
-        const size_t commandCount = size_t(L) * size_t(C) * size_t(I);
-
-        // Clear stats and bind all storage buffers
-        std::vector<unsigned int> zeros(size_t(std::max(_statsCount, 1)), 0u);
-        ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _statsBuf);
-        ext->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
-                             GLsizeiptr(zeros.size() * sizeof(unsigned int)), zeros.data());
-        ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _chunkBoundsBuf);
-        ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _chunkLevelsBuf);
-        ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, _instanceOffsetsBuf);
-        ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _commandsBuf);
-        ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, _statsBuf);
-
-        // Camera data comes from the active OSG render state so the GPU-driven pass always
-        // uses the exact camera being rendered (and works for any camera viewing the node)
-        osg::Matrixf viewMf, projMf;
-        viewMf.set(state.getModelViewMatrix().ptr());
-        projMf.set(state.getProjectionMatrix().ptr());
-        osg::Matrixf vpMf = viewMf * projMf;
-        osg::Vec3f eye = osg::Matrixf::inverse(viewMf).getTrans();
-        float projScale = float(projMf(1, 1));
-        float znear = 0.01f;
-        float znearDenom = float(projMf(2, 2) - 1.0f);
-        if (std::fabs(znearDenom) > 1e-6f) znear = float(projMf(3, 2)) / znearDenom;
-        float height = std::max(d.viewportHeight, 1.0f);
-        const osg::Viewport* viewport = state.getCurrentViewport();
-        if (viewport != NULL) height = float(std::max(int(viewport->height()), 1));
-
-        // Compute pass: per (chunk, instance, level) cull + level selection + commands
-        ext->glUseProgram(_computeProg);
-        if (_cViewProjection >= 0)
-            ext->glUniformMatrix4fv(_cViewProjection, 1, GL_FALSE, vpMf.ptr());
-        if (_cEye >= 0) ext->glUniform3fv(_cEye, 1, eye.ptr());
-        if (_cProjScale >= 0) ext->glUniform1f(_cProjScale, projScale);
-        if (_cZnear >= 0) ext->glUniform1f(_cZnear, znear);
-        if (_cViewportHeight >= 0) ext->glUniform1f(_cViewportHeight, height);
-        if (_cPixelError >= 0) ext->glUniform1f(_cPixelError, d.pixelError);
-        if (_cFixedLevel >= 0) ext->glUniform1i(_cFixedLevel, d.fixedLevel);
-        if (_cLevelCount >= 0) ext->glUniform1i(_cLevelCount, L);
-        if (_cChunkCount >= 0) ext->glUniform1i(_cChunkCount, C);
-        if (_cInstanceCount >= 0) ext->glUniform1i(_cInstanceCount, I);
-        if (_cFrustumCulling >= 0)
-            ext->glUniform1i(_cFrustumCulling, d.frustumCulling ? 1 : 0);
-        if (_cLevelErrors >= 0)
-            ext->glUniform1fv(_cLevelErrors, GLsizei(std::min(int(d.levelErrors.size()), 32)),
-                              d.levelErrors.data());
-
-        GLuint groupsX = GLuint((commandCount + 63) / 64);
-        ext->glDispatchCompute(groupsX, 1, 1);
-        ext->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
-
-        // Commands move from the SSBO binding to the indirect draw binding
-        for (GLuint i = 0; i < 5; ++i) ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, 0);
-        ext->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _commandsBuf);
-
-        // Graphics pass: one multi-draw indirect batch per (instance, level)
-        ext->glUseProgram(_graphicsProg);
-        if (_gViewProjection >= 0)
-            ext->glUniformMatrix4fv(_gViewProjection, 1, GL_FALSE, vpMf.ptr());
-        if (_gViewMatrix >= 0)
-            ext->glUniformMatrix4fv(_gViewMatrix, 1, GL_FALSE, viewMf.ptr());
-        if (_gLightDir >= 0) ext->glUniform3fv(_gLightDir, 1, d.lightDir);
-        if (_gShadeMix >= 0) ext->glUniform1f(_gShadeMix, d.unlit ? 0.0f : 1.0f);
-
-        for (int k = 0; k < L; ++k)
+        for (int i = 0; i < STATS_SLOTS; ++i)
         {
-            const LevelGL& level = _levelGL[size_t(k)];
-            if (level.vao == 0 || level.indexCount == 0) continue;
-            state.bindVertexArrayObject(level.vao);
-            for (int inst = 0; inst < I; ++inst)
-            {
-                if (_gInstanceMatrix >= 0)
-                    ext->glUniformMatrix4fv(_gInstanceMatrix, 1, GL_FALSE,
-                                            d.instanceMatrices[size_t(inst)].ptr());
-                size_t offset = (size_t(inst) * size_t(L) + size_t(k)) * size_t(C) * 20;
-                ext->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT,
-                                                 (const void*)(uintptr_t(offset)), GLsizei(C), 0);
-            }
+            if (res.statsFences[i] != 0) { ext.glDeleteSync(res.statsFences[i]); res.statsFences[i] = 0; }
+            res.statsPending[i] = false;
         }
-        state.unbindVertexArrayObject();
-        ext->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+        for (size_t i = 0; i < res.levelGL.size(); ++i)
+        {
+            LevelGL& level = res.levelGL[i];
+            if (level.vao != 0) { ext.glDeleteVertexArrays(1, &level.vao); level.vao = 0; }
+            if (level.vbo != 0) { ext.glDeleteBuffers(1, &level.vbo); level.vbo = 0; }
+            if (level.ibo != 0) { ext.glDeleteBuffers(1, &level.ibo); level.ibo = 0; }
+        }
+        res.levelGL.clear();
+        GLuint buffers[7] = { res.chunkBoundsBuf, res.chunkLevelsBuf, res.instanceOffsetsBuf,
+                              res.commandsBuf, res.statsBufs[0], res.statsBufs[1], res.statsBufs[2] };
+        ext.glDeleteBuffers(7, buffers);
+        res.chunkBoundsBuf = res.chunkLevelsBuf = res.instanceOffsetsBuf = 0;
+        res.commandsBuf = 0;
+        for (int i = 0; i < STATS_SLOTS; ++i) res.statsBufs[i] = 0;
+        if (res.computeProg != 0) { ext.glDeleteProgram(res.computeProg); res.computeProg = 0; }
+        if (res.graphicsProg != 0) { ext.glDeleteProgram(res.graphicsProg); res.graphicsProg = 0; }
+        res.initialized = false;
+        res.failed = false;
+    }
 
-        // Read back the tiny stats buffer so HUD / tests can report real GPU results
-        std::vector<unsigned int> gpuStats(size_t(std::max(_statsCount, 1)), 0u);
-        ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _statsBuf);
-        ext->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
-                                GLsizeiptr(gpuStats.size() * sizeof(unsigned int)), gpuStats.data());
-        ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-
+    void NaniteGpuDrawable::publishStats(const ContextResources& res,
+                                         const std::vector<unsigned int>& gpuStats) const
+    {
+        GpuData& d = *_data;
+        const int L = d.levelCount, C = d.chunkCount;
         NaniteFallbackRenderer::Stats stats;
         stats.levelInstances.assign(size_t(L), 0);
         stats.totalChunks = C;
@@ -524,7 +536,170 @@ namespace osgVerse
         for (int c = 0; c < C; ++c)
             if (gpuStats[size_t(3 * L + c)] != 0) activeChunks++;
         stats.activeChunks = activeChunks;
+        unsigned int drawCalls = 0;
+        for (size_t k = 0; k < res.levelGL.size(); ++k)
+            if (res.levelGL[k].vao != 0 && res.levelGL[k].indexCount > 0)
+                drawCalls += unsigned(std::max(d.instanceCount, 1));
+        stats.drawCalls = drawCalls;
         if (d.stats) *d.stats = stats;
+    }
+
+    void NaniteGpuDrawable::render(osg::State& state, ContextResources& res) const
+    {
+        osg::GLExtensions* ext = state.get<osg::GLExtensions>();
+        if (!ext || !res.computeProg || !res.graphicsProg) return;
+        GpuData& d = *_data;
+        const int L = d.levelCount, C = d.chunkCount, I = d.instanceCount;
+        if (L <= 0 || C <= 0 || I <= 0 || res.statsBufs[0] == 0) return;
+        const size_t commandCount = size_t(L) * size_t(C) * size_t(I);
+        const int writeSlot = res.statsWriteSlot;
+
+        // Asynchronously publish the newest completed stats slot (no synchronous GPU readback)
+        if (d.gpuStats)
+        {
+            for (int offset = STATS_SLOTS - 1; offset >= 1; --offset)
+            {
+                int slot = (writeSlot - offset + STATS_SLOTS) % STATS_SLOTS;
+                if (!res.statsPending[slot] || res.statsFences[slot] == 0) continue;
+                GLenum status = ext->glClientWaitSync(res.statsFences[slot], 0, 0);
+                if (status == GL_TIMEOUT_EXPIRED) continue;
+                if (status != GL_WAIT_FAILED)
+                {
+                    std::vector<unsigned int> gpuStats(size_t(std::max(res.statsCount, 1)), 0u);
+                    ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.statsBufs[slot]);
+                    void* ptr = ext->glMapBufferRange(
+                        GL_SHADER_STORAGE_BUFFER, 0,
+                        GLsizeiptr(gpuStats.size() * sizeof(unsigned int)), GL_MAP_READ_BIT);
+                    if (ptr != NULL)
+                    {
+                        std::memcpy(gpuStats.data(), ptr, gpuStats.size() * sizeof(unsigned int));
+                        ext->glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+                        publishStats(res, gpuStats);
+                    }
+                    ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+                }
+                ext->glDeleteSync(res.statsFences[slot]);
+                res.statsFences[slot] = 0;
+                res.statsPending[slot] = false;
+            }
+        }
+
+        // Ensure the slot we are about to overwrite is no longer in flight
+        if (res.statsPending[writeSlot])
+        {
+            if (res.statsFences[writeSlot] != 0)
+            {
+                ext->glClientWaitSync(res.statsFences[writeSlot], GL_SYNC_FLUSH_COMMANDS_BIT,
+                                      1000000000ULL);
+                ext->glDeleteSync(res.statsFences[writeSlot]);
+                res.statsFences[writeSlot] = 0;
+            }
+            res.statsPending[writeSlot] = false;
+        }
+
+        // Clear stats and bind all storage buffers
+        if (d.gpuStats)
+        {
+            std::vector<unsigned int> zeros(size_t(std::max(res.statsCount, 1)), 0u);
+            ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.statsBufs[writeSlot]);
+            ext->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                                 GLsizeiptr(zeros.size() * sizeof(unsigned int)), zeros.data());
+        }
+        ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, res.chunkBoundsBuf);
+        ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, res.chunkLevelsBuf);
+        ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, res.instanceOffsetsBuf);
+        ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, res.commandsBuf);
+        ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, res.statsBufs[writeSlot]);
+
+        // Camera data comes from the active OSG render state so the GPU-driven pass always
+        // uses the exact camera being rendered (and works for any camera viewing the node)
+        osg::Matrixf viewMf, projMf;
+        viewMf.set(state.getModelViewMatrix().ptr());
+        projMf.set(state.getProjectionMatrix().ptr());
+        osg::Matrixf vpMf = viewMf * projMf;
+        osg::Vec3f eye = osg::Matrixf::inverse(viewMf).getTrans();
+        float projScale = float(projMf(1, 1));
+        float znear = 0.01f;
+        float znearDenom = float(projMf(2, 2) - 1.0f);
+        if (std::fabs(znearDenom) > 1e-6f) znear = float(projMf(3, 2)) / znearDenom;
+        float height = std::max(d.viewportHeight, 1.0f);
+        const osg::Viewport* viewport = state.getCurrentViewport();
+        if (viewport != NULL) height = float(std::max(int(viewport->height()), 1));
+
+        // Compute pass: per (chunk, instance, level) cull + level selection + commands
+        ext->glUseProgram(res.computeProg);
+        if (res.cViewProjection >= 0)
+            ext->glUniformMatrix4fv(res.cViewProjection, 1, GL_FALSE, vpMf.ptr());
+        if (res.cEye >= 0) ext->glUniform3fv(res.cEye, 1, eye.ptr());
+        if (res.cProjScale >= 0) ext->glUniform1f(res.cProjScale, projScale);
+        if (res.cZnear >= 0) ext->glUniform1f(res.cZnear, znear);
+        if (res.cViewportHeight >= 0) ext->glUniform1f(res.cViewportHeight, height);
+        if (res.cPixelError >= 0) ext->glUniform1f(res.cPixelError, d.pixelError);
+        if (res.cFixedLevel >= 0) ext->glUniform1i(res.cFixedLevel, d.fixedLevel);
+        if (res.cLevelCount >= 0) ext->glUniform1i(res.cLevelCount, L);
+        if (res.cChunkCount >= 0) ext->glUniform1i(res.cChunkCount, C);
+        if (res.cInstanceCount >= 0) ext->glUniform1i(res.cInstanceCount, I);
+        if (res.cFrustumCulling >= 0)
+            ext->glUniform1i(res.cFrustumCulling, d.frustumCulling ? 1 : 0);
+        if (res.cLevelErrors >= 0)
+            ext->glUniform1fv(res.cLevelErrors, GLsizei(std::min(int(d.levelErrors.size()), 32)),
+                              d.levelErrors.data());
+
+        GLuint groupsX = GLuint((commandCount + 63) / 64);
+        ext->glDispatchCompute(groupsX, 1, 1);
+        ext->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+
+        // Commands move from the SSBO binding to the indirect draw binding
+        for (GLuint i = 0; i < 5; ++i) ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, 0);
+        ext->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, res.commandsBuf);
+
+        // Graphics pass: one multi-draw indirect batch per (instance, level)
+        ext->glUseProgram(res.graphicsProg);
+        if (res.gViewProjection >= 0)
+            ext->glUniformMatrix4fv(res.gViewProjection, 1, GL_FALSE, vpMf.ptr());
+        if (res.gViewMatrix >= 0)
+            ext->glUniformMatrix4fv(res.gViewMatrix, 1, GL_FALSE, viewMf.ptr());
+        if (res.gLightDir >= 0) ext->glUniform3fv(res.gLightDir, 1, d.lightDir);
+        if (res.gShadeMix >= 0) ext->glUniform1f(res.gShadeMix, d.unlit ? 0.0f : 1.0f);
+
+        for (int k = 0; k < L; ++k)
+        {
+            const LevelGL& level = res.levelGL[size_t(k)];
+            if (level.vao == 0 || level.indexCount == 0) continue;
+            state.bindVertexArrayObject(level.vao);
+            for (int inst = 0; inst < I; ++inst)
+            {
+                if (res.gInstanceMatrix >= 0)
+                    ext->glUniformMatrix4fv(res.gInstanceMatrix, 1, GL_FALSE,
+                                            d.instanceMatrices[size_t(inst)].ptr());
+                size_t offset = (size_t(inst) * size_t(L) + size_t(k)) * size_t(C) * 20;
+                ext->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT,
+                                                 (const void*)(uintptr_t(offset)), GLsizei(C), 0);
+            }
+        }
+        state.unbindVertexArrayObject();
+        ext->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+
+        // Queue the fence for this frame's stats; the CPU reads it on a later frame
+        if (d.gpuStats)
+        {
+            res.statsFences[writeSlot] = ext->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            res.statsPending[writeSlot] = (res.statsFences[writeSlot] != 0);
+        }
+        res.statsWriteSlot = (writeSlot + 1) % STATS_SLOTS;
+
+        if (!d.gpuStats && d.stats)
+        {
+            NaniteFallbackRenderer::Stats stats;
+            stats.levelInstances.assign(size_t(L), 0);
+            stats.totalChunks = C;
+            unsigned int drawCalls = 0;
+            for (size_t k = 0; k < res.levelGL.size(); ++k)
+                if (res.levelGL[k].vao != 0 && res.levelGL[k].indexCount > 0)
+                    drawCalls += unsigned(I);
+            stats.drawCalls = drawCalls;
+            *d.stats = stats;
+        }
 
         // Restore OSG's cached GL program binding after using raw programs
         ext->glUseProgram(0);
@@ -537,11 +712,35 @@ namespace osgVerse
         _gpu = NULL;
     }
 
+    bool NaniteFallbackRenderer::isGpuDriven() const
+    {
+        return _gpu != NULL && !_gpu->failed;
+    }
+
+    void NaniteFallbackRenderer::requestGpuContext(const char* version)
+    {
+#if VERSE_NANITE_GPU_SUPPORTED
+        osg::DisplaySettings* ds = osg::DisplaySettings::instance();
+        if (ds != NULL)
+        {
+            ds->setGLContextVersion(version != NULL ? version : "4.3");
+#if !defined(OSG_GL3_AVAILABLE)
+            // GL2-only OSG builds still use fixed-function states in their pipelines, so a
+            // compatibility profile is required; it still exposes OpenGL 4.3 compute/SSBO
+            // on desktop drivers (same approach as the NIS compute upscaler).
+            ds->setGLContextProfileMask(0x00000002);
+#endif
+        }
+#else
+        (void)version;
+#endif
+    }
+
     NaniteFallbackRenderer::NaniteFallbackRenderer(
         const std::vector<osg::ref_ptr<NaniteGeometry>>& chunks, const Options& options,
         const std::string& shaderDir)
         : _options(options), _root(new osg::Group), _program(new osg::Program),
-          _useInstancing(false), _valid(false), _gpu(NULL)
+          _cpuFallbackBuilt(false), _useInstancing(false), _valid(false), _gpu(NULL)
     {
         initialize(chunks, shaderDir);
     }
@@ -549,7 +748,7 @@ namespace osgVerse
     NaniteFallbackRenderer::NaniteFallbackRenderer(NaniteGeometry* geometry, const Options& options,
                                                    const std::string& shaderDir)
         : _options(options), _root(new osg::Group), _program(new osg::Program),
-          _useInstancing(false), _valid(false), _gpu(NULL)
+          _cpuFallbackBuilt(false), _useInstancing(false), _valid(false), _gpu(NULL)
     {
         std::vector<osg::ref_ptr<NaniteGeometry>> chunks;
         if (geometry) chunks.push_back(geometry);
@@ -586,6 +785,7 @@ namespace osgVerse
             return;
         }
 
+        _shaderDir = shaderDir;
         int instanceCount = std::max(1, std::min(_options.instances, MAX_INSTANCES));
         _useInstancing = (instanceCount > 1);
 
@@ -643,6 +843,7 @@ namespace osgVerse
                 }
         }
 
+#if VERSE_NANITE_GPU_SUPPORTED
         if (_options.gpuDriven)
         {
             GpuData* gpu = new GpuData;
@@ -656,6 +857,7 @@ namespace osgVerse
             gpu->fixedLevel = _options.fixedLevel;
             gpu->frustumCulling = _options.frustumCulling;
             gpu->unlit = _options.unlit;
+            gpu->gpuStats = _options.gpuStats;
             for (int i = 0; i < 3; ++i) gpu->lightDir[i] = _options.lightDir[i];
             gpu->levelErrors = _levelErrors;
             gpu->levels.resize(size_t(gpu->levelCount));
@@ -746,28 +948,67 @@ namespace osgVerse
                 _options.wireframe ? osg::PolygonMode::LINE : osg::PolygonMode::FILL);
             ss->setAttributeAndModes(poly.get(), osg::StateAttribute::ON);
             _root->addChild(geode.get());
+            _gpuNode = geode.get();
             _gpu = gpu;
             _valid = true;
             return;
         }
+#else
+        if (_options.gpuDriven)
+        {
+            _fallbackReason = "requires desktop OpenGL 4.3+ (GLES/WebGL build)";
+            OSG_WARN << "[Nanite] GPU-driven path unavailable: " << _fallbackReason
+                     << "; falling back to CPU renderer" << std::endl;
+        }
+#endif
 
-        osg::Shader* vs = osgDB::readShaderFile(osg::Shader::VERTEX, shaderDir + "nanite/fallback.vert.glsl");
-        osg::Shader* fs = osgDB::readShaderFile(osg::Shader::FRAGMENT, shaderDir + "nanite/fallback.frag.glsl");
+        if (!loadCpuProgram()) return;
+        buildCpuGeometry();
+        if (_options.verbose)
+        {
+            for (size_t k = 0; k < _levelErrors.size(); ++k)
+            {
+                std::printf("[Nanite] fixed cut %zu: error=%.6g chunks=%d clusters=%u triangles=%u\n",
+                            k, _levelErrors[k], int(_chunks.size()),
+                            _levelClusters[k], _levelTriangles[k]);
+            }
+            std::printf("[Nanite] fallback renderer built %d chunks x %d levels\n",
+                        int(_chunks.size()), int(_levelErrors.size()));
+            std::fflush(stdout);
+        }
+        _valid = true;
+    }
+
+    bool NaniteFallbackRenderer::loadCpuProgram()
+    {
+        osg::Shader* vs = osgDB::readShaderFile(
+            osg::Shader::VERTEX, joinNaniteShaderPath(_shaderDir, "nanite/fallback.vert.glsl"));
+        osg::Shader* fs = osgDB::readShaderFile(
+            osg::Shader::FRAGMENT, joinNaniteShaderPath(_shaderDir, "nanite/fallback.frag.glsl"));
         if (!vs || !fs)
         {
-            OSG_WARN << "[Nanite] Failed to load fallback shaders under " << shaderDir << "nanite/" << std::endl;
-            return;
+            OSG_WARN << "[Nanite] Failed to load fallback shaders under " << _shaderDir
+                     << "nanite/" << std::endl;
+            return false;
         }
+        _program = new osg::Program;
         _program->addShader(vs); _program->addShader(fs);
         ShaderLibrary::instance()->updateProgram(*_program, NULL, 0);
+        return true;
+    }
 
+    void NaniteFallbackRenderer::buildCpuGeometry()
+    {
+        _levelTriangles.assign(_levelErrors.size(), 0);
+        _levelClusters.assign(_levelErrors.size(), 0);
         osg::ref_ptr<osg::PolygonMode> poly = new osg::PolygonMode(
             osg::PolygonMode::FRONT_AND_BACK,
             _options.wireframe ? osg::PolygonMode::LINE : osg::PolygonMode::FILL);
 
-        for (size_t ci = 0; ci < chunks.size(); ++ci)
+        for (size_t ci = 0; ci < _chunks.size(); ++ci)
         {
             Chunk& chunk = _chunks[ci];
+            chunk.levels.clear();
             chunk.levels.resize(_levelErrors.size());
 
             for (size_t k = 0; k < _levelErrors.size(); ++k)
@@ -841,26 +1082,12 @@ namespace osgVerse
                 _root->addChild(level.geode.get());
             }
         }
-
-        if (_options.verbose)
-        {
-            for (size_t k = 0; k < _levelErrors.size(); ++k)
-            {
-                std::printf("[Nanite] fixed cut %zu: error=%.6g chunks=%d clusters=%u triangles=%u\n",
-                            k, _levelErrors[k], int(chunks.size()),
-                            _levelClusters[k], _levelTriangles[k]);
-            }
-            std::printf("[Nanite] fallback renderer built %d chunks x %d levels\n",
-                        int(_chunks.size()), int(_levelErrors.size()));
-            std::fflush(stdout);
-        }
-        _valid = true;
     }
 
     void NaniteFallbackRenderer::update(const osg::Vec3& eye, float projScale, float znear,
                                         int viewportHeight, const osg::Matrixd* viewProjection)
     {
-        if (_gpu != NULL)
+        if (_gpu != NULL && !_gpu->failed)
         {
             // The GPU path reads camera matrices from the OSG render state at draw time;
             // here we only sync the live render options (level error budget, fixed level, etc.)
@@ -869,10 +1096,34 @@ namespace osgVerse
             gpu->fixedLevel = _options.fixedLevel;
             gpu->frustumCulling = _options.frustumCulling;
             gpu->unlit = _options.unlit;
+            gpu->gpuStats = _options.gpuStats;
             for (int i = 0; i < 3; ++i) gpu->lightDir[i] = _options.lightDir[i];
             if (viewportHeight > 0) gpu->viewportHeight = float(viewportHeight);
             _lastEye = eye;
             return;
+        }
+
+        // The GPU drawable failed to initialize (e.g. GL < 4.3 or missing shaders): build
+        // the CPU fallback geometries lazily so the renderer keeps working automatically.
+        if (_gpu != NULL && _gpu->failed && !_cpuFallbackBuilt)
+        {
+            _cpuFallbackBuilt = true;
+            _fallbackReason = _gpu->failureReason.empty() ? "GPU initialization failed"
+                                                          : _gpu->failureReason;
+            OSG_WARN << "[Nanite] GPU-driven path unavailable (" << _fallbackReason
+                     << "), falling back to CPU renderer" << std::endl;
+            if (_gpuNode.valid())
+            {
+                _root->removeChild(_gpuNode.get());
+                _gpuNode = NULL;
+            }
+            for (size_t k = 0; k < _gpu->levels.size(); ++k)
+            {
+                std::vector<float>().swap(_gpu->levels[k].vertices);
+                std::vector<unsigned int>().swap(_gpu->levels[k].indices);
+            }
+            if (!loadCpuProgram()) return;
+            buildCpuGeometry();
         }
 
         _stats = Stats();
@@ -958,6 +1209,7 @@ namespace osgVerse
         _stats.activeLevels = activeLevels;
         _stats.activeChunks = activeChunks;
         _stats.totalChunks = chunkCount;
+        _stats.drawCalls = unsigned(activeLevels);
         _stats.level = (!mixedLevels && firstLevel >= 0) ? firstLevel : -1;
         _lastEye = eye;
     }

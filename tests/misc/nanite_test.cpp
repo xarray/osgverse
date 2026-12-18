@@ -42,9 +42,10 @@ USE_GRAPICSWINDOW_IMPLEMENTATION(GLFW)
 // Nanite-like cluster LOD visualization / fallback renderer.
 //
 // Phase 0: the CPU cluster DAG and fixed cut data now live in modeling/NaniteGeometry.
-// Phase 1: the no-compute fallback path (pipeline/NaniteFallbackRenderer) precomputes
-//          fixed DAG cuts and draws them as instanced meshes, selecting a cut per
-//          instance on the CPU by screen-space error budget.
+// Phase 1: the fallback renderer (pipeline/NaniteFallbackRenderer) precomputes fixed DAG
+//          cuts; by default it uses the phase 2 GPU-driven path (compute culling +
+//          merged per-level multi-draw indirect) and falls back to the CPU path
+//          automatically when GPU support is unavailable (--renderer cpu / --cpu forces CPU).
 // The legacy exact view-driven CPU cut and cluster bounds views are still available
 // with --mode viewcut and --mode clusters for comparison/debugging.
 
@@ -196,6 +197,8 @@ static void setupSimpleStateSet(osg::StateSet* ss, osg::Program* program,
 int main(int argc, char** argv)
 {
     osg::ArgumentParser arguments = osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
+    double mainStartTime = osg::Timer::instance()->tick();
+    double setupSeconds = 0.0;
 
     std::string mode("fallback"); arguments.read("--mode", mode);
     if (mode == "cut") mode = "fallback";  // backwards compatible alias
@@ -209,12 +212,23 @@ int main(int argc, char** argv)
     int chunkTriangles = 0; arguments.read("--chunk-tris", chunkTriangles);
     int octreeDepth = 8; arguments.read("--octree-depth", octreeDepth);
     bool noFrustumCull = arguments.read("--no-frustum-cull");
-    std::string rendererMode("cpu"); arguments.read("--renderer", rendererMode);
-    bool gpuRenderer = arguments.read("--gpu");
-    if (rendererMode == "gpu" || rendererMode == "gpu-driven" || rendererMode == "gpu_driven")
-        gpuRenderer = true;
-    else if (rendererMode == "cpu")
-        gpuRenderer = false;
+    // GPU-driven rendering is the default; it falls back to the CPU renderer automatically
+    // (e.g. in GLES/WebGL builds or on contexts without OpenGL 4.3 compute support).
+    std::string rendererMode("gpu");
+    bool hasRendererMode = arguments.read("--renderer", rendererMode);
+    bool gpuRenderer = true;
+    if (arguments.read("--cpu")) gpuRenderer = false;
+    if (arguments.read("--gpu")) gpuRenderer = true;
+    if (hasRendererMode)
+    {
+        if (rendererMode == "gpu" || rendererMode == "gpu-driven" || rendererMode == "gpu_driven")
+            gpuRenderer = true;
+        else if (rendererMode == "cpu")
+            gpuRenderer = false;
+    }
+    bool noGpuStats = arguments.read("--no-gpu-stats");
+    bool benchmark = arguments.read("--benchmark");
+    std::string glVersion("4.3"); arguments.read("--gl-version", glVersion);
     int maxLevel = -1; arguments.read("--max-level", maxLevel);
     int interval = 5; arguments.read("--interval", interval);
     int segments = 12; arguments.read("--segments", segments);
@@ -351,11 +365,13 @@ int main(int argc, char** argv)
         options.levels = levels;
         options.frustumCulling = !noFrustumCull;
         options.gpuDriven = gpuRenderer;
+        options.gpuStats = !noGpuStats;
         options.verbose = verbose;
         fallback = new osgVerse::NaniteFallbackRenderer(chunks, options, SHADER_DIR);
         if (!fallback->isValid()) return 1;
         root->addChild(fallback->getRoot());
         bounds = fallback->getBoundingBox();
+        setupSeconds = osg::Timer::instance()->delta_s(mainStartTime, osg::Timer::instance()->tick());
     }
 
     // On-screen information
@@ -369,6 +385,7 @@ int main(int argc, char** argv)
 
     osg::ref_ptr<osg::Camera> camera;
     int frameCount = 0;
+    bool printedStats = false;
     auto refresh = [&](bool force)
     {
         std::ostringstream info;
@@ -406,16 +423,23 @@ int main(int argc, char** argv)
                 osg::Matrixd vp = viewM * camera->getProjectionMatrix();
                 fallback->update(eye, proj, znear, height, &vp);
                 osgVerse::NaniteFallbackRenderer::Stats stats = fallback->getStats();
-                info << "Nanite fallback" << (fallback->isGpuDriven() ? " [GPU]" : " [CPU]")
-                     << " (" << fallback->getNumLevels() << " fixed cuts, "
+                info << "Nanite fallback" << (fallback->isGpuDriven() ? " [GPU]" : " [CPU]");
+                const std::string& fallbackReason = fallback->getFallbackReason();
+                if (!fallbackReason.empty()) info << " [" << fallbackReason << "]";
+                info << " (" << fallback->getNumLevels() << " fixed cuts, "
                      << stats.activeChunks << "/" << stats.totalChunks << " chunks, ";
                 if (cutLevel >= 0) info << "fixed level " << cutLevel;
                 else info << "view-driven " << pixels << "px";
                 info << "): " << (stats.level >= 0 ? "level " + std::to_string(stats.level) : std::string("mixed levels"))
                      << ", " << stats.clusters << " clusters, "
-                     << stats.triangles << " triangles, " << stats.totalInstances << " instances"
-                     << " / " << triangles.size() / 3 << " total per instance";
-                if (force) std::cout << info.str() << std::endl;
+                     << stats.triangles << " triangles, " << stats.totalInstances << " instances, "
+                     << stats.drawCalls << " draws / " << triangles.size() / 3 << " total per instance";
+                bool statsReady = !fallback->isGpuDriven() || stats.totalChunks > 0;
+                if (force && statsReady && !printedStats)
+                {
+                    std::cout << info.str() << std::endl;
+                    printedStats = true;
+                }
             }
         }
         if (!info.str().empty()) text->setText(info.str());
@@ -438,15 +462,17 @@ int main(int argc, char** argv)
     manipulator->setAutoComputeHomePosition(false);
     manipulator->setHomePosition(eyePos, center, upVec);
 
-    // The GPU-driven fallback path uses compute shaders, SSBO and multi-draw indirect (GL 4.3+)
+    // The GPU-driven fallback path uses compute shaders, SSBO and multi-draw indirect, which
+    // exist in desktop OpenGL 4.3+ contexts including the compatibility profile of GL2-only
+    // builds (same approach as the NIS upscaler). GLES/WebGL builds have no such path.
+#if defined(OSG_GLES2_AVAILABLE) || defined(OSG_GLES3_AVAILABLE)
     if (gpuRenderer && mode == "fallback")
-    {
-        osg::DisplaySettings* ds = osg::DisplaySettings::instance();
-        ds->setGLContextVersion("4.3");
-#if !defined(OSG_GL3_AVAILABLE)
-        ds->setGLContextProfileMask(0x00000002);  // compatibility profile if built without GL3
+        OSG_WARN << "[Nanite] GPU-driven path requires desktop OpenGL 4.3+, GLES/WebGL build "
+                 << "will fall back to the CPU renderer" << std::endl;
+#else
+    if (gpuRenderer && mode == "fallback")
+        osgVerse::NaniteFallbackRenderer::requestGpuContext(glVersion.c_str());
 #endif
-    }
 
     osgViewer::Viewer viewer;
     // Single-threaded drawing keeps the GPU stats readback in sync with frame() for the HUD
@@ -480,15 +506,36 @@ int main(int argc, char** argv)
         if (maxFrames <= 0) maxFrames = 3;
     }
 
+    osg::Timer* timer = osg::Timer::instance();
+    double frameTotalSeconds = 0.0, firstFrameSeconds = 0.0, steadyTotalSeconds = 0.0;
+    int timedFrames = 0, steadyFrames = 0;
     while (!viewer.done())
     {
+        double frameStart = timer->tick();
         viewer.frame();
+        double frameSeconds = timer->delta_s(frameStart, timer->tick());
+        if (timedFrames == 0) firstFrameSeconds = frameSeconds;
+        else { steadyTotalSeconds += frameSeconds; steadyFrames++; }
+        frameTotalSeconds += frameSeconds; timedFrames++;
         if (mode == "fallback")
-            refresh(frameCount == 0);
+            refresh(frameCount == 0 || !printedStats);
         else if (interval <= 1 || (frameCount % interval) == 0)
             refresh(frameCount == 0);
         frameCount++;
         if (maxFrames > 0 && frameCount >= maxFrames) break;
+    }
+    if (benchmark && timedFrames > 0)
+    {
+        double avgMs = frameTotalSeconds / double(timedFrames) * 1000.0;
+        double steadyMs = (steadyFrames > 0) ?
+            steadyTotalSeconds / double(steadyFrames) * 1000.0 : avgMs;
+        const char* pathName = (fallback.valid() && fallback->isGpuDriven()) ? "GPU" : "CPU";
+        if (mode != "fallback") pathName = mode.c_str();
+        std::printf("[Bench] renderer=%s chunks=%d frames=%d firstFrame=%.3fms steadyAvg=%.3fms avg=%.3fms total=%.3fs setup=%.3fs\n",
+                    pathName, fallback.valid() ? fallback->getStats().totalChunks : 0,
+                    timedFrames, firstFrameSeconds * 1000.0, steadyMs, avgMs,
+                    timer->delta_s(mainStartTime, timer->tick()), setupSeconds);
+        std::fflush(stdout);
     }
     return 0;
 }
