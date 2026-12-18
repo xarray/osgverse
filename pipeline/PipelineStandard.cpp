@@ -1010,17 +1010,10 @@ namespace osgVerse
         }
 
         // Temporal anti-aliasing replaces the FXAA stage and requires the G-Buffer to be
-        // rendered with a jittered projection. It is skipped below the "good" tier (score
-        // < 75): those devices are the ones where the full-effect Viewer is already down
-        // to 30 fps or less, and the extra history pass would not be affordable
+        // rendered with a jittered projection. It is opt-in (disabled by default): an explicit
+        // enable request is honored even on low-performance devices, as the user has already
+        // accepted the possible performance cost by turning it on
         bool useTAA = spp.enableTAA && spp.enablePostEffects && spp.shaders.taaFS.valid();
-        if (useTAA && data != NULL && data->performanceTier() < 2)
-        {
-            useTAA = false;
-            OSG_NOTICE << "[StandardPipeline] Temporal anti-aliasing is switched off because of "
-                       << "the low performance score of this device (" << data->score()
-                       << ", tier " << data->performanceTier() << ")" << std::endl;
-        }
 
         // GBuffer should always be first because it also computes the scene near/far planes
         // for following stages to use
@@ -2057,7 +2050,8 @@ namespace osgVerse
         // the projection jitter (especially against a bright sky). It is therefore skipped
         // when TAA is enabled, until a procedural sky rendered inside the pipeline is ready
         if (withSky && _pipeline->getDeferredCallback() &&
-            _pipeline->getDeferredCallback()->isJitterEnabled())
+            (_pipeline->getDeferredCallback()->isJitterEnabled() ||
+             _pipeline->getStage("DeferredSky") != NULL))
         {
             withSky = false;
             OSG_NOTICE << "[StandardPipeline] Sky box is skipped because TAA is enabled."

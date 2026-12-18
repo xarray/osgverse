@@ -274,6 +274,20 @@ static void testHashSemantics(osgVerse::Test::Context& ctx)
               "fast-path first image is inserted");
     ctx.check(rm->shareImage(imgFastB.get(), true) == imgFastA.get(),
               "same image file name and layout shares without hashing pixels");
+
+    // A texture name alone is not a source file name: procedurally generated textures (such
+    // as glTF combined ORM maps) may share a name while their images have no file name and
+    // different pixels, so they must fall back to the content hash instead of being merged
+    osg::ref_ptr<osg::Image> namedImgA = makeImage(4, 4, 61, "");
+    osg::ref_ptr<osg::Image> namedImgB = makeImage(4, 4, 62, "");
+    osg::ref_ptr<osg::Texture2D> namedA = makeTexture(namedImgA.get());
+    osg::ref_ptr<osg::Texture2D> namedB = makeTexture(namedImgB.get());
+    namedA->setName("OcclusionRoughnessMetallic_");
+    namedB->setName("OcclusionRoughnessMetallic_");
+    ctx.check(rm->shareTexture(namedA.get(), true) == namedA.get(),
+              "texture without a source image file name is inserted");
+    ctx.check(rm->shareTexture(namedB.get(), true) != namedA.get(),
+              "textures sharing only a name (no source file name) are not merged when pixels differ");
 }
 
 static void testShareNodeResources(osgVerse::Test::Context& ctx)

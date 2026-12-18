@@ -28,7 +28,11 @@ namespace
             const osg::Image* image = texture->getImage(i);
             if (image && !image->getFileName().empty()) return image->getFileName();
         }
-        return texture->getName();
+        // Only a real source image file name identifies the texture content. The texture's own
+        // name is not unique (e.g. procedurally combined ORM maps all share one generated name)
+        // and must not take the fast path, otherwise different images with the same layout would
+        // be merged without comparing their pixels.
+        return std::string();
     }
 
     osg::Array* shareArray(ResourceManager* res, osg::Array* array)
@@ -422,7 +426,7 @@ osg::Texture* ResourceManager::shareTexture(osg::Texture* texture, bool addIfNot
     if (!texture) return NULL;
     std::lock_guard<std::recursive_mutex> lock(_mutex);
 
-    // Fast path: same source file name and texture layout -> reuse without hashing images
+    // Fast path: same source image file name and texture layout -> reuse without hashing images
     std::string name = getTextureName(texture);
     if (!name.empty())
     {

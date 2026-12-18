@@ -1950,6 +1950,31 @@ glibc 据此把 `fscanf`/`fread` 等经 `__REDIRECT` 指向带 `__wur`（`__attr
 验证：重建并安装 `osgVerse_Game_TideWater` 后运行，日志出现 `reef generated from code` /
 `boat generated from code`，继续进入 `scene assembly` / `Root children` / viewer 帧循环。
 
+## 修复纹理共享误合并与 --taa 强制启用（2026-12-18）
+
+1) `ResourceManager::shareTexture()` 快速路径问题：`getTextureName()` 在图片无 `fileName` 时
+回退使用 `texture->getName()`，而 glTF 的 `constructOcclusionRoughnessMetallic()` 生成的 ORM
+纹理全部名为 `OcclusionRoughnessMetallic_` 且图片无文件名，导致所有相同尺寸/格式的 ORM 纹理
+被合并成第一个（粗糙度/金属度/遮蔽错误，表现为杂乱斑点；normal 贴图因 URI 文件名唯一未受影响）。
+修复：`getTextureName()` 只返回真实 `image->getFileName()`，没有源文件名时走完整内容 hash。
+验证：`osgVerse_Test_Resource_Manager` 全部 70 项通过；读取 `Sponza.gltf` 后 ORM 纹理从 1 个恢复为
+20 个不同内容纹理（24 个材质按真实 roughness 图内容去重）。
+
+2) `--taa` 强制启用：删除 `setupStandardPipeline()` 中按 `performanceTier() < 2` 自动关闭 TAA 的
+逻辑（TAA 默认关闭，显式 `--taa` 表示用户接受性能损失）；同时天空盒移除条件补上
+`Pipeline::getStage("DeferredSky") != NULL`，使关闭 jitter 时 TAA 的 deferred sky 路径也能正确替换
+前向天空盒。验证：GTX 1070（score 68, tier 1）下 `--taa` 日志不再出现关闭提示，出现
+`Sky box is rendered in deferred pass when TAA is enabled.`，画面与默认相比明显变化（deferred sky
+生效，整体略暗）。
+
+3) 追加排查 `Sponza.gltf` 与 `Sponza.osgb` 近景（房檐）凹凸差异：两者 103 个几何体的
+normal/tangent 顶点数据完全一致（192496 顶点 maxDiff=0），法线贴图也没有被错误共享
+（24 个 normal 纹理中仅 2 组共 6 张源图本就像素完全相同，按内容 hash 合并）。差异来自
+`Sponza.osgb` 由 `TextureOptimizer` + `UseBASISU=1` 生成，法线贴图经 BasisU 转成了
+DXT1/BC1（`GL_COMPRESSED_RGB_S3TC_DXT1_EXT`，11 级 mip），而 gltf 加载的是原始 JPEG
+（RGB8）。实测同一张法线图 DXT1 解码相对原件法线角度误差 mean=4.44°、p95=11.5°、
+p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸细节不同。
+
 ## Contributing
 
 When contributing:

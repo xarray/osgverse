@@ -604,8 +604,9 @@ namespace osgVerse
             radiance the GI rays pick up. Ignored on the GLES2 builds and together with
             debugShadowCombination (their combined buffer does not hold the real radiance) */
         bool enableGI;
-        /** Temporal anti-aliasing. It needs the jittered projection & history buffer of the
-            G-Buffer, and is switched off automatically on low-performance devices */
+        /** Temporal anti-aliasing (opt-in, disabled by default). It needs the jittered
+            projection & history buffer of the G-Buffer; an explicit enable request is not
+            downgraded automatically on low-performance devices */
         bool enableTAA;
         /** Bloom (brightness extraction -> downsampled chain -> combine). It is independent of
             the eye adaptation below: turning the bloom off keeps the auto exposure alive, and

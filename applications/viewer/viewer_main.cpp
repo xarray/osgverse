@@ -447,9 +447,9 @@ int main(int argc, char** argv)
     arguments.read("--shadow-blur", shadowBlur);
     if (shadowBlur > 0.0f) params.shadowFilterSize = shadowBlur;
 
-    // Temporal anti-aliasing is opt-in: it is disabled by default and also skipped
-    // automatically on low-performance devices (see setupStandardPipeline). Without it the
-    // pipeline falls back to FXAA
+    // Temporal anti-aliasing is opt-in: it is disabled by default, and once requested it is
+    // enforced regardless of the detected device performance (the user accepts the cost).
+    // Without it the pipeline falls back to FXAA
     if (arguments.read("--taa")) { params.enableTAA = true; params.useDeferredSky = true; }
     if (arguments.read("--no-taa")) params.enableTAA = false;
     if (noSky) params.useDeferredSky = false;  // --no-sky: no deferred sky either
@@ -507,9 +507,11 @@ int main(int argc, char** argv)
     // the input of TAA: its pixels would be composited on top of the resolved color without
     // any temporal accumulation, while the objects in front of it are still accumulated, and
     // the silhouette against the sky would keep flickering with the projection jitter. It is
-    // therefore removed when TAA is really enabled (low-performance devices may have refused
-    // it in setupStandardPipeline, in which case FXAA and the sky box are both kept)
-    if (pipeline->getDeferredCallback() && pipeline->getDeferredCallback()->isJitterEnabled())
+    // therefore removed when TAA is really enabled (or its deferred sky pass was created;
+    // otherwise FXAA and the sky box are both kept)
+    if (pipeline->getDeferredCallback() &&
+        (pipeline->getDeferredCallback()->isJitterEnabled() ||
+         pipeline->getStage("DeferredSky") != NULL))
     {
         OSG_NOTICE << "[Viewer] Sky box is rendered in deferred pass when TAA is enabled." << std::endl;
         postCamera->removeChild(skybox.get());
