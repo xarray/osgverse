@@ -115,7 +115,7 @@ namespace osgVerse
         _lightView = osg::Matrixd::lookAt(eye, center, up);
 
         const osg::Vec3d e(radius, radius, radius);
-        osg::BoundingBoxd bb(center - e, center + e), ls;
+        VERSE_BOUNDINGBOX_TYPE bb(center - e, center + e), ls;
         for (int i = 0; i < 8; ++i) ls.expandBy(bb.corner(i) * _lightView);
         _near = osg::maximum(0.1, -ls.zMax() - 1.0);
         _far = osg::maximum(_near + 1.0, -ls.zMin() + 1.0);

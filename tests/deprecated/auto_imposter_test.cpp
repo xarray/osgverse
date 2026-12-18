@@ -53,7 +53,7 @@ public:
             osgVerse::MeshCollector mc; geode->accept(mc);
             std::cout << osgVerse::getNodePathID(*geode) << ": " << geode->referenceCount() << "\n";
 
-            osg::BoundingBoxd bb = mc.getBoundingBox(); osg::Vec3 halfExtent = (bb._max - bb._min) * 0.5f;
+            VERSE_BOUNDINGBOX_TYPE bb = mc.getBoundingBox(); osg::Vec3 halfExtent = (bb._max - bb._min) * 0.5f;
             osg::Vec3 axis0 = osg::X_AXIS * halfExtent.x(), axis1 = osg::Y_AXIS * halfExtent.y();
             osg::Vec3 axis2 = osg::Z_AXIS * halfExtent.z();
 

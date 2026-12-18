@@ -55,7 +55,7 @@ static void addOctreeNodeToGeometry(const BoundsOctreeNode<GeometryMergeData>& n
 {
     if (node.hasAnyObjects())
     {
-        osg::BoundingBoxd bb; double half = node.baseLength * 0.5;
+        VERSE_BOUNDINGBOX_TYPE bb; double half = node.baseLength * 0.5;
         bb._min = node.center - osg::Vec3d(half, half, half);
         bb._max = node.center + osg::Vec3d(half, half, half);
 
@@ -298,9 +298,9 @@ osg::Node* GeometryMerger::processAsOctree(const std::vector<GeometryPair>& geom
         gd->matrix = geomList[i].second;
 
 #if OSG_VERSION_GREATER_THAN(3, 2, 3)
-        osg::BoundingBoxd bbox1, bbox0 = gd->geometry->getBoundingBox();
+        VERSE_BOUNDINGBOX_TYPE bbox1, bbox0 = gd->geometry->getBoundingBox();
 #else
-        osg::BoundingBoxd bbox1, bbox0 = osg::BoundingBoxd(
+        VERSE_BOUNDINGBOX_TYPE bbox1, bbox0 = VERSE_BOUNDINGBOX_TYPE(
             gd->geometry->getBound()._min, gd->geometry->getBound()._max);
 #endif
         for (int j = 0; j < 8; ++j) bbox1.expandBy(bbox0.corner(j) * gd->matrix);
@@ -419,7 +419,7 @@ osg::Geometry* GeometryMerger::createIndirect(const std::vector<GeometryPair>& g
     osg::ref_ptr<IndirectCommandDrawElements> icde = new IndirectCommandDrawElements;
     mde->setIndirectCommandArray(icde.get());
 
-    osg::ref_ptr<osg::Geometry> resultGeom = new osg::Geometry; osg::BoundingBoxd bbox;
+    osg::ref_ptr<osg::Geometry> resultGeom = new osg::Geometry; VERSE_BOUNDINGBOX_TYPE bbox;
     for (size_t i = offset; i < end; ++i)
     {
         osg::Geometry* geom = geomList[i].first;

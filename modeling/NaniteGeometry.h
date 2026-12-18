@@ -1,6 +1,9 @@
 #ifndef OSGVERSE_NANITE_GEOMETRY_HPP
 #define OSGVERSE_NANITE_GEOMETRY_HPP
 
+#ifndef VERSE_BOUNDINGBOX_TYPE
+#   define VERSE_BOUNDINGBOX_TYPE osg::BoundingBoxd
+#endif
 #include <osg/Referenced>
 #include <osg/ref_ptr>
 #include <osg/BoundingBox>
@@ -137,7 +140,7 @@ namespace osgVerse
         const std::vector<unsigned int>& getSourceIndices() const { return _sourceIndices; }
         const std::vector<NaniteCluster>& getClusters() const { return _clusters; }
         const std::vector<NaniteGroup>& getGroups() const { return _groups; }
-        const osg::BoundingBoxd& getBoundingBox() const { return _boundingBox; }
+        const VERSE_BOUNDINGBOX_TYPE& getBoundingBox() const { return _boundingBox; }
         size_t getSourceTriangleCount() const { return _sourceIndices.size() / 3; }
 
         /** Approximation error of a cluster relative to its refined geometry (0 for original). */
@@ -153,7 +156,7 @@ namespace osgVerse
         std::vector<unsigned int> _clusterIndices;
         std::vector<NaniteCluster> _clusters;
         std::vector<NaniteGroup> _groups;
-        osg::BoundingBoxd _boundingBox;
+        VERSE_BOUNDINGBOX_TYPE _boundingBox;
     };
 }
 

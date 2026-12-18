@@ -55,7 +55,7 @@ int main(int argc, char** argv)
             else s_hashMap[key] = 1;*/
 
             static std::map<int, int> ampValues; ampValues[(int)(power / 500.0)]++;
-            static osg::BoundingBoxd bb; bb.expandBy(osg::Vec3d(lat, lon, z));
+            static VERSE_BOUNDINGBOX_TYPE bb; bb.expandBy(osg::Vec3d(lat, lon, z));
             static double pMin = FLT_MAX, pMax = -FLT_MAX;
             if (power < pMin) pMin = power; if (power > pMax) pMax = power;
             if (!(id % 100000))

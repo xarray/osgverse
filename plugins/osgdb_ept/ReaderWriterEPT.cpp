@@ -84,7 +84,7 @@ public:
 
         int level = atoi(loc[0].c_str()), locX = atoi(loc[1].c_str()),
             locY = atoi(loc[2].c_str()), locZ = atoi(loc[3].c_str());
-        osg::BoundingBoxd bb = computeBound(level, locX, locY, locZ);
+        VERSE_BOUNDINGBOX_TYPE bb = computeBound(level, locX, locY, locZ);
 
         osg::ref_ptr<osg::PagedLOD> plod = new osg::PagedLOD;
         plod->setName(hierarchyName);
@@ -166,12 +166,12 @@ protected:
         }
     }
 
-    osg::BoundingBoxd computeBound(int level, int locX, int locY, int locZ)
+    VERSE_BOUNDINGBOX_TYPE computeBound(int level, int locX, int locY, int locZ)
     {
         osg::Vec3d cellSize = (_maxTotalBound - _minTotalBound) / pow(2.0, (double)level);
         osg::Vec3d minBound = _minTotalBound + osg::Vec3d(
             (double)locX * cellSize[0], (double)locY * cellSize[1], (double)locZ * cellSize[2]);
-        return osg::BoundingBoxd(minBound, minBound + cellSize);
+        return VERSE_BOUNDINGBOX_TYPE(minBound, minBound + cellSize);
     }
 
     static ReadEptSettings* getDefaultEptSettings()

@@ -1,6 +1,9 @@
 #ifndef MANA_AI_RECASTMANAGER_HPP
 #define MANA_AI_RECASTMANAGER_HPP
 
+#ifndef VERSE_BOUNDINGBOX_TYPE
+#   define VERSE_BOUNDINGBOX_TYPE osg::BoundingBoxd
+#endif
 #include <osg/Version>
 #include <osg/Texture2D>
 #include <osg/Geometry>
@@ -135,7 +138,7 @@ namespace osgVerse
         bool initializeNavMesh(const osg::Vec3& o, float tileW, float tileH, int maxPolys, int maxTiles);
         bool initializeQuery();
         bool buildTiles(const std::vector<osg::Vec3>& va, const std::vector<unsigned int>& indices,
-                        const osg::BoundingBoxd& worldBB, const osg::Vec2d& tileStart, const osg::Vec2d& tileEnd);
+                        const VERSE_BOUNDINGBOX_TYPE& worldBB, const osg::Vec2d& tileStart, const osg::Vec2d& tileEnd);
 
         std::map<osg::Node*, osg::observer_ptr<Agent>> _agentFinderMap;
         std::set<osg::ref_ptr<Agent>> _agents;

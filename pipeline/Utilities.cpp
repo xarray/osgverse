@@ -1296,7 +1296,7 @@ namespace osgVerse
         return camera.release();
     }
 
-    void alignCameraToBox(osg::Camera* camera, const osg::BoundingBoxd& bb,
+    void alignCameraToBox(osg::Camera* camera, const VERSE_BOUNDINGBOX_TYPE& bb,
                           int resW, int resH, osg::TextureCubeMap::Face face)
     {
         double xHalf = (bb.xMax() - bb.xMin()) / 2.0, yHalf = (bb.yMax() - bb.yMin()) / 2.0;
@@ -1831,7 +1831,7 @@ namespace osgVerse
     Frustum::AABB Frustum::createShadowBound(
             const std::vector<osg::Vec3d>& refPoints, const osg::Matrix& worldToLocal)
     {
-        osg::BoundingBoxd lightSpaceBB0, lightSpaceBB1;
+        VERSE_BOUNDINGBOX_TYPE lightSpaceBB0, lightSpaceBB1;
         for (int i = 0; i < 8; ++i) lightSpaceBB0.expandBy(corners[i] * worldToLocal);
         if (refPoints.empty()) return AABB(lightSpaceBB0._min, lightSpaceBB0._max);
 

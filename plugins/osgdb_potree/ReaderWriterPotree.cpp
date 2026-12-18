@@ -208,7 +208,7 @@ protected:
         for (const auto& v : bbox_min_arr) bbox_min.push_back(v.get<double>());
         for (const auto& v : bbox_max_arr) bbox_max.push_back(v.get<double>());
 
-        attributes->_box = osg::BoundingBoxd(
+        attributes->_box = VERSE_BOUNDINGBOX_TYPE(
             osg::Vec3d(bbox_min[0], bbox_min[1], bbox_min[2]),
             osg::Vec3d(bbox_max[0], bbox_max[1], bbox_max[2])
         );

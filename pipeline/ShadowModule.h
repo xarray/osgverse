@@ -1,6 +1,9 @@
 #ifndef MANA_PP_SHADOW_MODULE_HPP
 #define MANA_PP_SHADOW_MODULE_HPP
 
+#ifndef VERSE_BOUNDINGBOX_TYPE
+#   define VERSE_BOUNDINGBOX_TYPE osg::BoundingBoxd
+#endif
 #include <osg/CullFace>
 #include <osg/PolygonOffset>
 #include <osg/Texture2DArray>
@@ -16,7 +19,7 @@ namespace osgVerse
     public:
         struct ShadowData : public osg::Referenced  // will be set to camera's user-data
         {
-            int index, smallPixels; osg::BoundingBoxd bound;
+            int index, smallPixels; VERSE_BOUNDINGBOX_TYPE bound;
             osg::Matrix viewMatrix, projMatrix; osg::ref_ptr<osg::Viewport> _viewport;
             ShadowData() { index = -1; smallPixels = 0; }
         };
@@ -50,8 +53,7 @@ namespace osgVerse
         void setLightState(const osg::Vec3& pos, const osg::Vec3& dir, double maxDistance = -1.0,
                            bool retainLightPos = false);
 
-        void addReferenceBound(const osg::BoundingBoxd& bb, bool toReset);
-        void addReferenceBound(const osg::BoundingBoxf& bb, bool toReset);
+        void addReferenceBound(const VERSE_BOUNDINGBOX_TYPE& bb, bool toReset);
         void addReferencePoints(const std::vector<osg::Vec3d>& pt, bool toReset);
 
         /** Provide the scene-data root so the cascaded shadow maps can be fitted to the whole

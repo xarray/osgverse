@@ -1,5 +1,9 @@
 
 #pragma once
+
+#ifndef VERSE_BOUNDINGBOX_TYPE
+#   define VERSE_BOUNDINGBOX_TYPE osg::BoundingBoxd
+#endif
 #include <vector>
 #include <string>
 #include <unordered_map>
@@ -183,7 +187,7 @@ struct Attribute
 class Attributes : public osg::Referenced
 {
 public:
-    osg::BoundingBoxd _box;
+    VERSE_BOUNDINGBOX_TYPE _box;
     std::vector<Attribute> _list;
     int _bytes = 0;
 

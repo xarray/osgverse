@@ -337,6 +337,8 @@ SET(VERSE_USE_NVGPU_ON_OPTIMUS ON CACHE BOOL "Use high-performance GPU on Nvidia
 SET(VERSE_USE_MTT_DRIVER OFF CACHE BOOL "Use MooreThreads MTT drivers (OpenGL implementation may be slightly different)")
 SET(VERSE_SUPPORT_CPP17 ON CACHE BOOL "Enable build of libraries using C++ 17 standard (otherwise use C++ 14)")
 SET(VERSE_USE_WEBGPU OFF CACHE BOOL "Enable WebGPU support (Emscripten with gles-on-webgpu), which adds GraphicsWindowWGPU")
+SET(VERSE_OUTPUT_PREFIX "osg" CACHE STRING "Prefix of generated target names, replacing the leading 'osg' (e.g. osgVersePipeline -> k3dVersePipeline)")
+SET(VERSE_BOUNDINGBOX_TYPE "osg::BoundingBoxd" CACHE STRING "Bounding box type used throughout osgVerse code (e.g. osg::BoundingBoxd or osg::BoundingBoxf)")
 
 SET(VERSE_COMPILER_NAME "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 IF(USE_WASM_OPTIONS)
@@ -619,6 +621,7 @@ ENDIF()
 
 ######################################### Platform Definintions
 ADD_DEFINITIONS(-DPREPENDED_HEADER="pipeline/Allocator.h")
+ADD_DEFINITIONS(-DVERSE_BOUNDINGBOX_TYPE=${VERSE_BOUNDINGBOX_TYPE})
 IF(VERSE_USE_MIMALLOC)
     # TODO: static mimalloc building support?
     SET(EXTERNAL_LIBRARIES mimalloc ${EXTERNAL_LIBRARIES})
@@ -761,6 +764,9 @@ IF(OSG_INCLUDE_DIR AND OSG_LIB_DIR)
     IF(VERSE_BUILD_3RDPARTIES)
         MESSAGE(STATUS "[osgVerse] Build third-party libraries under helpers/toolchain_builder.")
         ADD_SUBDIRECTORY(helpers/toolchain_builder)
+        # toolchain_builder defines its own NEW_* macros in a nested project, which would shadow
+        # the osgVerse ones for all following subdirectories: restore them here
+        INCLUDE(VerseMacros)
         SET(THIRDPARTY_INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/helpers/toolchain_builder/freetype/include
                                     ${CMAKE_SOURCE_DIR}/helpers/toolchain_builder/jpeg ${CMAKE_SOURCE_DIR}/helpers/toolchain_builder/png
                                     ${CMAKE_SOURCE_DIR}/helpers/toolchain_builder/tiff ${CMAKE_BINARY_DIR}/helpers/toolchain_builder/tiff

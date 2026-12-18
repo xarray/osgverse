@@ -1,6 +1,9 @@
 #ifndef MANA_MODELING_OCTREE_HPP
 #define MANA_MODELING_OCTREE_HPP
 
+#ifndef VERSE_BOUNDINGBOX_TYPE
+#   define VERSE_BOUNDINGBOX_TYPE osg::BoundingBoxd
+#endif
 #include <osg/io_utils>
 #include <osg/Math>
 #include <osg/Vec2>
@@ -22,7 +25,7 @@ namespace osgVerse
         struct OctreeObject
         {
             osg::ref_ptr<T> object;
-            osg::BoundingBoxd bounds;
+            VERSE_BOUNDINGBOX_TYPE bounds;
         };
 
         BoundsOctreeNode(float bLength = 1.0f, float mSize = 1.0f, float lVal = 1.0f,
@@ -64,14 +67,14 @@ namespace osgVerse
             setBoundData(_childBounds[7], center + osg::Vec3d(quarter, -quarter, quarter), childActualSize);
         }
 
-        void getChildBounds(std::vector<osg::BoundingBoxd>& bounds) const
+        void getChildBounds(std::vector<VERSE_BOUNDINGBOX_TYPE>& bounds) const
         {
             for (size_t i = 0; i < _children.size(); ++i)
                 _children[i].getChildBounds(bounds);
             bounds.push_back(_bounds);
         }
 
-        bool add(T* obj, const osg::BoundingBoxd& objBounds)
+        bool add(T* obj, const VERSE_BOUNDINGBOX_TYPE& objBounds)
         {
             if (!encapsulates(_bounds, objBounds)) return false;
             subAdd(obj, objBounds); return true;
@@ -102,13 +105,13 @@ namespace osgVerse
             return removed;
         }
 
-        bool remove(T* obj, const osg::BoundingBoxd& objBounds)
+        bool remove(T* obj, const VERSE_BOUNDINGBOX_TYPE& objBounds)
         {
             if (!encapsulates(_bounds, objBounds)) return false;
             return subRemove(obj, objBounds);
         }
 
-        bool isColliding(const osg::BoundingBoxd& checkBounds) const
+        bool isColliding(const VERSE_BOUNDINGBOX_TYPE& checkBounds) const
         {
             if (!_bounds.intersects(checkBounds)) return false;
             for (size_t i = 0; i < _objects.size(); ++i)
@@ -119,7 +122,7 @@ namespace osgVerse
             return false;
         }
 
-        void getColliding(const osg::BoundingBoxd& checkBounds,
+        void getColliding(const VERSE_BOUNDINGBOX_TYPE& checkBounds,
                           std::vector<osg::ref_ptr<T>>& result) const
         {
             if (!_bounds.intersects(checkBounds)) return;
@@ -198,7 +201,7 @@ namespace osgVerse
         osg::Vec3d center; float baseLength;
 
     private:
-        void subAdd(T* obj, const osg::BoundingBoxd& objBounds)
+        void subAdd(T* obj, const VERSE_BOUNDINGBOX_TYPE& objBounds)
         {   // We always put things in the deepest possible child
             // So we can skip some checks if there are children already
             if (!hasChildren())
@@ -240,7 +243,7 @@ namespace osgVerse
             }
         }
 
-        bool subRemove(T* obj, const osg::BoundingBoxd& objBounds)
+        bool subRemove(T* obj, const VERSE_BOUNDINGBOX_TYPE& objBounds)
         {
             bool removed = false;
             for (size_t i = 0; i < _objects.size(); ++i)
@@ -328,11 +331,11 @@ namespace osgVerse
             return totalObjects <= _numObjectsAllowed;
         }
         
-        void setBoundData(osg::BoundingBoxd& bb, const osg::Vec3d& c, const osg::Vec3d& s)
+        void setBoundData(VERSE_BOUNDINGBOX_TYPE& bb, const osg::Vec3d& c, const osg::Vec3d& s)
         { osg::Vec3d half = s * 0.5; bb._min = c - half; bb._max = c + half; }
 
-        bool encapsulates(const osg::BoundingBoxd& outBounds,
-                          const osg::BoundingBoxd& inBounds) const
+        bool encapsulates(const VERSE_BOUNDINGBOX_TYPE& outBounds,
+                          const VERSE_BOUNDINGBOX_TYPE& inBounds) const
         { return outBounds.contains(inBounds._min) && outBounds.contains(inBounds._max); }
 
         bool hasChildren() const
@@ -340,8 +343,8 @@ namespace osgVerse
 
         std::vector<OctreeObject> _objects;
         std::vector<BoundsOctreeNode<T>> _children;
-        std::vector<osg::BoundingBoxd> _childBounds;
-        osg::BoundingBoxd _bounds;
+        std::vector<VERSE_BOUNDINGBOX_TYPE> _childBounds;
+        VERSE_BOUNDINGBOX_TYPE _bounds;
         float _looseness, _minSize, _adjLength;
         int _numObjectsAllowed;
     };
@@ -365,7 +368,7 @@ namespace osgVerse
                 _initialSize, _minSize, _looseness, initialWorldPos, _numObjectsAllowed);
         }
 
-        void add(T* obj, const osg::BoundingBoxd& objBounds)
+        void add(T* obj, const VERSE_BOUNDINGBOX_TYPE& objBounds)
         {   // Add object or expand the octree until it can be added
             int count = 0;
             while (!_rootNode.add(obj, objBounds))
@@ -383,17 +386,17 @@ namespace osgVerse
             return removed;
         }
 
-        bool remove(T* obj, const osg::BoundingBoxd& objBounds)
+        bool remove(T* obj, const VERSE_BOUNDINGBOX_TYPE& objBounds)
         {
             bool removed = _rootNode.remove(obj, objBounds);
             if (removed) { _count--; shrink(); }
             return removed;
         }
 
-        bool isColliding(const osg::BoundingBoxd& checkBounds) const
+        bool isColliding(const VERSE_BOUNDINGBOX_TYPE& checkBounds) const
         { return _rootNode.isColliding(checkBounds); }
 
-        std::vector<osg::ref_ptr<T>> getColliding(const osg::BoundingBoxd& checkBounds) const
+        std::vector<osg::ref_ptr<T>> getColliding(const VERSE_BOUNDINGBOX_TYPE& checkBounds) const
         {
             std::vector<osg::ref_ptr<T>> colliding;
             _rootNode.getColliding(checkBounds, colliding);
@@ -404,9 +407,9 @@ namespace osgVerse
         BoundsOctreeNode<T>& getRoot() { return _rootNode; }
         int getMaxCount() const { return _count; }
 
-        std::vector<osg::BoundingBoxd> getChildBounds() const
+        std::vector<VERSE_BOUNDINGBOX_TYPE> getChildBounds() const
         {
-            std::vector<osg::BoundingBoxd> boundsList;
+            std::vector<VERSE_BOUNDINGBOX_TYPE> boundsList;
             _rootNode.getChildBounds(boundsList); return boundsList;
         }
 

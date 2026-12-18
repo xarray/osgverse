@@ -196,7 +196,7 @@ namespace osgVerse
         }
 
         // Instances: one copy by default; with --instances N copies are laid out on an XZ grid.
-        osg::BoundingBoxd bb;
+        VERSE_BOUNDINGBOX_TYPE bb;
         bb.init();
         for (size_t i = 0; i < _chunks.size(); ++i) bb.expandBy(_chunks[i].bounds);
         osg::Vec3d bbCenter = bb.center();

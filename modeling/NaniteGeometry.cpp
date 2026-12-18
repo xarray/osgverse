@@ -153,7 +153,7 @@ namespace osgVerse
         }
 
         osg::Timer_t t0 = osg::Timer::instance()->tick();
-        osg::BoundingBoxd bb;
+        VERSE_BOUNDINGBOX_TYPE bb;
         for (size_t i = 0; i < vertices.size(); ++i)
             bb.expandBy(osg::Vec3(vertices[i].px, vertices[i].py, vertices[i].pz));
 

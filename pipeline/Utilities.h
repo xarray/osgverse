@@ -1,6 +1,9 @@
 #ifndef MANA_PP_UTILITIES_HPP
 #define MANA_PP_UTILITIES_HPP
 
+#ifndef VERSE_BOUNDINGBOX_TYPE
+#   define VERSE_BOUNDINGBOX_TYPE osg::BoundingBoxd
+#endif
 #ifndef ONLY_CUDA_DEFINITIONS
 #include <osg/Polytope>
 #include <osg/BufferObject>
@@ -305,7 +308,7 @@ namespace osgVerse
     extern void obtainScreenResolution(unsigned int& w, unsigned int& h);
 
     /** Align the camera (usually RTT) to a bounding box to capture one of its face exactly */
-    extern void alignCameraToBox(osg::Camera* camera, const osg::BoundingBoxd& bb, int resW, int resH,
+    extern void alignCameraToBox(osg::Camera* camera, const VERSE_BOUNDINGBOX_TYPE& bb, int resW, int resH,
                                  osg::TextureCubeMap::Face face = osg::TextureCubeMap::POSITIVE_Z);
 
     /** A camera view orbiting around a model, used by orbit-based analysis and rendering */

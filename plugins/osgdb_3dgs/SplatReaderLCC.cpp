@@ -196,7 +196,7 @@ osg::ref_ptr<osg::Node> loadSplatFromXGrids(std::istream& in, const std::string&
     double cellLengthX = document.get("cellLengthX").get<double>();
     double cellLengthY = document.get("cellLengthY").get<double>();
 
-    osg::BoundingBoxd worldBox; picojson::value& bbJson = document.get("boundingBox");
+    VERSE_BOUNDINGBOX_TYPE worldBox; picojson::value& bbJson = document.get("boundingBox");
     picojson::array& bbMinJson = bbJson.get("min").get<picojson::array>();
     picojson::array& bbMaxJson = bbJson.get("max").get<picojson::array>();
     if (bbMinJson.size() > 2 && bbMaxJson.size() > 2)

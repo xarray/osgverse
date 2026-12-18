@@ -267,7 +267,7 @@ bool LightCluster::build(const osg::Matrix& projMatrix, const osg::Vec2s& viewpo
 
         osg::Vec3d c(l.eyePosition.x(), l.eyePosition.y(), l.eyePosition.z());
         osg::Vec3d ext(l.range, l.range, l.range);
-        octree.add(new BoundedLight(l.index), osg::BoundingBoxd(c - ext, c + ext));
+        octree.add(new BoundedLight(l.index), VERSE_BOUNDINGBOX_TYPE(c - ext, c + ext));
     }
 
     // 3) Walk the clusters and collect the affecting lights of each one. The light lists are
@@ -296,7 +296,7 @@ bool LightCluster::build(const osg::Matrix& projMatrix, const osg::Vec2s& viewpo
                 // View-space AABB of the cluster: 4 NDC corners at both slice depths. The AABB
                 // is slightly enlarged so that a fragment on a cluster border (where the shader
                 // and this code round differently) never loses the lights it should see
-                osg::BoundingBoxd bb;
+                VERSE_BOUNDINGBOX_TYPE bb;
                 for (int ci = 0; ci < 4; ++ci)
                 {
                     float nx = (ci & 1) ? nx1 : nx0, ny = (ci & 2) ? ny1 : ny0;

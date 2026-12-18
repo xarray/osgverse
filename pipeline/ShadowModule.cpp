@@ -563,13 +563,7 @@ namespace osgVerse
         _referencePoints.insert(_referencePoints.end(), pt.begin(), pt.end());
     }
 
-    void ShadowModule::addReferenceBound(const osg::BoundingBoxd& bb, bool toReset)
-    {
-        if (toReset) _referencePoints.clear(); _dirtyReference = true;
-        for (int i = 0; i < 8; ++i) _referencePoints.push_back(bb.corner(i));
-    }
-
-    void ShadowModule::addReferenceBound(const osg::BoundingBoxf& bb, bool toReset)
+    void ShadowModule::addReferenceBound(const VERSE_BOUNDINGBOX_TYPE& bb, bool toReset)
     {
         if (toReset) _referencePoints.clear(); _dirtyReference = true;
         for (int i = 0; i < 8; ++i) _referencePoints.push_back(bb.corner(i));
@@ -690,7 +684,7 @@ namespace osgVerse
 
         // Split the main frustum
         size_t numCameras = _shadowCameras.size();
-        std::vector<osg::BoundingBoxd> shadowBBs(numCameras);
+        std::vector<VERSE_BOUNDINGBOX_TYPE> shadowBBs(numCameras);
 
         // The ortho near plane only needs to start where the nearest possible shadow caster is,
         // instead of at the light position (0.0). Shadow maps are stored in half-float
@@ -699,7 +693,7 @@ namespace osgVerse
         // A directional light rig is pulled back behind the eye (see above), so
         // the near plane can sit at the light itself; a retained/point light rig
         // still fits it to the reference bounds.
-        double zNearTotal = 0.0; osg::BoundingBoxd refBB;
+        double zNearTotal = 0.0; VERSE_BOUNDINGBOX_TYPE refBB;
         for (size_t i = 0; i < _referencePoints.size(); ++i)
             refBB.expandBy(_referencePoints[i] * _lightMatrix);
         if (_retainLightPos && !_referencePoints.empty())
@@ -730,7 +724,7 @@ namespace osgVerse
         {
             Frustum frustum; frustum.create(viewMat, proj, splitDepths[i], splitDepths[i + 1]);
             Frustum::AABB aabb = frustum.createShadowBound(_referencePoints, _lightMatrix);
-            shadowBBs[i] = osg::BoundingBoxd(aabb.first, aabb.second);
+            shadowBBs[i] = VERSE_BOUNDINGBOX_TYPE(aabb.first, aabb.second);
         }
 
         // Receiver-side bias data of each cascade, gathered here and uploaded once after the
@@ -743,7 +737,7 @@ namespace osgVerse
 
         for (size_t i = 0; i < numCameras; ++i)
         {
-            const osg::BoundingBoxd& shadowBB = shadowBBs[i];
+            const VERSE_BOUNDINGBOX_TYPE& shadowBB = shadowBBs[i];
             const osg::Vec3 center = shadowBB.center();
             double radius = osg::maximum(shadowBB.xMax() - shadowBB.xMin(),
                                          shadowBB.yMax() - shadowBB.yMin()) * 0.5;

@@ -23,6 +23,7 @@ SET(osgVerse_VERSION "@VERSE_VERSION@")
 SET(osgVerse_API "@VERSE_GRAPHICS_API@")
 SET(osgVerse_PLATFORM "@VERSE_PLATFORM@")
 SET(osgVerse_DEPS_ROOT "@THIRDPARTY_ROOT@")
+SET(osgVerse_OUTPUT_PREFIX "@VERSE_OUTPUT_PREFIX@")
 SET(osgVerse_FOUND FALSE)
 
 SET(OSG_INCLUDE_DIRS "@OSG_INCLUDE_DIR@" "@OSG_BUILD_INCLUDE_DIR@")
@@ -47,11 +48,12 @@ MACRO(LINK_OSG_LIBRARY PROJECT_NAME)
 ENDMACRO(LINK_OSG_LIBRARY)
 
 MACRO(FIND_LIBRARY_DATA LIB_NAME LIB_FILENAME)
+    STRING(REGEX REPLACE "^osg" "${osgVerse_OUTPUT_PREFIX}" _VERSE_LIB_FILENAME "${LIB_FILENAME}")
     FIND_LIBRARY(osgVerse_${LIB_NAME}_LIBRARY
-                 NAMES ${LIB_FILENAME}.lib lib${LIB_FILENAME}.a lib${LIB_FILENAME}.so
+                 NAMES ${_VERSE_LIB_FILENAME}.lib lib${_VERSE_LIB_FILENAME}.a lib${_VERSE_LIB_FILENAME}.so
                  PATHS ${osgVerse_LIB_DIR})
     FIND_LIBRARY(osgVerse_${LIB_NAME}_LIBRARY_DBG
-                 NAMES ${LIB_FILENAME}d.lib lib${LIB_FILENAME}d.a lib${LIB_FILENAME}d.so
+                 NAMES ${_VERSE_LIB_FILENAME}d.lib lib${_VERSE_LIB_FILENAME}d.a lib${_VERSE_LIB_FILENAME}d.so
                  PATHS ${osgVerse_LIB_DIR})
 ENDMACRO(FIND_LIBRARY_DATA)
 
@@ -77,7 +79,8 @@ MACRO(ADD_LIBRARY_DEP LIB_NAME)
 ENDMACRO(ADD_LIBRARY_DEP)
 
 SET(osgVerse_ROOT_DIR ${osgVerse_DIR}/../../../)   # ${root}/lib/cmake/osgVerse
-FIND_PATH(osgVerse_LIB_DIR osgVersePipeline.lib libosgVersePipeline.a
+STRING(REGEX REPLACE "^osg" "${osgVerse_OUTPUT_PREFIX}" osgVerse_PIPELINE_FILENAME "osgVersePipeline")
+FIND_PATH(osgVerse_LIB_DIR ${osgVerse_PIPELINE_FILENAME}.lib lib${osgVerse_PIPELINE_FILENAME}.a
           PATHS ${osgVerse_ROOT_DIR}/lib /usr/lib /usr/local/lib NO_CMAKE_FIND_ROOT_PATH)
 IF(osgVerse_LIB_DIR)
     FIND_PATH(osgVerse_INCLUDE_DIR osgVerse/pipeline/Pipeline.h

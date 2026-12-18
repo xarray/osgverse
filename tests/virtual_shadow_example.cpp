@@ -380,7 +380,7 @@ int main(int argc, char** argv)
     osg::ComputeBoundsVisitor cbv;
     scene->accept(cbv);
     osg::BoundingBox bbf = cbv.getBoundingBox();
-    osg::BoundingBoxd bb;
+    VERSE_BOUNDINGBOX_TYPE bb;
     for (int i = 0; i < 8; ++i)
         bb.expandBy(osg::Vec3d(bbf.corner(i).x(), bbf.corner(i).y(), bbf.corner(i).z()));
     const osg::Vec3d center = bb.center();
@@ -394,7 +394,7 @@ int main(int argc, char** argv)
     osg::Vec3d eye = center - lightDirD * (radius * 3.0 + 1.0);
     osg::Matrixd lightView = osg::Matrixd::lookAt(eye, center, up);
 
-    osg::BoundingBoxd lightSpaceBB;
+    VERSE_BOUNDINGBOX_TYPE lightSpaceBB;
     for (int i = 0; i < 8; ++i)
         lightSpaceBB.expandBy(bb.corner(i) * lightView);
     double nearPlane = osg::maximum(0.1, -lightSpaceBB.zMax() - 1.0);

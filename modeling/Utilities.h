@@ -1,6 +1,9 @@
 #ifndef MANA_MODELING_UTILITIES_HPP
 #define MANA_MODELING_UTILITIES_HPP
 
+#ifndef VERSE_BOUNDINGBOX_TYPE
+#   define VERSE_BOUNDINGBOX_TYPE osg::BoundingBoxd
+#endif
 #include <osg/ProxyNode>
 #include <osg/PagedLOD>
 #include <osg/Transform>
@@ -87,7 +90,7 @@ namespace osgVerse
         std::vector<osg::Vec4>& getAttributes(VertexAttribute a) { return _attributes[a]; }
         const std::vector<osg::Vec3>& getVertices() const { return _vertices; }
         const std::vector<unsigned int>& getTriangles() const { return _indices; }
-        const osg::BoundingBoxd& getBoundingBox() const { return _boundingBox; }
+        const VERSE_BOUNDINGBOX_TYPE& getBoundingBox() const { return _boundingBox; }
 
         typedef std::map<osg::StateSet*, std::vector<size_t>> StateToVerticesMap;
         StateToVerticesMap& getVerticesOfStateSets() { return _vertexOfStateSetMap; }
@@ -106,7 +109,7 @@ namespace osgVerse
         StateToVerticesMap _vertexOfStateSetMap;
         std::vector<osg::Vec3> _vertices;
         std::vector<unsigned int> _indices;
-        osg::BoundingBoxd _boundingBox;
+        VERSE_BOUNDINGBOX_TYPE _boundingBox;
         bool _weldVertices, _globalVertices;
         bool _loadedFineLevels, _onlyVertexAndIndices;
     };

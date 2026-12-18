@@ -56,7 +56,7 @@ bool RecastManager::build(osg::Node* node, bool loadingFineLevels)
     if (!node) return false; else node->accept(collector);
     if (collector.getVertices().empty()) return false;
 
-    osg::BoundingBoxd worldBounds = collector.getBoundingBox();
+    VERSE_BOUNDINGBOX_TYPE worldBounds = collector.getBoundingBox();
     osg::Vec3 padding(_settings.padding * _settings.tileSize,
                       _settings.padding * _settings.tileSize, _settings.padding);
     worldBounds._min -= padding; worldBounds._max += padding;

@@ -314,7 +314,7 @@ int main(int argc, char** argv)
     osg::ref_ptr<osgVerse::NaniteFallbackRenderer> fallback;
     osg::ref_ptr<DynamicCutGeometry> dynamicCut;
     osg::ref_ptr<osg::Geode> legacyGeode;
-    osg::BoundingBoxd bounds;
+    VERSE_BOUNDINGBOX_TYPE bounds;
     if (dag.valid()) bounds = dag->getBoundingBox();
 
     if (mode == "clusters")

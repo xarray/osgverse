@@ -19,13 +19,17 @@ TARGET_LINK_LIBRARIES(${LIB_NAME} osgVerseDependency osgVerseReaderWriter osgVer
 LINK_OSG_LIBRARY(${LIB_NAME} OpenThreads osg osgDB osgUtil)
 
 # gzip decompression of .unitypackage (bundled/third-party zlib used by osgVerse)
-IF(TARGET zlib)
-    TARGET_LINK_LIBRARIES(${LIB_NAME} zlib)
-ELSEIF(ZLIB_LIBRARY_RELEASE)
-    IF(ZLIB_INCLUDE_DIR)
-        TARGET_INCLUDE_DIRECTORIES(${LIB_NAME} PRIVATE ${ZLIB_INCLUDE_DIR})
+IF(VERSE_WITH_COMMON_LIBRARIES)
+    # Prefer the in-tree zlib; when common libraries are supplied from outside
+    # (e.g. WASM/WSL) only an absolute path exists, because a bare name would
+    # become -lzlib and wasm-ld cannot resolve it
+    TARGET_INCLUDE_DIRECTORIES(${LIB_NAME} PRIVATE
+        "${CMAKE_SOURCE_DIR}/helpers/toolchain_builder/zlib")
+    IF(ZLIB_LIBRARY_RELEASE)
+        TARGET_LINK_LIBRARIES(${LIB_NAME} ${ZLIB_LIBRARY_RELEASE})
+    ELSE()
+        TARGET_LINK_LIBRARIES(${LIB_NAME} zlib)
     ENDIF()
-    TARGET_LINK_LIBRARIES(${LIB_NAME} ${ZLIB_LIBRARY_RELEASE})
 ELSE()
     FIND_PACKAGE(ZLIB REQUIRED)
     TARGET_LINK_LIBRARIES(${LIB_NAME} ZLIB::ZLIB)

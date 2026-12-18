@@ -203,9 +203,9 @@ namespace
     }
 
     // Parse boundingBox from meta JSON
-    static osg::BoundingBoxd parseBoundingBox(const picojson::object& metaObj)
+    static VERSE_BOUNDINGBOX_TYPE parseBoundingBox(const picojson::object& metaObj)
     {
-        osg::BoundingBoxd bb;
+        VERSE_BOUNDINGBOX_TYPE bb;
         auto bbIt = metaObj.find("boundingBox");
         if (bbIt == metaObj.end() || !bbIt->second.is<picojson::object>()) return bb;
 
@@ -286,7 +286,7 @@ namespace
     struct Lcc2TreeNode
     {
         std::string id;                    // node id, e.g. "0_7_0_0"
-        osg::BoundingBoxd bbox;            // node bounding box (from meta)
+        VERSE_BOUNDINGBOX_TYPE bbox;            // node bounding box (from meta)
         int childNum = 0;                  // number of child slots (may be 0)
         bool hasData = false;              // whether this node has a "data" block
 
@@ -359,7 +359,7 @@ namespace
         int totalSplats = 0;                        // total splat count
         std::string splatType = ".sog";             // ".sog" or ".spz"
         std::string name, description;              // scene name
-        osg::BoundingBoxd worldBox;                 // scene bounding box (from meta.boundingBox)
+        VERSE_BOUNDINGBOX_TYPE worldBox;                 // scene bounding box (from meta.boundingBox)
         osg::Vec3d offset, shift, scale;            // scene transform params
         int epsg = 0;
 

@@ -1,5 +1,8 @@
 #pragma once
 
+#ifndef VERSE_BOUNDINGBOX_TYPE
+#   define VERSE_BOUNDINGBOX_TYPE osg::BoundingBoxd
+#endif
 #include <recastnavigation/Recast/Recast.h>
 #include <recastnavigation/Detour/DetourCommon.h>
 #include <recastnavigation/Detour/DetourNavMesh.h>
@@ -67,7 +70,7 @@ namespace osgVerse
         NavData() : navMesh(NULL), navQuery(NULL), crowd(NULL)
         { nearestReference = 0; context = new BuildContext; queryFilter = new dtQueryFilter; }
 
-        static int calculateMaxTiles(const osg::BoundingBoxd& bb, osg::Vec2d& begin, osg::Vec2d& end,
+        static int calculateMaxTiles(const VERSE_BOUNDINGBOX_TYPE& bb, osg::Vec2d& begin, osg::Vec2d& end,
                                      int tileSize, float cellSize)
         {
             if (!bb.valid()) return 0;

@@ -1,6 +1,9 @@
 #ifndef OSGVERSE_NANITE_RENDERER_HPP
 #define OSGVERSE_NANITE_RENDERER_HPP
 
+#ifndef VERSE_BOUNDINGBOX_TYPE
+#   define VERSE_BOUNDINGBOX_TYPE osg::BoundingBoxd
+#endif
 #include <osg/Referenced>
 #include <osg/Group>
 #include <osg/Geometry>
@@ -82,7 +85,7 @@ namespace osgVerse
                     const osg::Matrixd* viewProjection = NULL);
 
         Stats getStats() const { return _stats; }
-        const osg::BoundingBoxd& getBoundingBox() const { return _bounds; }
+        const VERSE_BOUNDINGBOX_TYPE& getBoundingBox() const { return _bounds; }
         int getNumLevels() const { return int(_levelErrors.size()); }
         const std::vector<float>& getLevelErrors() const { return _levelErrors; }
         const std::vector<unsigned int>& getLevelTriangles() const { return _levelTriangles; }
@@ -114,7 +117,7 @@ namespace osgVerse
         {
             Chunk() {}
             osg::ref_ptr<NaniteGeometry> dag;
-            osg::BoundingBoxd bounds;
+            VERSE_BOUNDINGBOX_TYPE bounds;
             std::vector<Level> levels;
         };
 
@@ -129,7 +132,7 @@ namespace osgVerse
         std::vector<unsigned int> _levelTriangles, _levelClusters;
         std::vector<osg::Matrix> _instanceMatrices;
         std::vector<osg::Vec3> _instanceCenters;
-        osg::BoundingBoxd _bounds;
+        VERSE_BOUNDINGBOX_TYPE _bounds;
         osg::Vec3 _lastEye;
         bool _useInstancing;
         bool _valid;

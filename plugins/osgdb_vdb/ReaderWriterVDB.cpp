@@ -365,7 +365,7 @@ public:
         openvdb::FloatGrid::Accessor accessor = grid->getAccessor();
         grid->setName("CloudValue");
 
-        double vMin = FLT_MAX, vMax = -FLT_MAX; osg::BoundingBoxd bound;
+        double vMin = FLT_MAX, vMax = -FLT_MAX; VERSE_BOUNDINGBOX_TYPE bound;
         unsigned int size = positions->size();
         for (unsigned int i = 0; i < size; ++i)
         {

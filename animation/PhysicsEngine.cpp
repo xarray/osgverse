@@ -784,7 +784,7 @@ CollisionShapeBase* PhysicsEngine::createPhysicsHull(osg::Node* node, bool optim
 {
     osgVerse::MeshCollector bvv; if (node != NULL) node->accept(bvv);
     const std::vector<osg::Vec3>& vertices = bvv.getVertices();
-    const osg::BoundingBoxd& bb = bvv.getBoundingBox(); osg::Vec3 l = bb._max - bb._min;
+    const VERSE_BOUNDINGBOX_TYPE& bb = bvv.getBoundingBox(); osg::Vec3 l = bb._max - bb._min;
     if (vertices.empty()) return NULL;
 
     std::vector<b3Vec3> points(vertices.size());
@@ -810,7 +810,7 @@ CollisionShapeBase* PhysicsEngine::createPhysicsTriangleMesh(osg::Node* node, bo
     osgVerse::MeshCollector bvv; if (node != NULL) node->accept(bvv);
     const std::vector<osg::Vec3>& vertices = bvv.getVertices();
     const std::vector<unsigned int>& triangles = bvv.getTriangles();
-    const osg::BoundingBoxd& bb = bvv.getBoundingBox(); osg::Vec3 l = bb._max - bb._min;
+    const VERSE_BOUNDINGBOX_TYPE& bb = bvv.getBoundingBox(); osg::Vec3 l = bb._max - bb._min;
     if (vertices.empty() || triangles.empty()) return NULL;
 
     std::vector<b3Vec3> points(vertices.size());

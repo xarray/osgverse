@@ -200,7 +200,7 @@ std::vector<int> rcChunkyTriMesh::getChunksOverlappingSegment(const rcChunkyTriM
 }
 
 bool RecastManager::buildTiles(const std::vector<osg::Vec3>& va, const std::vector<unsigned int>& indices,
-                               const osg::BoundingBoxd& worldBounds, const osg::Vec2d& tileStart0,
+                               const VERSE_BOUNDINGBOX_TYPE& worldBounds, const osg::Vec2d& tileStart0,
                                const osg::Vec2d& tileEnd0)
 {
     std::vector<osg::Vec3> va1(va.size()); if (va.empty() || indices.empty()) return false;
