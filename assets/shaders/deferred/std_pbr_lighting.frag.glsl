@@ -24,8 +24,13 @@ uniform sampler2D LightParameterMap;  // (r0: col+type, r1: pos+range, r2: dir+s
 uniform mat4 GBufferMatrices[4];  // w2v, v2w, v2p, p2v
 uniform vec2 InvScreenResolution, LightNumber;  // (num, max_num)
 #ifdef VERSE_LIGHT_CLUSTER
+#ifdef VERSE_LIGHT_BUFFER
 uniform samplerBuffer LightIndexBuffer;    // light indices of each cluster, in a flat list
 uniform samplerBuffer LightClusterBuffer;  // (offset, count) of the index list of each cluster
+#else
+uniform sampler2D LightIndexMap;           // RGBA16F fallback: one index in .r per texel
+uniform sampler2D LightClusterMap;         // RGBA16F fallback: (offset%2048, offset/2048, count)
+#endif
 uniform vec3 LightClusterGrid;             // grid size: (tilesX, tilesY, slices)
 uniform vec2 LightClusterTile;             // size of one screen tile, in pixels
 uniform vec2 LightClusterDepth;            // (near, far) range the slices are distributed over
@@ -162,6 +167,25 @@ int getClusterIndex(vec3 eyePosition)
     int slice = clamp(int(f * float(slices)), 0, slices - 1);
     return (slice * gridXY.y + tile.y) * gridXY.x + tile.x;
 }
+
+vec2 getClusterRange(int clusterIndex)
+{
+#ifdef VERSE_LIGHT_BUFFER
+    return texelFetch(LightClusterBuffer, clusterIndex).rg;
+#else
+    vec3 value = texelFetch(LightClusterMap, ivec2(clusterIndex % 1024, clusterIndex / 1024), 0).rgb;
+    return vec2(value.x + value.y * 2048.0, value.z);
+#endif
+}
+
+int getClusterLight(int listIndex)
+{
+#ifdef VERSE_LIGHT_BUFFER
+    return int(texelFetch(LightIndexBuffer, listIndex).r);
+#else
+    return int(texelFetch(LightIndexMap, ivec2(listIndex % 1024, listIndex / 1024), 0).r + 0.5);
+#endif
+}
 #endif
 
 void main()
@@ -228,12 +252,12 @@ void main()
 #ifdef VERSE_LIGHT_CLUSTER
     if (LightClusterEnabled == 1)
     {
-        vec2 clusterRange = texelFetch(LightClusterBuffer, getClusterIndex(eyePosition)).rg;
-        int start = int(clusterRange.x), count = int(clusterRange.y);
+        vec2 clusterRange = getClusterRange(getClusterIndex(eyePosition));
+        int start = int(clusterRange.x + 0.5), count = int(clusterRange.y + 0.5);
         for (int i = 0; i < maxClusterLights; ++i)
         {
             if (i >= count) break;  // to avoid 'WebGL: Loop index cannot be compared with non-constant expression'
-            int id = int(texelFetch(LightIndexBuffer, start + i).r);
+            int id = getClusterLight(start + i);
             int type = getLightAttributes(id, lightColor, lightPos, lightDir, lightRange, lightSpot);
             vec3 contrib = getLightContribution(
                     type, viewDir, eyePosition, eyeNormal, lightColor, lightPos, lightDir,

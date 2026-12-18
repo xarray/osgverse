@@ -350,6 +350,9 @@ void ShaderLibrary::createShaderDefinitions(osg::Shader& shader, int glVer, int 
     if (isTextureBufferSupported(glVer, glslVer))
     {
         ss << "#define VERSE_LIGHT_BUFFER 1" << std::endl;
+    }
+    if (isLightClusterSupported(glVer, glslVer))
+    {
         ss << "#define VERSE_LIGHT_CLUSTER 1" << std::endl;
     }
 

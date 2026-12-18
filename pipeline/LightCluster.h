@@ -6,6 +6,7 @@
 #include <osg/Vec2>
 #include <osg/Vec2s>
 #include <osg/Vec3i>
+#include <osg/Texture2D>
 #include <osg/TextureBuffer>
 #include <osg/Viewport>
 #include <vector>
@@ -70,6 +71,13 @@ namespace osgVerse
         bool getEnabled() const { return _enabled; }
         void setEnabled(bool b) { _enabled = b; }
 
+        /** Select the GPU representation of the two cluster buffers. Texture buffers (TBO) are the
+            default; Texture2D (RGBA16F, 1024 texels wide) is the fallback for backends that
+            cannot express samplerBuffer, such as WebGPU. Has to be called before the buffers are
+            bound to a stage or the first build. */
+        bool getUseTextureBuffer() const { return _useTextureBuffer; }
+        void setUseTextureBuffer(bool b);
+
         /** Rebuild the cluster assignment for the current frame.
             - projMatrix: projection matrix used by the G-buffer (only its (0,0) and (1,1) terms
                           are read, as they define the frustum shape)
@@ -82,10 +90,19 @@ namespace osgVerse
                    float nearZ, float farZ, const std::vector<Light>& lights);
 
         /** GPU buffers and their uniforms, valid from construction on */
-        osg::TextureBuffer* getIndexBuffer() { return _indexBuffer.get(); }
-        osg::TextureBuffer* getClusterBuffer() { return _clusterBuffer.get(); }
-        const osg::TextureBuffer* getIndexBuffer() const { return _indexBuffer.get(); }
-        const osg::TextureBuffer* getClusterBuffer() const { return _clusterBuffer.get(); }
+        osg::Texture* getIndexBuffer();
+        osg::Texture* getClusterBuffer();
+        const osg::Texture* getIndexBuffer() const;
+        const osg::Texture* getClusterBuffer() const;
+
+        /** Make sure both buffers carry a valid image so that they can be bound to a sampler even
+            when no cluster assignment was built (clustering disabled, or no build yet). The
+            lighting shader declares the cluster samplers unconditionally when VERSE_LIGHT_CLUSTER
+            is defined, and a backend that requires every declared sampler to be bound (WebGPU)
+            otherwise rejects the lighting draw and renders black. The shader only samples these
+            buffers while LightClusterEnabled == 1, i.e. after a successful build() installed the
+            real images, so a small zero-filled image is enough here */
+        void ensureBindable();
 
         const osg::Vec3i& getGridSize() const { return _gridSize; }   // (tilesX, tilesY, slices)
         const osg::Vec2& getTilePixels() const { return _tilePixels; }
@@ -100,13 +117,14 @@ namespace osgVerse
         void ensureClusterCapacity(int needed);
 
         osg::ref_ptr<osg::TextureBuffer> _indexBuffer, _clusterBuffer;
+        osg::ref_ptr<osg::Texture2D> _indexTex, _clusterTex;
         osg::ref_ptr<osg::Image> _indexImage, _clusterImage;
         std::vector<float> _indexScratch, _clusterScratch;
         osg::Vec3i _gridSize; osg::Vec2 _tilePixels, _nearFar;
         int _tileSize, _numSlices, _numIndexEntries;
         int _indexCapacity, _clusterCapacity;
         unsigned long long _lastSignature;  // inputs of the last build (skip it when unchanged)
-        bool _enabled, _capacityWarned;
+        bool _enabled, _capacityWarned, _useTextureBuffer;
     };
 }
 

@@ -114,6 +114,14 @@ namespace osgVerse
     inline bool isTextureBufferSupported(int glVersion, int glslVersion)
     { return !g_disableTextureBuffer && (glVersion >= 310 && glslVersion >= 140); }
 
+    /** Clustered light culling is available with the TBO path, and with a plain Texture2D
+        fallback on GLES3 / desktop GLSL 3.00+ contexts that cannot bind samplerBuffer
+        (WebGPU). Keep this in sync with ShaderLibrary's VERSE_LIGHT_CLUSTER define and
+        LightCluster::setUseTextureBuffer(). */
+    inline bool isLightClusterSupported(int glVersion, int glslVersion)
+    { return isTextureBufferSupported(glVersion, glslVersion) ||
+             (glVersion >= 300 && glslVersion >= 300); }
+
     /** Module to be used in pipeline */
     class RenderingModuleBase : public osg::NodeCallback
     {

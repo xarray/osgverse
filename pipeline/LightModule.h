@@ -126,6 +126,7 @@ namespace osgVerse
         std::string _shadowModuleName;
         int _maxLightsInPass;
         bool _useTextureBuffer;
+        bool _clusterSupported;  // the lighting shader declares the cluster samplers
         double _shadowMaxDistance;
     };
 

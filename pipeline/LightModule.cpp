@@ -51,7 +51,8 @@ namespace
 namespace osgVerse
 {
     LightModule::LightModule(const std::string& name, Pipeline* pipeline, int maxLightsInPass)
-        : _pipeline(pipeline), _maxLightsInPass(maxLightsInPass), _shadowMaxDistance(-1.0)
+        : _pipeline(pipeline), _maxLightsInPass(maxLightsInPass), _clusterSupported(false),
+          _shadowMaxDistance(-1.0)
     {
         // The texture buffer object (TBO) is the default way to upload the light table. Whether
         // samplerBuffer can be used is decided from the runtime GL & GLSL versions, which is the
@@ -59,11 +60,23 @@ namespace osgVerse
         // ShaderLibrary::createShaderDefinitions), so the CPU and GPU sides always agree: a
         // compatibility profile context on a modern driver gets the TBO path as well, while
         // GLES2/WebGL1 keeps the Texture2D one. setUseTextureBuffer() can override the default
+        bool useCluster = false;
         if (pipeline)
-            _useTextureBuffer = isTextureBufferSupported(
-                pipeline->getContextTargetVersion(), pipeline->getGlslTargetVersion());
+        {
+            const int glVer = pipeline->getContextTargetVersion();
+            const int glslVer = pipeline->getGlslTargetVersion();
+            _useTextureBuffer = isTextureBufferSupported(glVer, glslVer);
+            useCluster = isLightClusterSupported(glVer, glslVer);
+        }
         else
             _useTextureBuffer = false;
+
+        // Whether the lighting shader was built with VERSE_LIGHT_CLUSTER, i.e. whether it declares
+        // the cluster samplers unconditionally. It is the same test ShaderLibrary uses for the
+        // macro, so this flag and the shader always agree. The samplers then have to be bound on
+        // every lighting draw, even when LightClusterEnabled ends up 0 (clustering disabled or no
+        // successful build) - see the note in applyTextureAndUniforms
+        _clusterSupported = useCluster;
 
         _parameterImage = new osg::Image;
         _parameterImage->allocateImage(1024, 4, 1, GL_RGBA, GL_FLOAT);
@@ -112,7 +125,8 @@ namespace osgVerse
 
         _lightNumber = new osg::Uniform("LightNumber", osg::Vec2(0.0f, (float)maxLightsInPass));
         _lightCluster = new LightCluster;
-        _lightCluster->setEnabled(_useTextureBuffer);
+        _lightCluster->setUseTextureBuffer(_useTextureBuffer);
+        _lightCluster->setEnabled(useCluster);
         _clusterEnabled = new osg::Uniform("LightClusterEnabled", 0);
         _clusterGrid = new osg::Uniform("LightClusterGrid", osg::Vec3(0.0f, 0.0f, 0.0f));
         _clusterTile = new osg::Uniform("LightClusterTile", osg::Vec2(64.0f, 64.0f));
@@ -121,7 +135,10 @@ namespace osgVerse
     }
 
     bool LightModule::getClusterEnabled() const
-    { return _useTextureBuffer && _lightCluster.valid() && _lightCluster->getEnabled(); }
+    {
+        return _lightCluster.valid() && _lightCluster->getEnabled() &&
+               _lightCluster->getUseTextureBuffer() == _useTextureBuffer;
+    }
 
     void LightModule::setClusterEnabled(bool b)
     { if (_lightCluster.valid()) _lightCluster->setEnabled(b); }
@@ -350,11 +367,20 @@ namespace osgVerse
 
         stage->applyUniform(getLightNumber());
         stage->applyUniform(_clusterEnabled.get());
-        if (getClusterEnabled() && _lightCluster->getIndexBuffer() != NULL &&
-            _lightCluster->getClusterBuffer() != NULL)
+        if (_clusterSupported && _lightCluster.valid())
         {
-            stage->applyTexture(_lightCluster->getIndexBuffer(), "LightIndexBuffer", startU + 1);
-            stage->applyTexture(_lightCluster->getClusterBuffer(), "LightClusterBuffer", startU + 2);
+            // The shader declares the cluster samplers whenever it was built with VERSE_LIGHT_CLUSTER,
+            // and a backend that requires every declared sampler to be bound (WebGPU) rejects the
+            // lighting draw otherwise, which shows up as a black frame and no GL/Dawn error. That is
+            // why they are bound even while LightClusterEnabled is 0 (clustering disabled or no
+            // successful build yet), where the shader's flat loop never samples them; ensureBindable()
+            // gives the buffers a valid, zero-filled placeholder image in that case
+            _lightCluster->ensureBindable();
+            const bool clusterTBO = _lightCluster->getUseTextureBuffer();
+            stage->applyTexture(_lightCluster->getIndexBuffer(),
+                                clusterTBO ? "LightIndexBuffer" : "LightIndexMap", startU + 1);
+            stage->applyTexture(_lightCluster->getClusterBuffer(),
+                                clusterTBO ? "LightClusterBuffer" : "LightClusterMap", startU + 2);
             stage->applyUniform(_clusterGrid.get());
             stage->applyUniform(_clusterTile.get());
             stage->applyUniform(_clusterDepth.get());
@@ -388,13 +414,18 @@ namespace osgVerse
         }
         ss->addUniform(getLightNumber());
         ss->addUniform(_clusterEnabled.get());
-        if (getClusterEnabled() && _lightCluster->getIndexBuffer() != NULL &&
-            _lightCluster->getClusterBuffer() != NULL)
+        if (_clusterSupported && _lightCluster.valid())
         {
+            // Same rule as applyTextureAndUniforms(): the shader declares the cluster samplers when
+            // built with VERSE_LIGHT_CLUSTER, so they have to be bound even while the flat loop runs
+            _lightCluster->ensureBindable();
+            const bool clusterTBO = _lightCluster->getUseTextureBuffer();
             applyTextureAttributeAndModes(ss, startU + 1, _lightCluster->getIndexBuffer());
-            ss->addUniform(new osg::Uniform("LightIndexBuffer", startU + 1));
+            ss->addUniform(new osg::Uniform(clusterTBO ? "LightIndexBuffer" : "LightIndexMap",
+                                            startU + 1));
             applyTextureAttributeAndModes(ss, startU + 2, _lightCluster->getClusterBuffer());
-            ss->addUniform(new osg::Uniform("LightClusterBuffer", startU + 2));
+            ss->addUniform(new osg::Uniform(clusterTBO ? "LightClusterBuffer" : "LightClusterMap",
+                                            startU + 2));
             ss->addUniform(_clusterGrid.get());
             ss->addUniform(_clusterTile.get());
             ss->addUniform(_clusterDepth.get());
