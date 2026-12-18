@@ -140,6 +140,21 @@ NEW_EXAMPLE(osgVerse_Test_Earth earth_example.cpp)  # Lightweight earth, atmosph
 NEW_EXAMPLE(osgVerse_Test_OGC ogc_service_example.cpp)  # OGC web services (WMS / WMTS / OGC API) smoke test example
 NEW_TEST(osgVerse_Test_Node_Selector misc/node_selector_test.cpp)  # NodeSelector overlay state and selection bookkeeping
 NEW_TEST(osgVerse_Test_Resource_Manager misc/resource_manager_test.cpp)  # ResourceManager sharing, lifetime and optimizer hooks
+NEW_TEST(osgVerse_Test_Unity_Plugin misc/unity_plugin_test.cpp)  # osgdb_unity package/project loading checks
+IF(TARGET osgdb_verse_unity)
+    ADD_DEPENDENCIES(osgVerse_Test_Unity_Plugin osgdb_verse_unity)
+ENDIF()
+IF(TARGET zlib)
+    TARGET_LINK_LIBRARIES(osgVerse_Test_Unity_Plugin zlib)
+ELSEIF(ZLIB_LIBRARY_RELEASE)
+    IF(ZLIB_INCLUDE_DIR)
+        TARGET_INCLUDE_DIRECTORIES(osgVerse_Test_Unity_Plugin PRIVATE ${ZLIB_INCLUDE_DIR})
+    ENDIF()
+    TARGET_LINK_LIBRARIES(osgVerse_Test_Unity_Plugin ${ZLIB_LIBRARY_RELEASE})
+ELSE()
+    FIND_PACKAGE(ZLIB REQUIRED)
+    TARGET_LINK_LIBRARIES(osgVerse_Test_Unity_Plugin ZLIB::ZLIB)
+ENDIF()
 IF(EXISTS "${CMAKE_SOURCE_DIR}/helpers/bim_reader/tests/data/sample.frag")
     NEW_TEST(osgVerse_Test_BIM_Plugin misc/bim_plugin_test.cpp)  # osgdb_bim options and bim_reader fixture regression
     TARGET_INCLUDE_DIRECTORIES(osgVerse_Test_BIM_Plugin PRIVATE ${CMAKE_SOURCE_DIR}/helpers/bim_reader/include)
@@ -261,6 +276,7 @@ ADD_VERSE_TEST(osgVerse_Test_OSM_Parser osgVerse_Test_OSM_Parser smoke)
 ADD_VERSE_TEST(osgVerse_Test_Compressing osgVerse_Test_Compressing smoke --advisor)
 ADD_VERSE_TEST(osgVerse_Test_Node_Selector osgVerse_Test_Node_Selector smoke)
 ADD_VERSE_TEST(osgVerse_Test_Resource_Manager osgVerse_Test_Resource_Manager "smoke;io")
+ADD_VERSE_TEST(osgVerse_Test_Unity_Plugin osgVerse_Test_Unity_Plugin "smoke;io")
 IF(TARGET osgVerse_Test_BIM_Plugin)
     ADD_VERSE_TEST(osgVerse_Test_BIM_Plugin osgVerse_Test_BIM_Plugin "smoke;bim")
 ENDIF()

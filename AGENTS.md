@@ -148,6 +148,7 @@ osgVerse/
 ├── plugins/                    # OSG plugins
 │   ├── osgdb_fbx/             # FBX format
 │   ├── osgdb_gltf/            # GLTF format
+│   ├── osgdb_unity/           # Unity .unitypackage / project scene reader
 │   ├── osgdb_usd/             # USD/USDA/USDC/USDZ format (nanousd)
 │   ├── osgdb_ktx/             # KTX format
 │   ├── osgdb_3dgs/            # 3D Gaussian Splatting
@@ -2007,6 +2008,52 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
 - 重建流程：`out-wasm-pthread` 重新 configure + build，复制根目录 `*.a` 到
   `out-wasm-pthread/angle-wasm-sdk/lib/`；重建 `build/verse_wasm_webgpu` 的
   `osgVersePipeline` 与 `build/wgpu_pbr_wasm`（删 `.data/.html`）。
+
+## Unity 场景读取插件（osgdb_unity，2026-12-18）
+
+- 新增纯 C++ 插件 `plugins/osgdb_unity`（目标 `osgdb_verse_unity`，伪扩展名 `verse_unity`，
+  扩展别名 `unitypackage`/`unity`/`prefab` 在 `pipeline/Utilities.cpp::globalInitialize` 注册），
+  用于读取 `.unitypackage`（内置 gzip + tar 解析，zlib 解压）或解压后的 Unity 工程目录
+  （`loadProject` 扫描 `Assets/**/*.meta` 构建 GUID 目录）。
+- 文件：
+  - `UnityYaml.h/.cpp`：Unity 受限 YAML 子集解析（多文档 `--- !u!<classID> &<fileID>`、
+    flow map/seq、块标量、`.meta` 的 importer/mainObjectFileID/名称表）。
+  - `UnityArchive.h/.cpp`：`AssetStore` 统一封装 package 与工程文件，支持 GUID/路径/路径后缀匹配。
+  - `UnitySceneLoader.h/.cpp`：场景构建；坐标转换 `B = scale(-1,1,1) * rotate(Y_AXIS, Z_AXIS)`，
+    局部矩阵 `Binv * (scale*rotate*translate) * B`；支持 GameObject/Transform、静态 MeshFilter/MeshRenderer/
+    SkinnedMeshRenderer、内置 primitive（Cube/Sphere/Cylinder/Plane 等）、Prefab/PrefabInstance +
+    `m_Modifications` 覆盖（名称/激活/TRS/材质）、Unity Standard/PBR 材质槽位（0 Diffuse/1 Normal/
+    2 Specular/3 ORM/5 Emissive）、TextureImporter wrap/filter meta、Light（LightDrawable）与
+    Camera 元数据（user value `unity_camera_fov/near/far/enabled`）。
+  - 模型资源（fbx/glb/gltf）复用 `osgVerse::loadFbx2/loadGltf2`，不依赖外部 `unitypackage_util`/`FBX2glTF`。
+  - `ReaderWriterUnity.cpp` options：`UnityScene`/`UnityPrefab`/`UnityAsset`/`Asset`（资产路径、后缀或 GUID）、
+    `UnityRoot`/`ProjectRoot`（工程根目录）、`Debug=1`。
+- 回归测试：`tests/misc/unity_plugin_test.cpp`（`osgVerse_Test_Unity_Plugin`，labels `smoke;io`），
+  用合成 PNG + tar.gz `.unitypackage` 与工程目录夹具验证层级、坐标转换、内置网格、材质纹理槽位、
+  TextureImporter meta、Prefab 修改、灯光/相机与插件 options；当前 76 项检查通过。
+- 修复：`UnityYaml` 的 `BlockParser` 在序列最后一项（`hasFirst` 且 `_index == lines.size()`）时会跳过解析，
+  导致文档末尾的组件/材质颜色列表项丢失；循环条件改为 `while (first || _index < _lines.size())`。
+- 首版限制：动画、骨骼蒙皮、特效、Timeline、复杂 Shader 语义、嵌套 Prefab 深层覆盖尚未实现；
+  SkinnedMeshRenderer 按静态网格加载；Camera 只写入元数据不创建 OSG Camera。
+- 真实资源验证（`LowPolyAnimatedDinosaurs.unitypackage`，295 个资产、3 个场景、24 个 FBX）：
+  - 首次加载暴露两个真实包兼容问题并已修复并加入回归夹具：
+    1) 导出器在 `<guid>/pathname` 末尾附带 `\n00` 等首行后杂字符，现按 Unity 语义只取首个
+       `\n`/`\r`/`\0` 之前的内容作为路径（`UnityArchive.cpp`）；
+    2) Unity 会把过长的 flow map/seq 引用折行（如
+       `m_CorrespondingSourceObject: {fileID: ..., guid: ...,\n  type: 3}`），`BlockParser`
+       现会收集未闭合的 `{...}`/`[...]` 续行后再解析，否则 stripped Transform 的
+       `m_PrefabInstance` 和 PrefabInstance 的 `target` 会丢失（`UnityYaml.cpp`）。
+  - 结果：默认自动选择 `01 - Dinosaurs.unity` 正常加载（774 transforms、23 geometries、15 materials、
+    21 textures）；`02 - Dino World.unity`（392 transforms/33 geometries）与
+    `03 - Dino TestScene.unity`（975 transforms/41 geometries）均正常；`T-Rex.prefab`（87 transforms/
+    1 geometry/1 material/7 textures）与 `palm.prefab` 可直接按 `UnityAsset` 加载。
+  - 场景 02/03 中禁用物体 `Sphere` 引用了包外材质 `c9075647...`，仅输出
+    `material asset not found` 警告并回退默认材质；FBX 内嵌的旧机器绝对路径贴图无法读取会输出
+    `LoaderFBX Failed to load texture image`，但最终贴图由 Unity 材质 `_MainTex` 正确覆盖。
+  - 使用安装版 viewer 的 agent 模式验证渲染（`build/sdk/bin/osgVerse_Viewer ... --agent --agent-frames 40`,
+    `OSG_LIBRARY_PATH` 指向 `build/verse_def/bin` 以加载新插件）成功出图；截图见
+    `/tmp/unity_dino2_0000.png`（非黑，约 6.9 万种颜色）。
+  - 回归测试现已覆盖 pathname 尾随 `\n00` 与折行 flow map，`osgVerse_Test_Unity_Plugin` 76 项通过。
 
 ## Contributing
 

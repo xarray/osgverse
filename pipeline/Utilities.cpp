@@ -371,6 +371,9 @@ namespace osgVerse
         regObject->addFileExtensionAlias("gltf", "verse_gltf");
         regObject->addFileExtensionAlias("glb", "verse_gltf");
         regObject->addFileExtensionAlias("vrm", "verse_gltf");
+        regObject->addFileExtensionAlias("unitypackage", "verse_unity");
+        regObject->addFileExtensionAlias("unity", "verse_unity");
+        regObject->addFileExtensionAlias("prefab", "verse_unity");
         regObject->addFileExtensionAlias("usd", "verse_usd");
         regObject->addFileExtensionAlias("usda", "verse_usd");
         regObject->addFileExtensionAlias("usdc", "verse_usd");
