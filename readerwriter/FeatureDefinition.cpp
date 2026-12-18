@@ -32,7 +32,11 @@ namespace
 
         osg::ref_ptr<osgUtil::Tessellator> tscx = new osgUtil::Tessellator;
         tscx->setWindingType(osgUtil::Tessellator::TESS_WINDING_ODD);
-        tscx->setTessellationType(osgUtil::Tessellator::TESS_TYPE_POLYGONS);
+        // TESS_TYPE_GEOMETRY: all polygons of the geometry are one contour
+        // set, so an inner ring passed by addFeatureToGeometry() acts as a
+        // hole.  TESS_TYPE_POLYGONS tessellates each polygon separately,
+        // which filled holes as overlapping islands instead of cutting them.
+        tscx->setTessellationType(osgUtil::Tessellator::TESS_TYPE_GEOMETRY);
         tscx->setTessellationNormal(osg::Z_AXIS);
         tscx->retessellatePolygons(geom);
 

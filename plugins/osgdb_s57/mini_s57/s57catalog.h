@@ -20,11 +20,14 @@ struct ObjectClassInfo {
     std::string name;
 };
 
+enum class AttrValueType { Text, Integer, Real, Enum, List, Unknown };
+
 struct AttributeInfo {
     bool valid = false;
     int code = 0;
     std::string acronym;
     std::string name;
+    AttrValueType type = AttrValueType::Unknown;
 };
 
 // Resolve an object class code (e.g. FRID.OBJL).
@@ -32,6 +35,11 @@ ObjectClassInfo objectClass(int code);
 
 // Resolve an attribute code (e.g. the ATTL subfield of an ATTF instance).
 AttributeInfo attribute(int code);
+
+// Human-readable name of an enumerated/list attribute value (e.g. COLOUR 4
+// -> "green").  Returns an empty string when the code is not catalogued.
+std::string attributeValueName(int attrCode, int valueCode);
+const char* attrValueTypeName(AttrValueType t);
 
 // Attribute "type" helper strings for the report (not a full enumeration
 // catalogue -- values are left as the raw text in stage-1).

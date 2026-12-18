@@ -30,16 +30,20 @@ struct DatasetParameters {
     long long coun = 0;  // country / producing agency
     long long comf = 0;  // coordinate multiplication factor
     long long somf = 0;  // sounding multiplication factor
+    long long nall = 0;  // DSSI national attribute lexical level (0/1/2)
+    long long aall = 0;  // DSSI agency attribute lexical level (0/1/2)
+    std::string textEncoding;  // optional 8-bit encoding: latin1, cp1251, cp1250
     std::string comt;
 
     // Convert a stored integer coordinate into degrees (lon/lat).
     double positionScale() const {
-        // S-57 default COMF is 1,000,000 when the DSPM field is absent.
-        return comf > 0 ? static_cast<double>(comf) : 1000000.0;
+        // S-57 default COMF is 10,000,000 (1e-7 degree resolution).
+        return comf > 0 ? static_cast<double>(comf) : 10000000.0;
     }
     // Convert a stored depth integer into the sounding unit.
     double soundingScale() const {
-        return somf > 0 ? static_cast<double>(somf) : 1.0;
+        // S-57 default SOMF is 10 (0.1 sounding-unit resolution).
+        return somf > 0 ? static_cast<double>(somf) : 10.0;
     }
 
     // Multiplier that converts a value expressed in DUNI units into metres.
@@ -60,6 +64,10 @@ struct DatasetParameters {
 DatasetParameters readDspm(const I8211::Iso8211Reader& rdr,
                            const I8211::RecordDef& rec);
 
+// Decode lexically relevant subfields of a DSSI record (NALL/AALL).
+void readDssi(const I8211::Iso8211Reader& rdr,
+              const I8211::RecordDef& rec, DatasetParameters& p);
+
 // A decoded coordinate triple from an SG2D / SG3D field.
 struct ChartPoint {
     double lon = 0.0;    // degrees
@@ -75,15 +83,23 @@ std::vector<ChartPoint> spatialCoordinates(
     const I8211::Iso8211Reader& rdr, const I8211::RecordDef& rec,
     const DatasetParameters& dspm);
 
-// ATTF / NATF attribute instance { code, raw value }.
+// ATTF / NATF attribute instance.  'value' is decoded to UTF-8.
+// 'national' marks attributes that came from NATF; 'isDelete' marks the S-57
+// DEL (0x7F) tombstone kept only when parsing an update MODIFY delta.
 struct AttributeInstance {
     long long code = 0;
     std::string value;
+    bool national = false;
+    bool isDelete = false;
 };
 
-// Attributes of a feature record (repeated ATTF + NATF fields).
+// Attributes of a feature record (repeated ATTF + NATF fields).  Handles
+// UCS-2 lexical level 2 (NALL/AALL) and common 8-bit encodings directly from
+// the raw field bytes.  keepDelete is used for update delta records.
 std::vector<AttributeInstance> readAttributes(
-    const I8211::Iso8211Reader& rdr, const I8211::RecordDef& rec);
+    const I8211::Iso8211Reader& rdr, const I8211::RecordDef& rec,
+    const DatasetParameters& dspm = DatasetParameters(),
+    bool keepDelete = false);
 
 // Attribute value classification ---------------------------------------------
 // ATTF/NATF values are stored as raw text ("ATVL"); the S-57 attribute

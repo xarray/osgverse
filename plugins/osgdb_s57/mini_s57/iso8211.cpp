@@ -257,6 +257,10 @@ bool Iso8211Reader::parseDdr(const std::vector<uint8_t>& buf,
         m_error = "First record is not a valid ISO8211 DDR record.";
         return false;
     }
+    if (static_cast<std::size_t>(recLength) > buf.size() - pos) {
+        m_error = "DDR record length exceeds file size.";
+        return false;
+    }
     int fieldControlLength = scanInt(leader + 10, 2);
     int fieldAreaStart = scanInt(leader + 12, 5);
     int sizeFieldLength = scanInt(leader + 20, 1);
@@ -314,19 +318,7 @@ bool Iso8211Reader::parseRecord(const std::vector<uint8_t>& buf,
 
     int recLength = scanInt(leader, 5);
     char leaderIden = leader[6];
-    if (recLength == 0) {
-        // ISO8211 Annex C "large record" variant: zero length record whose
-        // fields are individually sized.  Not required by the S-64 data sets
-        // handled in stage-1; report and stop.
-        m_error =
-            "ISO8211 Annex-C large record (zero length) not supported yet.";
-        return false;
-    }
-    if (recLength <= kLeaderSize) return false;
-    if (pos + static_cast<std::size_t>(recLength) > buf.size()) {
-        m_error = "Data record extends beyond end of file.";
-        return false;
-    }
+    if (recLength != 0 && recLength <= kLeaderSize) return false;
     if (leaderIden == 'R') {
         // reuse header: same structure as the preceding record (rare in S57)
         m_error = "ISO8211 reuse-header record not supported yet.";
@@ -339,14 +331,45 @@ bool Iso8211Reader::parseRecord(const std::vector<uint8_t>& buf,
     int sizeFieldTag = scanInt(leader + 23, 1);
 
     if (sizeFieldLength <= 0 || sizeFieldPos <= 0 || sizeFieldTag <= 0 ||
-        fieldAreaStart < kLeaderSize || fieldAreaStart > recLength) {
+        fieldAreaStart < kLeaderSize ||
+        static_cast<std::size_t>(fieldAreaStart) > buf.size() - pos) {
         m_error = "Corrupt ISO8211 data record leader.";
         return false;
     }
     int entryWidth = sizeFieldLength + sizeFieldPos + sizeFieldTag;
 
+    // ISO 8211 allows leader record-length 0 ("length not stored"); derive
+    // the full record length from the directory's last field end.
+    if (recLength == 0) {
+        int maxEnd = 0;
+        for (int i = kLeaderSize; i + entryWidth <= fieldAreaStart; i += entryWidth) {
+            if (p[i] == kFieldTerminator) break;
+            const char* e = reinterpret_cast<const char*>(p) + i;
+            int fLen = scanInt(e + sizeFieldTag, sizeFieldLength);
+            int fPos = scanInt(e + sizeFieldTag + sizeFieldLength, sizeFieldPos);
+            if (fLen < 0 || fPos < 0) {
+                m_error = "Corrupt ISO8211 data record directory.";
+                return false;
+            }
+            if (fPos + fLen > maxEnd) maxEnd = fPos + fLen;
+        }
+        if (maxEnd <= 0) {
+            m_error = "ISO8211 length-not-stored record has an empty directory.";
+            return false;
+        }
+        recLength = fieldAreaStart + maxEnd;
+    }
+    if (recLength <= kLeaderSize || fieldAreaStart > recLength) {
+        m_error = "Corrupt ISO8211 data record leader.";
+        return false;
+    }
+    if (pos + static_cast<std::size_t>(recLength) > buf.size()) {
+        m_error = "Data record extends beyond end of file.";
+        return false;
+    }
+
     int count = 0;
-    for (int i = kLeaderSize; i + entryWidth <= recLength; i += entryWidth) {
+    for (int i = kLeaderSize; i + entryWidth <= fieldAreaStart; i += entryWidth) {
         if (p[i] == kFieldTerminator) break;
         ++count;
     }

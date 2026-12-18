@@ -89,26 +89,245 @@ std::vector<ChartPoint> spatialCoordinates(const I8211::Iso8211Reader& rdr,
     return pts;
 }
 
-std::vector<AttributeInstance> readAttributes(
-    const I8211::Iso8211Reader& rdr, const I8211::RecordDef& rec) {
+namespace {
+
+void appendUtf8(unsigned int cp, std::string& out) {
+    if (cp < 0x80) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+static const unsigned short k_cp1251_hi[128] = {
+    0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x20AC, 0x2030, 0x0409, 0x2039, 0x040A, 0x040C, 0x040B, 0x040F,
+    0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0xFFFD, 0x2122, 0x0459, 0x203A, 0x045A, 0x045C, 0x045B, 0x045F,
+    0x00A0, 0x040E, 0x045E, 0x0408, 0x00A4, 0x0490, 0x00A6, 0x00A7,
+    0x0401, 0x00A9, 0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407,
+    0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7,
+    0x0451, 0x2116, 0x0454, 0x00BB, 0x0458, 0x0405, 0x0455, 0x0457,
+    0x0410, 0x0411, 0x0412, 0x0413, 0x0414, 0x0415, 0x0416, 0x0417,
+    0x0418, 0x0419, 0x041A, 0x041B, 0x041C, 0x041D, 0x041E, 0x041F,
+    0x0420, 0x0421, 0x0422, 0x0423, 0x0424, 0x0425, 0x0426, 0x0427,
+    0x0428, 0x0429, 0x042A, 0x042B, 0x042C, 0x042D, 0x042E, 0x042F,
+    0x0430, 0x0431, 0x0432, 0x0433, 0x0434, 0x0435, 0x0436, 0x0437,
+    0x0438, 0x0439, 0x043A, 0x043B, 0x043C, 0x043D, 0x043E, 0x043F,
+    0x0440, 0x0441, 0x0442, 0x0443, 0x0444, 0x0445, 0x0446, 0x0447,
+    0x0448, 0x0449, 0x044A, 0x044B, 0x044C, 0x044D, 0x044E, 0x044F,
+};
+static const unsigned short k_cp1250_hi[128] = {
+    0x20AC, 0xFFFD, 0x201A, 0xFFFD, 0x201E, 0x2026, 0x2020, 0x2021,
+    0xFFFD, 0x2030, 0x0160, 0x2039, 0x015A, 0x0164, 0x017D, 0x0179,
+    0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0xFFFD, 0x2122, 0x0161, 0x203A, 0x015B, 0x0165, 0x017E, 0x017A,
+    0x00A0, 0x02C7, 0x02D8, 0x0141, 0x00A4, 0x0104, 0x00A6, 0x00A7,
+    0x00A8, 0x00A9, 0x015E, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x017B,
+    0x00B0, 0x00B1, 0x02DB, 0x0142, 0x00B4, 0x00B5, 0x00B6, 0x00B7,
+    0x00B8, 0x0105, 0x015F, 0x00BB, 0x013D, 0x02DD, 0x013E, 0x017C,
+    0x0154, 0x00C1, 0x00C2, 0x0102, 0x00C4, 0x0139, 0x0106, 0x00C7,
+    0x010C, 0x00C9, 0x0118, 0x00CB, 0x011A, 0x00CD, 0x00CE, 0x010E,
+    0x0110, 0x0143, 0x0147, 0x00D3, 0x00D4, 0x0150, 0x00D6, 0x00D7,
+    0x0158, 0x016E, 0x00DA, 0x0170, 0x00DC, 0x00DD, 0x0162, 0x00DF,
+    0x0155, 0x00E1, 0x00E2, 0x0103, 0x00E4, 0x013A, 0x0107, 0x00E7,
+    0x010D, 0x00E9, 0x0119, 0x00EB, 0x011B, 0x00ED, 0x00EE, 0x010F,
+    0x0111, 0x0144, 0x0148, 0x00F3, 0x00F4, 0x0151, 0x00F6, 0x00F7,
+    0x0159, 0x016F, 0x00FA, 0x0171, 0x00FC, 0x00FD, 0x0163, 0x02D9,
+};
+
+std::string lowerAscii(const std::string& s) {
+    std::string r = s;
+    for (auto& c : r)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return r;
+}
+
+std::string decode8Bit(const uint8_t* p, std::size_t n, const std::string& enc) {
+    std::string e = lowerAscii(enc);
+    int table = 0;
+    if (e == "cp1251" || e == "windows-1251" || e == "x-cp1251") table = 1;
+    else if (e == "cp1250" || e == "windows-1250" || e == "x-cp1250") table = 2;
+    std::string out;
+    out.reserve(n * 2);
+    for (std::size_t i = 0; i < n; ++i) {
+        unsigned int c = p[i];
+        if (c < 0x80) out.push_back(static_cast<char>(c));
+        else if (table == 1) appendUtf8(k_cp1251_hi[c - 0x80], out);
+        else if (table == 2) appendUtf8(k_cp1250_hi[c - 0x80], out);
+        else appendUtf8(c, out);   // ISO 8859-1 / default
+    }
+    return out;
+}
+
+bool isDelBytes(const uint8_t* p, std::size_t n) {
+    if (n == 0) return false;
+    std::size_t s = n;
+    if ((s % 2 == 1) && p[s - 1] == 0x00) --s;   // level-2 terminator remnant
+    if (s >= 2 && (s % 2 == 0)) {
+        bool allPairs = true;
+        for (std::size_t i = 0; i < s; i += 2) {
+            const bool pair = (p[i] == 0x00 && p[i + 1] == 0x7F) ||
+                              (p[i] == 0x7F && p[i + 1] == 0x00);
+            if (!pair) { allPairs = false; break; }
+        }
+        if (allPairs) return true;
+    }
+    for (std::size_t i = 0; i < n; ++i)
+        if (p[i] != 0x7F) return false;
+    return true;
+}
+
+// Detect UCS-2 fields even when a producer left NALL/AALL at 0 (reported on
+// real ENCs).  A UTF-16 unit terminator is 1F 00, and values have even length.
+bool isDoubleByteField(const uint8_t* data, std::size_t size, int lexical) {
+    if (lexical == 2) return true;
+    std::size_t off = 0;
+    int values = 0;
+    bool sawNul = false;
+    while (off + 2 <= size) {
+        if (data[off] == 0x1E || data[off] == 0x1F) break;
+        off += 2;   // ATTL is always 2 bytes LE
+        std::size_t end = off;
+        while (end < size && data[end] != 0x1F && data[end] != 0x1E) ++end;
+        if (end >= size || data[end] != 0x1F) break;
+        if (((end - off) % 2) != 0) return false;
+        ++values;
+        if (end + 1 >= size) break;
+        if (data[end + 1] == 0x00) sawNul = true;
+        else return false;
+        off = end + 2;
+        if (off < size && (data[off] == 0x1E || data[off] == 0x00)) break;
+    }
+    return values > 0 && sawNul;
+}
+
+std::vector<AttributeInstance> parseAttrField(
+    const I8211::FieldDef* fld, int lexical, const std::string& enc,
+    bool national, bool keepDelete)
+{
     std::vector<AttributeInstance> out;
-    for (const char* tag : {"ATTF", "NATF"}) {
-        const I8211::FieldDefn* defn = rdr.findFieldDefn(tag);
-        if (!defn) continue;
-        const I8211::FieldDef* fld = rec.find(tag);
-        if (!fld || !defn->findSubfield("ATTL") || !defn->findSubfield("ATVL"))
-            continue;
-        int reps = rdr.repeatCount(*fld);
-        for (int k = 0; k < reps; ++k) {
-            bool ok = false;
-            long long code = rdr.intSubfield(rec, tag, 0, "ATTL", k, &ok);
-            std::string val = rdr.stringSubfield(rec, tag, 0, "ATVL", k, &ok);
-            AttributeInstance a;
-            a.code = code;
-            a.value = val;
-            out.push_back(a);
+    if (!fld || !fld->data || fld->size < 2) return out;
+    const uint8_t* data = fld->data;
+    const std::size_t size = fld->size;
+    const bool dbl = isDoubleByteField(data, size, lexical);
+    std::size_t off = 0;
+    while (off + 2 <= size) {
+        if (data[off] == 0x1E) break;                 // field terminator
+        if (data[off] == 0x1F) { ++off; continue; }   // stray unit terminator
+        const long long code = static_cast<long long>(data[off]) |
+                               (static_cast<long long>(data[off + 1]) << 8);
+        off += 2;
+        if (off >= size || data[off] == 0x1E) break;
+
+        if (dbl) {
+            std::string val;
+            std::size_t consumed = off;
+            bool any = false, allDel = true;
+            while (off + 2 <= size) {
+                unsigned int u = static_cast<unsigned int>(data[off]) |
+                                 (static_cast<unsigned int>(data[off + 1]) << 8);
+                off += 2;
+                if (u == 0x001F || u == 0x001E) { consumed = off; break; }
+                any = true;
+                if (!(u == 0x007F || u == 0x7F00)) allDel = false;
+                if (u >= 0xD800 && u <= 0xDBFF && off + 2 <= size) {
+                    unsigned int u2 = static_cast<unsigned int>(data[off]) |
+                                      (static_cast<unsigned int>(data[off + 1]) << 8);
+                    if (u2 >= 0xDC00 && u2 <= 0xDFFF) {
+                        off += 2;
+                        unsigned int cp = 0x10000 + ((u - 0xD800) << 10) +
+                                          (u2 - 0xDC00);
+                        appendUtf8(cp, val);
+                        consumed = off;
+                        continue;
+                    }
+                }
+                appendUtf8(u, val);
+                consumed = off;
+            }
+            off = consumed;
+            if (!any) continue;                       // empty ATVL = absent
+            if (allDel) {
+                if (keepDelete) {
+                    AttributeInstance a; a.code = code; a.value = "\x7f";
+                    a.national = national; a.isDelete = true;
+                    out.push_back(a);
+                }
+                continue;
+            }
+            AttributeInstance a; a.code = code; a.value = val;
+            a.national = national; out.push_back(a);
+        } else {
+            const std::size_t start = off;
+            while (off < size && data[off] != 0x1F && data[off] != 0x1E) ++off;
+            const std::size_t len = off - start;
+            if (off < size && data[off] == 0x1F) ++off;
+            if (len == 0) continue;                   // empty ATVL = absent
+            if (isDelBytes(data + start, len)) {
+                if (keepDelete) {
+                    AttributeInstance a; a.code = code; a.value = "\x7f";
+                    a.national = national; a.isDelete = true;
+                    out.push_back(a);
+                }
+                continue;
+            }
+            AttributeInstance a; a.code = code;
+            a.value = decode8Bit(data + start, len, enc);
+            a.national = national; out.push_back(a);
         }
     }
+    return out;
+}
+
+}  // namespace
+
+void readDssi(const I8211::Iso8211Reader& rdr, const I8211::RecordDef& rec,
+              DatasetParameters& p) {
+    bool ok = false;
+    long long v = rdr.intSubfield(rec, "DSSI", 0, "NALL", 0, &ok);
+    if (ok) p.nall = v;
+    v = rdr.intSubfield(rec, "DSSI", 0, "AALL", 0, &ok);
+    if (ok) p.aall = v;
+}
+
+std::vector<AttributeInstance> readAttributes(
+    const I8211::Iso8211Reader& rdr, const I8211::RecordDef& rec,
+    const DatasetParameters& dspm, bool keepDelete) {
+    std::vector<AttributeInstance> out;
+    // Parse from the raw field bytes: the generic ISO8211 text path splits on
+    // single-byte 0x1F/0x1E terminators and would desync on UCS-2 values.
+    const I8211::FieldDef* attf = rec.find("ATTF");
+    if (attf) {
+        std::vector<AttributeInstance> at =
+            parseAttrField(attf, static_cast<int>(dspm.aall),
+                           dspm.textEncoding, false, keepDelete);
+        out.insert(out.end(), at.begin(), at.end());
+    }
+    const I8211::FieldDef* natf = rec.find("NATF");
+    if (natf) {
+        std::vector<AttributeInstance> nt =
+            parseAttrField(natf, static_cast<int>(dspm.nall),
+                           dspm.textEncoding, true, keepDelete);
+        // ATTF wins on a code repeated by NATF.
+        for (const AttributeInstance& n : nt) {
+            bool dup = false;
+            for (const AttributeInstance& a : out)
+                if (a.code == n.code) { dup = true; break; }
+            if (!dup) out.push_back(n);
+        }
+    }
+    (void)rdr;
     return out;
 }
 
