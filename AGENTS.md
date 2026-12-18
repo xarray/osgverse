@@ -1989,6 +1989,25 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
   `Destroyed texture used in a submit`；只剩 `rgba8unorm` canvas 格式提示、WGSL 非一致控制流
   警告和堆扩容提示。Simple demo 页面同样未出现该错误。
 
+## WebGPU 后续修复（2026-12-18 第二轮）
+
+- **屏幕尺寸 0x0**：`pipeline/Utilities.cpp` 的 `obtainScreenResolution()` 增加 `__EMSCRIPTEN__`
+  分支，先用 `emscripten_get_canvas_element_size("#canvas")`，失败再用
+  `emscripten_get_screen_size()`；实测页面日志从 `Get screen size 0 x 0` 变为 `800 x 600`。
+- **Canvas 格式警告**：`gles-on-webgpu` 的 `WindowSurfaceWgpu::initializeImpl()` 优先使用
+  surface 首选的 RGBA8/BGRA8 unorm 格式（浏览器/Dawn 的 preferred format），Dawn 的
+  `WebGPU canvas configured with a different format...` 警告消失，避免额外拷贝。
+- **浏览器控制台复查**（真实 GPU Chrome，非 headless）：`Destroyed texture`、空文件名
+  `Error reading file :`、屏幕尺寸 0x0、canvas 格式警告均不再出现；剩余仅为 WGSL
+  `textureSample` 非一致控制流编译警告与单光源下不生效的 TBO/light clustering 回退提示
+  （`GL_MAX_TEXTURE_BUFFER_SIZE = 0`，见 `gles-on-webgpu/TODO_DEFERRED_PIPELINE.md`）。
+- **P2 性能项（gles-on-webgpu）已完成**：非压缩纹理上传改走 `queueWriteTexture`（不再每次
+  更新创建 staging buffer）；深度镜像 pass 改为仅对绑定过 sampler 的深度纹理执行，首次采样
+  在 draw 打开 render pass 前刷新，后续随深度写入更新。
+- 重建流程：`out-wasm-pthread` 重新 configure + build，复制根目录 `*.a` 到
+  `out-wasm-pthread/angle-wasm-sdk/lib/`；重建 `build/verse_wasm_webgpu` 的
+  `osgVersePipeline` 与 `build/wgpu_pbr_wasm`（删 `.data/.html`）。
+
 ## Contributing
 
 When contributing:

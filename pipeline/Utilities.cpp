@@ -49,6 +49,9 @@
 #ifdef VERSE_WINDOWS
 #   include <windows.h>
 #endif
+#if defined(__EMSCRIPTEN__)
+#   include <emscripten/html5.h>
+#endif
 
 #include <modeling/Utilities.h>
 #include "ShaderLibrary.h"
@@ -2020,6 +2023,25 @@ namespace osgVerse
             Screen* screen = DefaultScreenOfDisplay(disp);
             w = (unsigned int)screen->width; h = (unsigned int)screen->height;
             XCloseDisplay(disp);
+        }
+#elif defined(__EMSCRIPTEN__)
+        // The browser has no desktop X11/Windows display to query. Use the canvas size when it
+        // exists, and the browser screen size otherwise, so the pipeline gets a meaningful
+        // default instead of 0 x 0 before the real viewport is known.
+        int cw = 0, ch = 0;
+        if (emscripten_get_canvas_element_size("#canvas", &cw, &ch) == EMSCRIPTEN_RESULT_SUCCESS &&
+            cw > 0 && ch > 0)
+        {
+            w = (unsigned int)cw; h = (unsigned int)ch;
+        }
+        else
+        {
+            int sw = 0, sh = 0;
+            emscripten_get_screen_size(&sw, &sh);
+            if (sw > 0 && sh > 0)
+            {
+                w = (unsigned int)sw; h = (unsigned int)sh;
+            }
         }
 #endif
         if (!w || !h)
