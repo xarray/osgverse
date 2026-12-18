@@ -1975,6 +1975,20 @@ DXT1/BC1（`GL_COMPRESSED_RGB_S3TC_DXT1_EXT`，11 级 mip），而 gltf 加载�
 （RGB8）。实测同一张法线图 DXT1 解码相对原件法线角度误差 mean=4.44°、p95=11.5°、
 p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸细节不同。
 
+## WebGPU（gles-on-webgpu）重新构建与控制台验证（2026-12-18）
+
+- 重新配置并构建 `gles-on-webgpu/out-wasm-pthread`（`GLES_ON_WEBGPU_WASM_PTHREAD=ON`），
+  重新打包 `out-wasm-pthread/angle-wasm-sdk`；随后重建 `build/verse_wasm_webgpu`
+  库目标、`build/wgpu_pbr_wasm` 与 `build/wgpu_simple_wasm` 均成功。
+- Linux 下 Chrome 159 必须用真实 GPU 才能验证 canvas swap-chain/WebGPU 行为：headless 或
+  默认沙箱会落到 SwiftShader/EGL 初始化失败，页面在首帧后反复
+  `Aborted(Unexpected failure in GPUShaderModule.getCompilationInfo())`。可用参数：
+  `--ozone-platform=x11 --no-sandbox --disable-gpu-sandbox --enable-unsafe-webgpu
+  --enable-features=Vulkan --use-angle=vulkan`（此时 adapter 为 NVIDIA Pascal）。
+- 验证结果：PBR demo 页面连续运行 30s（1500 帧提交）控制台 **未再出现**
+  `Destroyed texture used in a submit`；只剩 `rgba8unorm` canvas 格式提示、WGSL 非一致控制流
+  警告和堆扩容提示。Simple demo 页面同样未出现该错误。
+
 ## Contributing
 
 When contributing:
