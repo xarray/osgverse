@@ -2055,6 +2055,36 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
     `/tmp/unity_dino2_0000.png`（非黑，约 6.9 万种颜色）。
   - 回归测试现已覆盖 pathname 尾随 `\n00` 与折行 flow map，`osgVerse_Test_Unity_Plugin` 76 项通过。
 
+## Nanite 阶段 0/1：数据层重构 + 无 Compute 回退路径（2026-12-18）
+
+- 新增 `modeling/NaniteGeometry.h/.cpp`（纳入 `osgVerseModeling`）：将 `nanite_test.cpp` 中的
+  meshoptimizer `clusterlod` DAG 构建迁移到数据层；提供 view-driven cut、按 level cut、
+  按物体空间误差的固定 cut（含 `makeFixedCutErrors`：按三角形缩减量挑选切分层级，避免
+  靠近全分辨率的冗余层），以及 `buildCutMesh`（按 cluster 复制顶点，保留 clusterId/level
+  供调试图着色）。
+- 新增 `pipeline/NaniteRenderer.h/.cpp`（纳入 `osgVersePipeline`）：实现阶段 1 无 compute
+  的 `NaniteFallbackRenderer`。启动时预生成多级固定 cut 的索引网格；每帧 CPU 按相机距离与
+  像素误差预算给每个实例选择 cut level，写入每级实例矩阵 uniform（最多 64 实例，使用
+  `instanceMatrices[]` + `gl_InstanceID` 的 core shader 实例化）；单实例走普通 MVP 路径。
+  支持 `--instances N`、`--levels N`、`--level N`、`--error px`、`--color cluster|depth|white`。
+- 新增着色器 `assets/shaders/nanite/fallback.vert.glsl` / `fallback.frag.glsl`（简单 core
+  光照 + 顶点色/实例矩阵）；`ShaderFiles` 目录同步已包含该子目录。
+- 改造 `tests/misc/nanite_test.cpp`：默认走新的 fallback 渲染；保留 `--mode viewcut`
+  （旧的 CPU 逐帧精确 cut，改用数据层）与 `--mode clusters`（cluster 包围球调试），保留
+  `--color`/`--wireframe`/`--unlit`/`--max-tris`/`--interval` 等参数；另加 `--frames`/
+  `--screenshot` 便于自动化验证。修复相机设置：改用显式透视相机 + TrackballManipulator
+  显式 home 位置，避免旧的 `alignCameraToBox` 正交姿态被 manipulator 自动 home 覆盖导致
+  几何被深度裁剪。
+- 修复 `plugins/osgdb_mesh/ReaderWriterMesh.cpp` 纹理加载：MTL 中 Windows 反斜杠路径
+  （如 `textures\xxx.png`）在 Linux/macOS 下无法解析；现统一归一化 `\` 为 `/`，去除引号
+  与前导 `./`，按绝对路径/相对 OBJ 目录/当前目录依次查找，并对空纹理指针不再绑定到材质。
+  用带 `map_Kd textures\color.png` 的合成 OBJ 及真实 San_Miguel 低模/高模验证无
+  `failed to load texture` 日志。
+- 验证：`osgVerse_Test_Nanite` 在 DamagedHelmet 与 San_Miguel 低模（544 万三角形）/
+  高模（977 万三角形，`san-miguel.obj.verse_mesh`）上运行正常；高模启动约 45s（DAG
+  15.7s），默认 5 级固定 cut 为 9.77M / 4.85M / 1.21M / 296k / 78k 三角形，2px 误差下
+  只回退绘制 level 3（约 30 万三角形）并成功截图。
+
 ## Contributing
 
 When contributing:

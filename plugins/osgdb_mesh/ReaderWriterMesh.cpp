@@ -8,6 +8,7 @@
 #include <osg/MatrixTransform>
 #include <osgDB/FileNameUtils>
 #include <osgDB/FileUtils>
+#include <vector>
 #include <osgDB/ReadFile>
 #include <osgDB/WriteFile>
 
@@ -450,31 +451,66 @@ protected:
         }
 
         // FIXME: handle PBR settings and O-R-M texture combination
-        if (!mat.diffuse_texname.empty())
-            ss->setTextureAttributeAndModes(0, createTexture2D(mat.diffuse_texname, dir));
-        if (!mat.bump_texname.empty())
-            ss->setTextureAttributeAndModes(1, createTexture2D(mat.bump_texname, dir));
-        if (!mat.specular_texname.empty())
-            ss->setTextureAttributeAndModes(2, createTexture2D(mat.specular_texname, dir));
-        if (!mat.specular_highlight_texname.empty())
-            ss->setTextureAttributeAndModes(3, createTexture2D(mat.specular_highlight_texname, dir));
-        if (!mat.reflection_texname.empty())
-            ss->setTextureAttributeAndModes(6, createTexture2D(mat.reflection_texname, dir));
+        osg::Texture* tex = NULL;
+        if (!mat.diffuse_texname.empty() && (tex = createTexture2D(mat.diffuse_texname, dir)) != NULL)
+            ss->setTextureAttributeAndModes(0, tex);
+        if (!mat.bump_texname.empty() && (tex = createTexture2D(mat.bump_texname, dir)) != NULL)
+            ss->setTextureAttributeAndModes(1, tex);
+        if (!mat.specular_texname.empty() && (tex = createTexture2D(mat.specular_texname, dir)) != NULL)
+            ss->setTextureAttributeAndModes(2, tex);
+        if (!mat.specular_highlight_texname.empty() && (tex = createTexture2D(mat.specular_highlight_texname, dir)) != NULL)
+            ss->setTextureAttributeAndModes(3, tex);
+        if (!mat.reflection_texname.empty() && (tex = createTexture2D(mat.reflection_texname, dir)) != NULL)
+            ss->setTextureAttributeAndModes(6, tex);
         return ss.release();
+    }
+
+    static std::string normalizeTexturePath(const std::string& path)
+    {
+        std::string result = trim(path);
+        if (result.size() > 1 && (result.front() == '"' || result.front() == '\''))
+            result = result.substr(1, result.size() - 2);
+        for (size_t i = 0; i < result.size(); ++i)
+        {
+            // MTL files authored on Windows commonly use backslashes, which are literal
+            // filename characters on Linux/macOS and make the texture lookup fail.
+            if (result[i] == '\\') result[i] = '/';
+        }
+        while (result.find("./") == 0) result = result.substr(2);
+        return result;
     }
 
     osg::Texture* createTexture2D(const std::string& file, const std::string& dir) const
     {
-        std::string texPath = dir.empty() ? file : (dir + "/" + file);
-        osg::ref_ptr<osg::Image> image = osgDB::readImageFile(texPath);
-        if (image.valid())
+        std::string normalized = normalizeTexturePath(file);
+        std::string baseDir = normalizeTexturePath(dir);
+        std::vector<std::string> candidates;
+        if (!normalized.empty() && (normalized[0] == '/' ||
+            (normalized.size() > 1 && normalized[1] == ':')))
+            candidates.push_back(normalized);
+        if (!baseDir.empty())
+            candidates.push_back(baseDir + "/" + normalized);
+        candidates.push_back(normalized);
+
+        std::string tried;
+        for (size_t i = 0; i < candidates.size(); ++i)
         {
-            osg::ref_ptr<osg::Texture2D> tex = new osg::Texture2D(image.get());
-            tex->setWrap(osg::Texture::WRAP_S, osg::Texture::REPEAT);
-            tex->setWrap(osg::Texture::WRAP_T, osg::Texture::REPEAT); return tex.release();
+            const std::string& texPath = candidates[i];
+            if (!tried.empty()) tried += ", ";
+            tried += texPath;
+            if (!osgDB::fileExists(texPath)) continue;
+
+            osg::ref_ptr<osg::Image> image = osgDB::readImageFile(texPath);
+            if (image.valid())
+            {
+                osg::ref_ptr<osg::Texture2D> tex = new osg::Texture2D(image.get());
+                tex->setWrap(osg::Texture::WRAP_S, osg::Texture::REPEAT);
+                tex->setWrap(osg::Texture::WRAP_T, osg::Texture::REPEAT);
+                return tex.release();
+            }
         }
-        else
-            OSG_NOTICE << "[ReaderWriterMesh] failed to load texture: " << texPath << std::endl;
+        OSG_NOTICE << "[ReaderWriterMesh] failed to load texture: " << file
+                   << " (tried: " << tried << ")" << std::endl;
         return NULL;
     }
 
