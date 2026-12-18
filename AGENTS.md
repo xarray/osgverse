@@ -2111,6 +2111,40 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
   得到 62 chunks（0.016s）、`--chunk octree --chunk-tris 2000` 得到 8 chunks（0.019s），
   均可正常渲染出图，与 `--chunk none` 结果视觉一致。
 
+## Nanite P2：GPU-driven 剔除与合批（2026-12-18）
+
+- `pipeline/NaniteRenderer.h` 的 `NaniteFallbackRenderer::Options` 新增 `gpuDriven`
+  （默认 false，保持原有 CPU 回退路径为默认）；`tests/misc/nanite_test.cpp` 暴露
+  `--renderer cpu|gpu` 与 `--gpu`，并在 GPU 模式下请求 GL 4.3 上下文。GPU 路径需要
+  compute shader、SSBO 与 multi-draw indirect，GL 4.3 以下绘制体只警告不绘制。
+- GPU 路径在 `initialize()` 中把每个固定 cut level 的所有 chunk 合并为一份交错顶点/索引
+  缓冲（顶点布局 pos3/normal3/uv2/color4，chunk 索引保持局部并用命令 `baseVertex` 偏移），
+  同时记录 level-major 的每 chunk-level `(firstIndex,indexCount,baseVertex,clusterCount)`、
+  chunk 包围球与实例平移偏移，上传为 SSBO；每个 chunk/level 只存一份几何，draw call 从
+  “每 chunk × level 一个 Geode”降为每 (instance, level) 一次 `glMultiDrawElementsIndirect`。
+- 新增 `assets/shaders/nanite/gpu_cull.comp.glsl`：按 (chunk, instance, level) 每项一个
+  invocation，从当前渲染相机矩阵提取 Gribb-Hartmann 视锥平面做包围球剔除、按与 CPU 相同的
+  屏幕误差预算选级，并直接写 `DrawElementsIndirectCommand`（不可见/非选中级写 count=0），
+  同时用原子操作累计每级 item/triangle/cluster 数与每 chunk 可见标记。相机矩阵/eye/
+  projScale/znear/viewport 高度在 `NaniteGpuDrawable::drawImplementation()` 中直接读取
+  `osg::State`（与当前渲染相机严格同步，不受 `update()` 帧序影响），`update()` 在 GPU 模式
+  只同步 `pixelError/fixedLevel/frustumCulling` 等实时选项。
+- 新增 `assets/shaders/nanite/gpu.vert.glsl` / `gpu.frag.glsl`：属性 `layout(location)`
+  固定绑定，顶点着色器用状态矩阵与每实例矩阵变换，片元着色与原有 fallback 双面 headlight
+  一致；原始 GL 资源（program/VAO/SSBO/indirect buffer）在首次 draw 时懒创建，绘制后
+  解除 SSBO/indirect 绑定并重置 OSG 缓存的 program/VAO 状态，避免污染后续 OSG 节点。
+- GPU 路径每帧通过 `glGetBufferSubData` 读回很小的统计 SSBO（`3*levels + chunks` 个 uint）
+  填充 `Stats`，以便测试与 HUD 显示真实的 GPU 剔除结果；当前会触发驱动性能提示
+  （ShaderStorageBuffer 读回），后续可改为可选/异步读回。
+- `tests/misc/nanite_test.cpp` 设置 `SingleThreaded` 查看器线程模型，
+  保证首帧 draw 的 GPU 统计在随后的 `refresh()` 中同步可见；HUD 额外标注 `[GPU]/[CPU]`，
+  GPU 模式跳过首次预渲染的 `refresh(true)`。
+- 验证：DamagedHelmet 上 GPU 与 CPU 的统计与画面一致（默认 62/62 chunks、level 0、
+  162 clusters、15452 triangles；`--level 1`、`--error 100` 选级、octree 8 chunks 以及
+  `--instances 4` 的 248 instances / 61808 triangles 均逐项一致，截图像素差异仅位于 HUD
+  文本区域）；San_Miguel 低模（544 万三角形，`--chunk grid --grid 2 --levels 4`）
+  成功以 2 chunks 渲染，GPU 统计 level 3、1799 clusters、169027 triangles，截图非空。
+
 ## Contributing
 
 When contributing:

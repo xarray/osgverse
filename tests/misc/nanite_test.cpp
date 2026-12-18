@@ -209,6 +209,12 @@ int main(int argc, char** argv)
     int chunkTriangles = 0; arguments.read("--chunk-tris", chunkTriangles);
     int octreeDepth = 8; arguments.read("--octree-depth", octreeDepth);
     bool noFrustumCull = arguments.read("--no-frustum-cull");
+    std::string rendererMode("cpu"); arguments.read("--renderer", rendererMode);
+    bool gpuRenderer = arguments.read("--gpu");
+    if (rendererMode == "gpu" || rendererMode == "gpu-driven" || rendererMode == "gpu_driven")
+        gpuRenderer = true;
+    else if (rendererMode == "cpu")
+        gpuRenderer = false;
     int maxLevel = -1; arguments.read("--max-level", maxLevel);
     int interval = 5; arguments.read("--interval", interval);
     int segments = 12; arguments.read("--segments", segments);
@@ -344,6 +350,7 @@ int main(int argc, char** argv)
         options.instances = instances;
         options.levels = levels;
         options.frustumCulling = !noFrustumCull;
+        options.gpuDriven = gpuRenderer;
         options.verbose = verbose;
         fallback = new osgVerse::NaniteFallbackRenderer(chunks, options, SHADER_DIR);
         if (!fallback->isValid()) return 1;
@@ -395,10 +402,12 @@ int main(int argc, char** argv)
             }
             else if (fallback.valid())
             {
-                osg::Matrixd vp = camera->getViewMatrix() * camera->getProjectionMatrix();
+                osg::Matrixd viewM = camera->getViewMatrix();
+                osg::Matrixd vp = viewM * camera->getProjectionMatrix();
                 fallback->update(eye, proj, znear, height, &vp);
                 osgVerse::NaniteFallbackRenderer::Stats stats = fallback->getStats();
-                info << "Nanite fallback (" << fallback->getNumLevels() << " fixed cuts, "
+                info << "Nanite fallback" << (fallback->isGpuDriven() ? " [GPU]" : " [CPU]")
+                     << " (" << fallback->getNumLevels() << " fixed cuts, "
                      << stats.activeChunks << "/" << stats.totalChunks << " chunks, ";
                 if (cutLevel >= 0) info << "fixed level " << cutLevel;
                 else info << "view-driven " << pixels << "px";
@@ -429,7 +438,19 @@ int main(int argc, char** argv)
     manipulator->setAutoComputeHomePosition(false);
     manipulator->setHomePosition(eyePos, center, upVec);
 
+    // The GPU-driven fallback path uses compute shaders, SSBO and multi-draw indirect (GL 4.3+)
+    if (gpuRenderer && mode == "fallback")
+    {
+        osg::DisplaySettings* ds = osg::DisplaySettings::instance();
+        ds->setGLContextVersion("4.3");
+#if !defined(OSG_GL3_AVAILABLE)
+        ds->setGLContextProfileMask(0x00000002);  // compatibility profile if built without GL3
+#endif
+    }
+
     osgViewer::Viewer viewer;
+    // Single-threaded drawing keeps the GPU stats readback in sync with frame() for the HUD
+    viewer.setThreadingModel(osgViewer::ViewerBase::SingleThreaded);
     viewer.addEventHandler(new osgViewer::StatsHandler);
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getOrCreateStateSet()));
@@ -445,7 +466,8 @@ int main(int argc, char** argv)
     camera->setProjectionMatrixAsPerspective(
         fovY, aspect, std::max(radius * 0.01, 0.001), radius * 100.0);
     camera->setComputeNearFarMode(osg::Camera::DO_NOT_COMPUTE_NEAR_FAR);
-    refresh(true);
+    if (!fallback.valid() || !fallback->isGpuDriven())
+        refresh(true);  // GPU stats are produced by the first draw
 
     osg::ref_ptr<osgViewer::ScreenCaptureHandler> capture;
     if (!screenshot.empty())

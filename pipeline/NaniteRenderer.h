@@ -22,10 +22,13 @@ namespace osgVerse
     osg::Vec4 naniteClusterColor(unsigned int id);
     osg::Vec4 naniteLevelColor(int depth);
 
-    /** Phase 1, no-compute fallback renderer.
-        It precomputes several fixed DAG cuts on the CPU and draws them as instanced meshes.
-        Per frame the CPU assigns each instance to a fixed cut level by its screen-space
-        error budget; no per-cluster compute culling is used here (that is phase 2). */
+    struct GpuData;
+
+    /** Phase 1 fallback renderer with an optional phase 2 GPU-driven path.
+        It precomputes several fixed DAG cuts; the CPU path draws each chunk as instanced
+        meshes and selects cut levels per frame, while the GPU-driven path merges all chunks
+        per level, culls/selects them in a compute shader and batches each level into one
+        multi-draw indirect call. */
     class NaniteFallbackRenderer : public osg::Referenced
     {
     public:
@@ -41,7 +44,8 @@ namespace osgVerse
         {
             Options()
                 : colorMode(COLOR_CLUSTER), wireframe(false), unlit(false), fixedLevel(-1),
-                  pixelError(2.0f), instances(1), levels(5), frustumCulling(true), verbose(true)
+                  pixelError(2.0f), instances(1), levels(5), frustumCulling(true),
+                  gpuDriven(false), verbose(true)
             { lightDir[0] = 0.2f; lightDir[1] = 0.3f; lightDir[2] = 0.9f; }
 
             int colorMode;
@@ -51,7 +55,8 @@ namespace osgVerse
             float pixelError;     //!< screen-space error threshold in pixels
             int instances;        //!< number of instanced copies (1..MAX_INSTANCES)
             int levels;           //!< number of fixed cut levels
-            bool frustumCulling;  //!< CPU frustum-cull chunks using viewProjection passed to update()
+            bool frustumCulling;  //!< cull chunks outside the view frustum
+            bool gpuDriven;       //!< use compute culling + merged per-level multi-draw (needs GL 4.3+)
             float lightDir[3];
             bool verbose;
         };
@@ -78,9 +83,11 @@ namespace osgVerse
 
         osg::Group* getRoot() const { return _root.get(); }
         bool isValid() const { return _valid; }
+        bool isGpuDriven() const { return _gpu != NULL; }
 
-        /** Per-frame CPU update: cull chunks/instances, assign fixed cut levels and upload
-            their matrices. viewProjection is optional (used for CPU chunk frustum culling). */
+        /** Per-frame update: cull chunks/instances, assign fixed cut levels and upload
+            their matrices. viewProjection is optional (used for CPU frustum culling);
+            the GPU path reads camera matrices from the OSG render state directly. */
         void update(const osg::Vec3& eye, float projScale, float znear, int viewportHeight,
                     const osg::Matrixd* viewProjection = NULL);
 
@@ -95,7 +102,7 @@ namespace osgVerse
         void setPixelError(float pixels) { _options.pixelError = pixels; }
 
     protected:
-        virtual ~NaniteFallbackRenderer() {}
+        virtual ~NaniteFallbackRenderer();
 
         struct Level
         {
@@ -137,6 +144,7 @@ namespace osgVerse
         bool _useInstancing;
         bool _valid;
         Stats _stats;
+        GpuData* _gpu;
     };
 }
 
