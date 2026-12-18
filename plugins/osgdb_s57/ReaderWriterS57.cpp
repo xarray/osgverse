@@ -1,4 +1,8 @@
 #include <osg/io_utils>
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <map>
 #include <osg/ValueObject>
 #include <osg/TriangleIndexFunctor>
 #include <osg/MatrixTransform>
@@ -27,8 +31,17 @@ namespace osgS57
         long long rcid = 0;     // RCID inside that record class
         int topi = 0;           // VRPT topology indicator (1=begin,2=end ...)
         int ornt = 0;           // FSPT orientation (1=forward, 2=reverse, 3=undef)
-        int usag = 0;           // FSPT usage (1=exterior ring, 2=interior hole)
+        int usag = 0;           // FSPT usage (1=exterior, 2=interior, 3=truncated exterior)
+        int mask = 0;           // FSPT masking (1=not drawn, 2=show)
         bool valid() const { return kind >= 100 && rcid >= 0; }
+    };
+
+    // One entry of an update control field (SGCC/VRPC/FSPC/FFPC):
+    // UI=instruction (1 insert, 2 delete, 3 modify), IX=1-based index,
+    // NC=number of affected/incoming items.
+    struct UpdateCtl
+    {
+        int ui = 0, ix = 0, nc = 0;
     };
 
     // One spatial (vector) record.
@@ -41,6 +54,8 @@ namespace osgS57
         int ruin = 0;                  // update status: 1=insert, 2=delete, 3=modify
         int rver = 0;                  // record version (update chain)
         bool deleted = false;          // tombstone set by RUIN=2 update records
+        bool hasSg2d = false, hasSg3d = false, hasVrpt = false;
+        std::vector<UpdateCtl> sgcc, vrpc;   // indexed coordinate/pointer controls
     };
 
     // One feature record.
@@ -53,6 +68,8 @@ namespace osgS57
         int ruin = 0;                  // update status: 1=insert, 2=delete, 3=modify
         int rver = 0;                  // record version (update chain)
         bool deleted = false;          // tombstone set by RUIN=2 update records
+        bool hasFspt = false, hasAttf = false, hasNatf = false;
+        std::vector<UpdateCtl> fspc, ffpc;   // indexed pointer controls
     };
 
     // Decode a 40-bit / wider binary NAME subfield into kind + RCID.
@@ -118,6 +135,113 @@ namespace osgS57
                              static_cast<float>((lat - lat0) * ky), 0.0f);
         }
     };
+
+    // ---------------------------------------------------------------------------
+    // convert all spatial/feature records into a FeatureCollection
+    // ---------------------------------------------------------------------------
+    struct ChartData
+    {
+        std::vector<VecRec> recs;
+        std::vector<FeatureRec> features;
+        std::map<std::pair<int, long long>, int> spatialIndex; // (kind,rcid)->rec
+        std::map<long long, int> featureIndex;                 // rcid->feature
+        double lonMin = 1e9, lonMax = -1e9, latMin = 1e9, latMax = -1e9;
+        bool haveGeo = false;
+
+        void updateBounds(const VecRec& v)
+        {
+            for (const S57::ChartPoint& p : v.pts)
+            {
+                lonMin = std::min(lonMin, p.lon); lonMax = std::max(lonMax, p.lon);
+                latMin = std::min(latMin, p.lat); latMax = std::max(latMax, p.lat);
+                haveGeo = true;
+            }
+        }
+
+        // deleted records stay in place as tombstones so that the indices
+        // stored in spatialIndex (and in FeatureRec edge indices) stay valid
+        int findSpatial(int kind, long long rcid) const
+        {
+            auto it = spatialIndex.find({ kind, rcid });
+            if (it != spatialIndex.end())
+            {
+                int idx = it->second;
+                if (idx >= 0 && idx < static_cast<int>(recs.size()) && !recs[idx].deleted)
+                    return idx;
+                return -1;
+            }
+            // tolerate producers that mix node classes
+            if (kind == 110 || kind == 120)
+                for (std::size_t i = 0; i < recs.size(); ++i)
+                    if (!recs[i].deleted && recs[i].rcid == rcid &&
+                        (recs[i].kind == 110 || recs[i].kind == 120))
+                        return static_cast<int>(i);
+            return -1;
+        }
+
+        int addVector(const VecRec& vr)
+        {
+            int idx = static_cast<int>(recs.size());
+            recs.push_back(vr);
+            spatialIndex[{vr.kind, vr.rcid}] = idx;
+            updateBounds(vr);
+            return idx;
+        }
+
+        int findFeature(long long rcid) const
+        {
+            auto it = featureIndex.find(rcid);
+            if (it == featureIndex.end()) return -1;
+            int idx = it->second;
+            if (idx >= 0 && idx < static_cast<int>(features.size()) && !features[idx].deleted)
+                return idx;
+            return -1;
+        }
+
+        int addFeature(const FeatureRec& fr)
+        {
+            int idx = static_cast<int>(features.size());
+            features.push_back(fr);
+            featureIndex[fr.rcid] = idx;
+            return idx;
+        }
+
+        void rebuildFeatureIndex()
+        {
+            featureIndex.clear();
+            for (int i = 0; i < static_cast<int>(features.size()); ++i)
+                if (!features[i].deleted) featureIndex[features[i].rcid] = i;
+        }
+    };
+
+    // Read a repeating 5-byte update control field (SGCC/VRPC/FSPC/FFPC).
+    // Subfield mnemonics differ per tag (CCUI/VPUI/FSUI/FFUI ...), so use the
+    // DDR definition's first three subfields by position.
+    static std::vector<UpdateCtl> readControl(const I8211::Iso8211Reader& rdr,
+                                              const I8211::RecordDef& rec,
+                                              const char* tag)
+    {
+        std::vector<UpdateCtl> out;
+        const I8211::FieldDefn* defn = rdr.findFieldDefn(tag);
+        const I8211::FieldDef* fld = rec.find(tag);
+        if (!defn || !fld || defn->subfields.size() < 3) return out;
+        const std::string nUI = defn->subfields[0].name;
+        const std::string nIX = defn->subfields[1].name;
+        const std::string nNC = defn->subfields[2].name;
+        int reps = rdr.repeatCount(*fld);
+        for (int k = 0; k < reps; ++k)
+        {
+            bool ok = false;
+            long long ui = rdr.intSubfield(rec, tag, 0, nUI, k, &ok);
+            if (!ok) continue;
+            UpdateCtl c;
+            c.ui = static_cast<int>(ui);
+            c.ix = static_cast<int>(rdr.intSubfield(rec, tag, 0, nIX, k, &ok));
+            c.nc = static_cast<int>(rdr.intSubfield(rec, tag, 0, nNC, k, &ok));
+            out.push_back(c);
+        }
+        return out;
+    }
 
     // ---------------------------------------------------------------------------
     // chain-node rebuild: order a set of edges through their shared nodes
@@ -225,12 +349,13 @@ namespace osgS57
 
     }
 
-    static std::vector<Chain> buildChains(const std::vector<VecRec>& recs,
+    static std::vector<Chain> buildChains(const ChartData& chart,
                                           const Projection& pr, const std::vector<int>& edgeIdx,
                                           const std::vector<int>* usagList = NULL,
                                           const std::vector<int>* orntList = NULL)
     {
         std::vector<Chain> result;
+        const std::vector<VecRec>& recs = chart.recs;
 
         // node index -> edges incident at that node
         std::map<int, std::vector<int>> adj;
@@ -241,10 +366,9 @@ namespace osgS57
             for (const SRef& r : e.links)
             {
                 if (r.kind != 110 && r.kind != 120) continue;
-                // find the vector record index of that node
-                int idx = -1;
-                for (size_t j = 0; j < recs.size(); ++j)
-                    if (recs[j].kind == r.kind && recs[j].rcid == r.rcid) { idx = static_cast<int>(j); break; }
+                // O(log n) lookup through the chart spatial index instead of
+                // scanning every record for each edge endpoint.
+                int idx = chart.findSpatial(r.kind, r.rcid);
                 if (idx < 0) continue;
                 if (r.topi == 1) a = idx;
                 else if (r.topi == 2) b = idx;
@@ -267,7 +391,8 @@ namespace osgS57
             if (startNode < 0) startNode = nodeB[e0];
 
             // prefer to begin at a degree-1 node (open polyline end)
-            if (nodeA[e0] >= 0 && adj[nodeA[e0]].size() == 1 && adj[nodeB[e0]].size() != 1)
+            if (nodeA[e0] >= 0 && adj[nodeA[e0]].size() == 1 &&
+                (nodeB[e0] < 0 || adj[nodeB[e0]].size() != 1))
                 startNode = nodeA[e0];
             else if (nodeB[e0] >= 0 && adj[nodeB[e0]].size() == 1)
                 startNode = nodeB[e0];
@@ -294,15 +419,23 @@ namespace osgS57
                     break;
                 }
 
+                // Only continue through a node when exactly one unused edge
+                // remains.  At a topological branching node (degree > 2)
+                // picking an arbitrary unused edge would splice unrelated
+                // chains together; stop here and start a fresh chain instead.
                 int nxt = -1;
                 if (curNode >= 0)
                 {
                     auto it = adj.find(curNode);
                     if (it != adj.end())
-                        for (int cand : it->second)
-                            if (!used[cand]) { nxt = cand; break; }
+                    {
+                        int count = 0, cand = -1;
+                        for (int c : it->second)
+                            if (!used[c]) { cand = c; ++count; }
+                        if (count == 1) nxt = cand;
+                    }
                 }
-                if (nxt < 0) break;   // open end of the chain reached
+                if (nxt < 0) break;   // open end / branch reached
                 used[nxt] = true; curEdge = nxt;
             }
 
@@ -338,64 +471,13 @@ namespace osgS57
         return osg::Vec4((float)r, (float)g, (float)b, (float)a);
     }
 
-    // ---------------------------------------------------------------------------
-    // convert all spatial/feature records into a FeatureCollection
-    // ---------------------------------------------------------------------------
-    struct ChartData
-    {
-        std::vector<VecRec> recs;
-        std::vector<FeatureRec> features;
-        std::map<std::pair<int, long long>, int> spatialIndex; // (kind,rcid)->rec
-        double lonMin = 1e9, lonMax = -1e9, latMin = 1e9, latMax = -1e9;
-        bool haveGeo = false;
-
-        void updateBounds(const VecRec& v)
-        {
-            for (const S57::ChartPoint& p : v.pts)
-            {
-                lonMin = std::min(lonMin, p.lon); lonMax = std::max(lonMax, p.lon);
-                latMin = std::min(latMin, p.lat); latMax = std::max(latMax, p.lat);
-                haveGeo = true;
-            }
-        }
-
-        // deleted records stay in place as tombstones so that the indices
-        // stored in spatialIndex (and in FeatureRec edge indices) stay valid
-        int findSpatial(int kind, long long rcid) const
-        {
-            auto it = spatialIndex.find({ kind, rcid });
-            if (it != spatialIndex.end())
-            {
-                int idx = it->second;
-                if (idx >= 0 && idx < static_cast<int>(recs.size()) && !recs[idx].deleted)
-                    return idx;
-                return -1;
-            }
-            // tolerate producers that mix node classes
-            if (kind == 110 || kind == 120)
-                for (std::size_t i = 0; i < recs.size(); ++i)
-                    if (!recs[i].deleted && recs[i].rcid == rcid &&
-                        (recs[i].kind == 110 || recs[i].kind == 120))
-                        return static_cast<int>(i);
-            return -1;
-        }
-
-        int addVector(const VecRec& vr)
-        {
-            int idx = static_cast<int>(recs.size());
-            recs.push_back(vr);
-            spatialIndex[{vr.kind, vr.rcid}] = idx;
-            updateBounds(vr);
-            return idx;
-        }
-    };
-
     // Parse every vector/feature record of one ISO8211 dataset (base cell or
     // update cell) into 'chart'.  Update cells carry no DSPM of their own, so
     // the caller passes the base cell's parameters (COMF/SOMF inheritance);
     // RUIN/RVER subfields are stored on the records for the update merge.
     static void parseDataset(const I8211::Iso8211Reader& rdr,
-                             const S57::DatasetParameters& dspm, ChartData& chart)
+                             const S57::DatasetParameters& dspm, ChartData& chart,
+                             bool isUpdate = false)
     {
         std::size_t n = rdr.recordCount();
 
@@ -415,6 +497,11 @@ namespace osgS57
             vr.ruin = static_cast<int>(rdr.intSubfield(rec, "VRID", 0, "RUIN", 0, &ok));
             vr.rver = static_cast<int>(rdr.intSubfield(rec, "VRID", 0, "RVER", 0, &ok));
             vr.pts = S57::spatialCoordinates(rdr, rec, dspm);
+            vr.hasSg2d = rec.find("SG2D") != NULL;
+            vr.hasSg3d = rec.find("SG3D") != NULL;
+            vr.hasVrpt = rec.find("VRPT") != NULL;
+            vr.sgcc = readControl(rdr, rec, "SGCC");
+            vr.vrpc = readControl(rdr, rec, "VRPC");
 
             // VRPT pointer list (nodes for edges, edges for faces)
             if (rec.find("VRPT"))
@@ -447,7 +534,12 @@ namespace osgS57
             fr.objl = static_cast<int>(rdr.intSubfield(rec, "FRID", 0, "OBJL", 0, &ok));
             fr.ruin = static_cast<int>(rdr.intSubfield(rec, "FRID", 0, "RUIN", 0, &ok));
             fr.rver = static_cast<int>(rdr.intSubfield(rec, "FRID", 0, "RVER", 0, &ok));
-            fr.attrs = S57::readAttributes(rdr, rec);
+            fr.hasAttf = rec.find("ATTF") != NULL;
+            fr.hasNatf = rec.find("NATF") != NULL;
+            fr.attrs = S57::readAttributes(rdr, rec, dspm, isUpdate);
+            fr.hasFspt = rec.find("FSPT") != NULL;
+            fr.fspc = readControl(rdr, rec, "FSPC");
+            fr.ffpc = readControl(rdr, rec, "FFPC");
             if (rec.find("FSPT"))
             {
                 const I8211::FieldDef* f = rec.find("FSPT");
@@ -461,11 +553,12 @@ namespace osgS57
                         r.topi = static_cast<int>(rdr.intSubfield(rec, "FSPT", 0, "TOPI", k, &ok));
                         r.ornt = static_cast<int>(rdr.intSubfield(rec, "FSPT", 0, "ORNT", k, &ok));
                         r.usag = static_cast<int>(rdr.intSubfield(rec, "FSPT", 0, "USAG", k, &ok));
+                        r.mask = static_cast<int>(rdr.intSubfield(rec, "FSPT", 0, "MASK", k, &ok));
                         fr.refs.push_back(r);
                     }
                 }
             }
-            chart.features.push_back(fr);
+            chart.addFeature(fr);
         }
     }
 
@@ -516,16 +609,22 @@ namespace osgS57
 
             // resolve the referenced spatial records (USAG/ORNT stay parallel
             // to edgeRefs so that chain assembly can propagate them)
-            std::vector<int> nodeRefs, edgeRefs, faceRefs, edgeUsags, edgeOrnts;
+            std::vector<int> nodeRefs, edgeRefs, faceRefs, edgeUsags, edgeOrnts, edgeMasks;
             for (const SRef& r : fr.refs)
             {
                 int idx = chart.findSpatial(r.kind, r.rcid);
                 if (idx < 0) continue;
                 if (r.kind == 110 || r.kind == 120) nodeRefs.push_back(idx);
                 else if (r.kind == 130)
-                    { edgeRefs.push_back(idx); edgeUsags.push_back(r.usag); edgeOrnts.push_back(r.ornt); }
+                {
+                    edgeRefs.push_back(idx); edgeUsags.push_back(r.usag);
+                    edgeOrnts.push_back(r.ornt); edgeMasks.push_back(r.mask);
+                }
                 else if (r.kind == 140) faceRefs.push_back(idx);
             }
+            bool hasBoundaryMask = false;
+            for (size_t k = 0; k < edgeRefs.size(); ++k)
+                if (edgeMasks[k] == 1 || edgeUsags[k] == 3) hasBoundaryMask = true;
 
             // numeric attributes that carry the sounding/height units of the
             // cell (DUNI/HUNI): additionally exposed in metres as "<key>_m"
@@ -553,10 +652,36 @@ namespace osgS57
                     if (key.empty()) continue;
 
                     double dv = 0.0;
-                    if (S57::attributeAsDouble(a.value, dv))
+                    bool numeric = S57::attributeAsDouble(a.value, dv);
+                    if (ai.valid && ai.type == S57::AttrValueType::Text)
+                        numeric = false;   // catalogue says this is a string
+                    if (numeric)
                         ft->setUserValue(key, dv);                    // typed number
                     else if (!a.value.empty())
                         ft->setUserValue(key, a.value);               // text
+
+                    // Human-readable names for enumerated/list attributes
+                    if (ai.valid && (ai.type == S57::AttrValueType::Enum ||
+                                     ai.type == S57::AttrValueType::List))
+                    {
+                        std::string joined;
+                        const char* p = a.value.c_str();
+                        while (*p)
+                        {
+                            while (*p == ' ' || *p == ',' || *p == '/') ++p;
+                            if (!*p) break;
+                            char* end = NULL;
+                            long code = std::strtol(p, &end, 10);
+                            if (end == p) { ++p; continue; }
+                            std::string vn = S57::attributeValueName(
+                                static_cast<int>(a.code), static_cast<int>(code));
+                            if (!joined.empty()) joined += ", ";
+                            joined += vn.empty() ? std::string(p, end - p) : vn;
+                            p = end;
+                        }
+                        if (!joined.empty())
+                            ft->setUserValue(key + "_Name", joined);
+                    }
 
                     if (dv != 0.0 || a.value == "0")
                     {
@@ -631,11 +756,28 @@ namespace osgS57
                             if (l.kind == 130)
                             {
                                 int ei = chart.findSpatial(130, l.rcid);
-                                if (ei >= 0) ids.push_back(ei);
+                                if (ei >= 0)
+                                {
+                                    ids.push_back(ei);
+                                    edgeUsags.push_back(0); edgeOrnts.push_back(0);
+                                    edgeMasks.push_back(0);
+                                }
                             }
                 }
 
-                std::vector<Chain> chains = buildChains(chart.recs, pr, ids, &edgeUsags, &edgeOrnts);
+                // S-52 8.6.2: masked edges (MASK=1) and edges truncated by
+                // the data limit (USAG=3) are not drawn.
+                std::vector<int> drawIds, drawUsags, drawOrnts;
+                for (size_t k = 0; k < ids.size(); ++k)
+                {
+                    if (edgeMasks[k] == 1 || edgeUsags[k] == 3) continue;
+                    drawIds.push_back(ids[k]);
+                    drawUsags.push_back(edgeUsags[k]);
+                    drawOrnts.push_back(edgeOrnts[k]);
+                }
+                std::vector<Chain> chains = hasBoundaryMask
+                    ? buildChains(chart, pr, drawIds, &drawUsags, &drawOrnts)
+                    : buildChains(chart, pr, ids, &edgeUsags, &edgeOrnts);
                 for (const Chain& c : chains)
                 {
                     if (c.pts.size() < 2) continue;
@@ -657,11 +799,18 @@ namespace osgS57
                             if (l.kind == 130)
                             {
                                 int ei = chart.findSpatial(130, l.rcid);
-                                if (ei >= 0) ids.push_back(ei);
+                                if (ei >= 0)
+                                {
+                                    ids.push_back(ei);
+                                    edgeUsags.push_back(0); edgeOrnts.push_back(0);
+                                    edgeMasks.push_back(0);
+                                }
                             }
                 }
 
-                std::vector<Chain> rings = buildChains(chart.recs, pr, ids, &edgeUsags, &edgeOrnts);
+                // Area FILL uses complete rings including masked/truncated
+                // edges; those flags only control what boundary is stroked.
+                std::vector<Chain> rings = buildChains(chart, pr, ids, &edgeUsags, &edgeOrnts);
                 if (!rings.empty())
                 {
                     struct RingData
@@ -730,13 +879,47 @@ namespace osgS57
                         for (size_t h : owned[o]) area->addPoints(toVec3Array(closed[h].pts));
                         area->setUserValue("ExteriorRings", 1.0);
                         area->setUserValue("InteriorRings", (double)owned[o].size());
+                        if (hasBoundaryMask)
+                            area->setUserValue("_BoundarySeparate", 1.0);
                         collection->push_back(area);
+                    }
+
+                    // When some edges are masked or lie on the data limit,
+                    // stroke only the drawable boundary segments (S-52
+                    // 8.6.2).  Reuse the node-based chain builder on the
+                    // filtered edge set so straight edges and orientation
+                    // issues are handled consistently with line features.
+                    if (hasBoundaryMask)
+                    {
+                        std::vector<int> drawIds, drawUsags, drawOrnts;
+                        for (size_t k = 0; k < edgeRefs.size(); ++k)
+                        {
+                            if (edgeMasks[k] == 1 || edgeUsags[k] == 3) continue;
+                            drawIds.push_back(edgeRefs[k]);
+                            drawUsags.push_back(edgeUsags[k]);
+                            drawOrnts.push_back(edgeOrnts[k]);
+                        }
+                        std::vector<Chain> boundary =
+                            buildChains(chart, pr, drawIds, &drawUsags, &drawOrnts);
+                        for (const Chain& c : boundary)
+                        {
+                            if (c.pts.size() < 2) continue;
+                            osgVerse::Feature* bf = new osgVerse::Feature;
+                            fillMeta(bf);
+                            bf->setType(c.closed ? GL_LINE_LOOP : GL_LINE_STRIP);
+                            bf->addPoints(toVec3Array(c.pts));
+                            bf->setUserValue("IsAreaBoundary", 1.0);
+                            collection->push_back(bf);
+                        }
                     }
 
                     // rings truncated by the cell boundary: boundary-only loops
                     for (const Chain& r : rings)
                     {
                         if (r.closed || r.pts.size() < 3) continue;
+                        // Data-limit/truncated boundaries are not stroked when
+                        // mask flags are present (handled above).
+                        if (hasBoundaryMask) continue;
                         osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array;
                         va->insert(va->end(), r.pts.begin(), r.pts.end());
                         if (va->size() > 2 && (*va)[0] == (*va)[va->size() - 1]) va->pop_back();
@@ -779,6 +962,111 @@ namespace osgS57
             return false;
         }
         return true;
+    }
+
+    // Apply one update control list (SGCC/VRPC/FSPC) to an existing list.
+    // UI: 1=insert before IX, 2=delete, 3=modify (replace in place); IX is
+    // 1-based and 0 means 1.  Incoming items are consumed in order.
+    template <typename T>
+    static std::vector<T> applyControl(const std::vector<T>& existing,
+                                       const std::vector<T>& incoming,
+                                       const std::vector<UpdateCtl>& ctl)
+    {
+        std::vector<T> out = existing;
+        std::size_t ui = 0;
+        for (const UpdateCtl& c : ctl)
+        {
+            std::size_t idx = (c.ix > 0) ? static_cast<std::size_t>(c.ix - 1) : 0;
+            std::size_t nc = (c.nc > 0) ? static_cast<std::size_t>(c.nc) : 0;
+            if (c.ui == 1)                     // insert nc items before idx
+            {
+                std::size_t avail = (ui < incoming.size()) ? incoming.size() - ui : 0;
+                std::size_t take = std::min(nc, avail);
+                if (idx > out.size()) idx = out.size();
+                out.insert(out.begin() + idx, incoming.begin() + ui,
+                           incoming.begin() + ui + take);
+                ui += take;
+            }
+            else if (c.ui == 2)                // delete nc items at idx
+            {
+                if (idx < out.size())
+                {
+                    std::size_t e = std::min(idx + nc, out.size());
+                    out.erase(out.begin() + idx, out.begin() + e);
+                }
+            }
+            else if (c.ui == 3)                // modify nc items in place
+            {
+                std::size_t avail = (ui < incoming.size()) ? incoming.size() - ui : 0;
+                std::size_t take = std::min(nc, avail);
+                for (std::size_t k = 0; k < take && idx + k < out.size(); ++k)
+                    out[idx + k] = incoming[ui + k];
+                ui += take;
+            }
+        }
+        return out;
+    }
+
+    // S-57 8.4.2.1: an update MODIFY carries only changed attributes.  A code
+    // replaces the base value; a DEL (0x7F) value removes the attribute; all
+    // other base attributes survive.
+    static void mergeAttributeDelta(std::vector<S57::AttributeInstance>& base,
+                                    const std::vector<S57::AttributeInstance>& delta)
+    {
+        for (const S57::AttributeInstance& d : delta)
+        {
+            for (std::vector<S57::AttributeInstance>::iterator it = base.begin();
+                 it != base.end(); )
+            {
+                if (it->code == d.code) it = base.erase(it);
+                else ++it;
+            }
+        }
+        for (const S57::AttributeInstance& d : delta)
+        {
+            if (!d.isDelete) base.push_back(d);
+        }
+    }
+
+    static std::vector<S57::AttributeInstance> withoutDeletes(
+        const std::vector<S57::AttributeInstance>& in)
+    {
+        std::vector<S57::AttributeInstance> out;
+        for (const S57::AttributeInstance& a : in)
+            if (!a.isDelete) out.push_back(a);
+        return out;
+    }
+
+    // An update cell is its own data set and may carry DSSI/DSPM (COMF/SOMF
+    // and text lexical levels).  Fall back to the base cell when absent.
+    static S57::DatasetParameters updateParameters(
+        const I8211::Iso8211Reader& rdr, const S57::DatasetParameters& base)
+    {
+        S57::DatasetParameters p = base;
+        for (std::size_t i = 0; i < rdr.recordCount(); ++i)
+        {
+            const I8211::RecordDef& rec = rdr.record(i);
+            if (rec.find("DSSI")) S57::readDssi(rdr, rec, p);
+            if (rec.find("DSPM"))
+            {
+                S57::DatasetParameters up = S57::readDspm(rdr, rec);
+                if (up.present)
+                {
+                    if (up.hdat > 0) p.hdat = up.hdat;
+                    if (up.vdat > 0) p.vdat = up.vdat;
+                    if (up.sdat > 0) p.sdat = up.sdat;
+                    if (up.cscl > 0) p.cscl = up.cscl;
+                    if (up.duni > 0) p.duni = up.duni;
+                    if (up.huni > 0) p.huni = up.huni;
+                    if (up.puni > 0) p.puni = up.puni;
+                    if (up.coun > 0) p.coun = up.coun;
+                    if (up.comf > 0) p.comf = up.comf;
+                    if (up.somf > 0) p.somf = up.somf;
+                    if (!up.comt.empty()) p.comt = up.comt;
+                }
+            }
+        }
+        return p;
     }
 
     // Apply one update cell to 'chart'.  Returns false when the update could
@@ -827,10 +1115,11 @@ namespace osgS57
             }
         }
 
-        // parse the update's own records; they carry no DSPM, so coordinates
-        // are decoded with the BASE cell's COMF/SOMF (inherited parameter)
+        // parse the update's own records; update cells may carry their own
+        // DSSI/DSPM, otherwise the BASE cell's parameters are inherited
+        S57::DatasetParameters updParams = updateParameters(rdr, dspm);
         ChartData upd;
-        parseDataset(rdr, dspm, upd);
+        parseDataset(rdr, updParams, upd, true);
 
         for (const VecRec& uv : upd.recs)
         {
@@ -846,29 +1135,58 @@ namespace osgS57
                 if (!rverChainOk(baseRver, uv.rver, "vector", uv.rcid, stats.file))
                     { stats.skipped++; continue; }
                 chart.recs[idx].deleted = true;
+                chart.spatialIndex.erase({chart.recs[idx].kind, chart.recs[idx].rcid});
                 stats.deletes++;
             }
-            else if (uv.ruin == 3)               // ---- modify: replace in place
+            else if (uv.ruin == 3)               // ---- modify (splice by control fields)
             {
                 int idx = chart.findSpatial(uv.kind, uv.rcid);
                 if (idx < 0) { stats.skipped++; continue; }
-                int baseRver = chart.recs[idx].rver;
+                VecRec& base = chart.recs[idx];
+                int baseRver = base.rver;
                 if (uv.rver > 0 && baseRver > 0 && uv.rver == baseRver)
                     { stats.skipped++; continue; }   // re-issued update
                 if (!rverChainOk(baseRver, uv.rver, "vector", uv.rcid, stats.file))
                     { stats.skipped++; continue; }
-                VecRec merged = uv; merged.ruin = 3; merged.deleted = false;
+
+                VecRec merged = base; merged.ruin = 3; merged.deleted = false;
+                if (uv.rver > 0) merged.rver = uv.rver;
+
+                // SGCC edits the coordinate list in place; a bare SG2D/SG3D
+                // without SGCC is a full replacement of that list.
+                if (!uv.sgcc.empty())
+                    merged.pts = applyControl(base.pts, uv.pts, uv.sgcc);
+                else if (uv.hasSg2d || uv.hasSg3d)
+                    merged.pts = uv.pts;
+
+                // VRPC edits the VRPT pointer list in place; bare VRPT replaces.
+                if (!uv.vrpc.empty())
+                    merged.links = applyControl(base.links, uv.links, uv.vrpc);
+                else if (uv.hasVrpt)
+                    merged.links = uv.links;
+
                 chart.recs[idx] = merged;
                 chart.updateBounds(merged);
                 stats.modifies++;
             }
-            else                                 // ---- insert
+            else                                 // ---- insert (upsert)
             {
-                // re-issued (already applied) updates must not duplicate records
-                if (chart.findSpatial(uv.kind, uv.rcid) >= 0)
-                    { stats.skipped++; continue; }
-                chart.addVector(uv);
-                stats.inserts++;
+                int idx = chart.findSpatial(uv.kind, uv.rcid);
+                if (idx >= 0)
+                {
+                    if (uv.rver > 0 && chart.recs[idx].rver == uv.rver)
+                        { stats.skipped++; continue; }   // re-issued update
+                    VecRec merged = uv; merged.ruin = 1; merged.deleted = false;
+                    chart.recs[idx] = merged;
+                    chart.spatialIndex[{merged.kind, merged.rcid}] = idx;
+                    chart.updateBounds(merged);
+                    stats.modifies++;
+                }
+                else
+                {
+                    chart.addVector(uv);
+                    stats.inserts++;
+                }
             }
         }
 
@@ -876,46 +1194,64 @@ namespace osgS57
         {
             if (uf.ruin == 2)                    // ---- delete
             {
-                for (std::size_t i = 0; i < chart.features.size(); ++i)
-                {
-                    FeatureRec& base = chart.features[i];
-                    if (base.deleted || base.rcid != uf.rcid) continue;
-                    // same version: re-issued update -> idempotent skip
-                    if (uf.rver > 0 && base.rver > 0 && uf.rver == base.rver)
-                        { stats.skipped++; break; }
-                    if (!rverChainOk(base.rver, uf.rver, "feature", uf.rcid, stats.file))
-                        { stats.skipped++; break; }
-                    base.deleted = true;
-                    stats.deletes++;
-                    break;
-                }
+                int idx = chart.findFeature(uf.rcid);
+                if (idx < 0) { stats.skipped++; continue; }
+                FeatureRec& base = chart.features[idx];
+                // same version: re-issued update -> idempotent skip
+                if (uf.rver > 0 && base.rver > 0 && uf.rver == base.rver)
+                    { stats.skipped++; continue; }
+                if (!rverChainOk(base.rver, uf.rver, "feature", uf.rcid, stats.file))
+                    { stats.skipped++; continue; }
+                base.deleted = true;
+                chart.featureIndex.erase(uf.rcid);
+                stats.deletes++;
             }
-            else if (uf.ruin == 3)               // ---- modify: replace in place
+            else if (uf.ruin == 3)               // ---- modify (delta attributes + pointer control)
             {
-                for (std::size_t i = 0; i < chart.features.size(); ++i)
+                int idx = chart.findFeature(uf.rcid);
+                if (idx < 0) { stats.skipped++; continue; }
+                FeatureRec& base = chart.features[idx];
+                if (uf.rver > 0 && base.rver > 0 && uf.rver == base.rver)
+                    { stats.skipped++; continue; }   // re-issued update
+                if (!rverChainOk(base.rver, uf.rver, "feature", uf.rcid, stats.file))
+                    { stats.skipped++; continue; }
+
+                FeatureRec merged = base; merged.ruin = 3; merged.deleted = false;
+                if (uf.rver > 0) merged.rver = uf.rver;
+                if (uf.prim > 0) merged.prim = uf.prim;
+                if (uf.objl > 0) merged.objl = uf.objl;
+
+                // FSPC edits the FSPT pointer list in place; bare FSPT replaces.
+                if (!uf.fspc.empty())
+                    merged.refs = applyControl(base.refs, uf.refs, uf.fspc);
+                else if (uf.hasFspt)
+                    merged.refs = uf.refs;
+
+                // ATTF/NATF carry only the changed attributes; merge deltas.
+                if (uf.hasAttf || uf.hasNatf)
+                    mergeAttributeDelta(merged.attrs, uf.attrs);
+
+                base = merged;
+                stats.modifies++;
+            }
+            else                                 // ---- insert (upsert)
+            {
+                int idx = chart.findFeature(uf.rcid);
+                FeatureRec ins = uf; ins.ruin = 1; ins.deleted = false;
+                ins.attrs = withoutDeletes(uf.attrs);
+                if (idx >= 0)
                 {
-                    FeatureRec& base = chart.features[i];
-                    if (base.deleted || base.rcid != uf.rcid) continue;
-                    if (uf.rver > 0 && base.rver > 0 && uf.rver == base.rver)
-                        { stats.skipped++; break; }   // re-issued update
-                    if (!rverChainOk(base.rver, uf.rver, "feature", uf.rcid, stats.file))
-                        { stats.skipped++; break; }
-                    FeatureRec merged = uf; merged.ruin = 3; merged.deleted = false;
-                    base = merged;
+                    if (uf.rver > 0 && chart.features[idx].rver == uf.rver)
+                        { stats.skipped++; continue; }   // re-issued update
+                    chart.features[idx] = ins;
+                    chart.featureIndex[uf.rcid] = idx;
                     stats.modifies++;
-                    break;
                 }
-            }
-            else                                 // ---- insert
-            {
-                // re-issued (already applied) updates must not duplicate records
-                bool dup = false;
-                for (std::size_t i = 0; i < chart.features.size(); ++i)
-                    if (!chart.features[i].deleted && chart.features[i].rcid == uf.rcid)
-                        { dup = true; break; }
-                if (dup) { stats.skipped++; continue; }
-                chart.features.push_back(uf);
-                stats.inserts++;
+                else
+                {
+                    chart.addFeature(ins);
+                    stats.inserts++;
+                }
             }
         }
         return true;
@@ -962,6 +1298,7 @@ namespace osgS57
         {
             const auto& rec = rdr.record(i);
             if (rec.find("DSPM")) dspm = S57::readDspm(rdr, rec);
+            if (rec.find("DSSI")) S57::readDssi(rdr, rec, dspm);
         }
 
         ChartData chart;
@@ -974,7 +1311,7 @@ namespace osgS57
     // coordinate decoding of every update (known pitfall).
     static osgVerse::FeatureCollection* buildChartWithUpdates(
         const I8211::Iso8211Reader& rdr, const std::string& basePath,
-        bool applyUpdates, bool degreesOut)
+        bool applyUpdates, bool degreesOut, const std::string& textEncoding = "")
     {
         std::size_t n = rdr.recordCount();
         if (n == 0) return NULL;
@@ -984,7 +1321,9 @@ namespace osgS57
         {
             const auto& rec = rdr.record(i);
             if (rec.find("DSPM")) dspm = S57::readDspm(rdr, rec);
+            if (rec.find("DSSI")) S57::readDssi(rdr, rec, dspm);
         }
+        dspm.textEncoding = textEncoding;
 
         ChartData chart;
         parseDataset(rdr, dspm, chart);
@@ -1009,6 +1348,9 @@ public:
         supportsOption("ApplyUpdates",
             "Merge sibling update cells (.001/.002/...) when the input is a "
             "base cell read from a file. Default: 1");
+        supportsOption("TextEncoding",
+            "8-bit encoding for ATTF/NATF text at lexical levels 0/1: latin1 "
+            "(default), cp1251 or cp1250. Level 2 UCS-2 is always detected.");
         supportsOption("OutputCRS",
             "Output coordinate system: Local = local tangent plane in metres "
             "(default), WGS84 = geographic degrees (EPSG:4326). readImage "
@@ -1032,9 +1374,10 @@ public:
         bool applyUpd = (upd.empty() || upd[0] != '0');
         std::string basePath = options ? options->getPluginStringData("S57_BASE_PATH") : "";
         std::string crs = options ? options->getPluginStringData("OutputCRS") : "";
+        std::string enc = options ? options->getPluginStringData("TextEncoding") : "";
         bool degreesOut = forceDegreesOut ||
             (crs == "WGS84" || crs == "wgs84" || crs == "EPSG:4326");
-        return osgS57::buildChartWithUpdates(rdr, basePath, applyUpd, degreesOut);
+        return osgS57::buildChartWithUpdates(rdr, basePath, applyUpd, degreesOut, enc);
     }
 
     virtual ReadResult readObject(const std::string& path, const Options* options) const
@@ -1129,7 +1472,8 @@ public:
             }
 
             osgVerse::Feature* feature = collection->features[i];
-            osgVerse::addFeatureToGeometry(*feature, geom.get(), true);
+            osgVerse::addFeatureToGeometry(*feature, geom.get(), true,
+                                           osgS57::featureColor(feature));
             if (geom->getNumPrimitiveSets() > 1024) geom = NULL;
         }
 
@@ -1253,7 +1597,11 @@ public:
                 if (pass == 0 && type == GL_POLYGON)
                     style = osgVerse::DrawerStyleData(fillColor(feature), true);
                 else if (pass == 1 && type == GL_POLYGON)
+                {
+                    double sep = 0.0; feature->getUserValue("_BoundarySeparate", sep);
+                    if (sep > 0.0) continue;   // boundary stroked by separate lines
                     style = osgVerse::DrawerStyleData(osg::Vec4(0.16f, 0.24f, 0.31f, 0.55f), false);
+                }
                 else if (pass == 2 && (type == GL_LINE_STRIP || type == GL_LINE_LOOP))
                 {
                     std::string acr; feature->getUserValue("ObjectAcronym", acr);

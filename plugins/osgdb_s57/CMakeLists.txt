@@ -2,7 +2,8 @@ SET(LIB_NAME osgdb_verse_s57)
 SET(LIBRARY_FILES
     ReaderWriterS57.cpp
     mini_s57/s57chart.cpp mini_s57/s57chart.h
-    mini_s57/s57catalog.cpp mini_s57/s57catalog.h
+    mini_s57/s57catalog.cpp mini_s57/s57catalog.h mini_s57/s57catalog_tables.inc
+    mini_s57/s57attr_meta.inc
     mini_s57/iso8211.cpp mini_s57/iso8211.h
 )
 

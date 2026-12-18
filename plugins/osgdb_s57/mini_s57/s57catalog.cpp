@@ -3,8 +3,12 @@
 // ============================================================================
 #include "s57catalog.h"
 
-// Generated table (numeric codes from the IHO S-57 object catalogue).
+struct AttrTypeEntry { std::int32_t code; osgS57::S57::AttrValueType type; };
+struct AttrEnumEntry { const char* acronym; std::int32_t code; const char* name; };
+
+// Generated tables (numeric codes from the IHO S-57 object catalogue).
 #include "s57catalog_tables.inc"
+#include "s57attr_meta.inc"
 
 #include <cstring>
 
@@ -41,8 +45,34 @@ AttributeInfo attribute(int code) {
         out.code = code;
         out.acronym = e->acronym;
         out.name = e->name;
+        const auto* t = find(k_attr_type_table, code);
+        out.type = t ? t->type : AttrValueType::Unknown;
     }
     return out;
+}
+
+std::string attributeValueName(int attrCode, int valueCode) {
+    AttributeInfo info = attribute(attrCode);
+    if (!info.valid) return std::string();
+    // Values are keyed by acronym because the catalogue stores the mnemonic.
+    // A linear scan is fine for occasional report/UI queries; the enum table
+    // is sorted by acronym at generation time, so stop here per matching code.
+    for (const auto& e : k_attr_enum_table) {
+        if (e.code != valueCode) continue;
+        if (info.acronym == e.acronym) return e.name;
+    }
+    return std::string();
+}
+
+const char* attrValueTypeName(AttrValueType t) {
+    switch (t) {
+        case AttrValueType::Text: return "text";
+        case AttrValueType::Integer: return "integer";
+        case AttrValueType::Real: return "real";
+        case AttrValueType::Enum: return "enum";
+        case AttrValueType::List: return "list";
+        default: return "unknown";
+    }
 }
 
 const char* primitiveName(int prim) {
