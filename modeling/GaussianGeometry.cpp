@@ -17,6 +17,9 @@ using namespace osgVerse;
 #ifndef GL_HALF_FLOAT
 #   define GL_HALF_FLOAT 0x140B
 #endif
+#ifndef GL_HALF_FLOAT_OES
+#   define GL_HALF_FLOAT_OES 0x8D61
+#endif
 typedef struct __GLsync* GLsync;
 
 namespace
@@ -114,10 +117,17 @@ namespace
             tex->setWrap(osg::Texture::WRAP_T, osg::Texture::MIRROR);
 
             GLenum pf = (useVec3 ? GL_RGB : GL_RGBA);
+#if defined(OSG_GLES2_AVAILABLE)
+            // WebGL1 accepts only unsized formats; OES_texture_float supplies the float type.
+            GLenum tf = pf;
+            GLenum dataType = useHalf ? GL_HALF_FLOAT_OES : GL_FLOAT;
+#else
             GLenum tf = (useVec3 ? (useHalf ? GL_RGB16F_ARB : GL_RGB32F_ARB)
                                  : (useHalf ? GL_RGBA16F_ARB : GL_RGBA32F_ARB));
+            GLenum dataType = useHalf ? GL_HALF_FLOAT : GL_FLOAT;
+#endif
             osg::ref_ptr<osg::Image> image = new osg::Image;
-            image->allocateImage(w, h, 1, pf, useHalf ? GL_HALF_FLOAT : GL_FLOAT);
+            image->allocateImage(w, h, 1, pf, dataType);
             image->setInternalTextureFormat(tf); tex->setImage(image.get());
             return tex.release();
         }
@@ -201,7 +211,24 @@ GaussianGeometry::GaussianGeometry(const GaussianGeometry& copy, const osg::Copy
 :   osg::Geometry(copy, copyop), _preDataMap(copy._preDataMap), _preDataMap2(copy._preDataMap2),
     _coreBuffer(copy._coreBuffer), _coreAttrBuffer(copy._coreAttrBuffer), _shcoefBuffer(copy._shcoefBuffer),
     _method(copy._method), _degrees(copy._degrees), _numSplats(copy._numSplats)
-{ for (int i = 0; i < 4; ++i) _coreTex[i] = copy._coreTex[i]; }
+{
+    for (int i = 0; i < 4; ++i) _coreTex[i] = copy._coreTex[i];
+#if defined(OSG_GLES2_AVAILABLE)
+    _sortIndices = copy._sortIndices; _gpuIndices = copy._gpuIndices;
+#endif
+}
+
+#if defined(OSG_GLES2_AVAILABLE)
+void GaussianGeometry::syncGpuIndices()
+{
+    if (!_sortIndices.valid() || !_gpuIndices.valid()) return;
+    size_t count = _sortIndices->size();
+    if (_gpuIndices->size() != count) _gpuIndices->resize(count);
+    for (size_t i = 0; i < count; ++i)
+        (*_gpuIndices)[i] = (float)(*_sortIndices)[i];
+    _gpuIndices->dirty();
+}
+#endif
 
 osg::Program* GaussianGeometry::createProgram(osg::Shader* vs, osg::Shader* gs, osg::Shader* fs, RenderMethod m)
 {
@@ -479,15 +506,31 @@ bool GaussianGeometry::finalize(int vOffset, int vCount)
         de->setNumInstances(_numSplats);
 
         // Add an index array for sorting
+#if defined(OSG_GLES2_AVAILABLE)
+        // GLES2/WebGL1 has no integer vertex attributes: keep uint indices on the CPU for
+        // sorting and mirror them into a float attribute which the vertex shader reads.
+        _sortIndices = new osg::UIntArray(_numSplats);
+        _gpuIndices = new osg::FloatArray(_numSplats);
+        for (int i = 0; i < _numSplats; ++i)
+        {
+            (*_sortIndices)[i] = i;
+            (*_gpuIndices)[i] = (float)i;
+        }
+        setVertexAttribArray(GLOBAL_3DGS_INDEX, _gpuIndices.get());
+        setVertexAttribNormalize(GLOBAL_3DGS_INDEX, GL_FALSE);
+        setVertexAttribBinding(GLOBAL_3DGS_INDEX, osg::Geometry::BIND_PER_VERTEX);
+#else
         osg::ref_ptr<osg::UIntArray> indices = new osg::UIntArray(_numSplats);
         for (int i = 0; i < _numSplats; ++i) (*indices)[i] = i;
         setVertexAttribArray(GLOBAL_3DGS_INDEX, indices);
         setVertexAttribNormalize(GLOBAL_3DGS_INDEX, GL_FALSE);
         setVertexAttribBinding(GLOBAL_3DGS_INDEX, osg::Geometry::BIND_PER_VERTEX);
         if (indices->getVertexBufferObject()) indices->getVertexBufferObject()->setUsage(GL_DYNAMIC_DRAW);
+#endif
 #if OSG_VERSION_GREATER_THAN(3, 3, 3)
+#if !defined(OSG_GLES2_AVAILABLE)
         indices->setPreserveDataType(true);  // force using glVertexAttribIPointer in osg/VertexArrayState
-        
+#endif
         // Every geometry uses the same single slot, so share one callback instance:
         // the callback is read-only during draw (GL calls act on the currently bound
         // VAO), safe to share across geometries and rendering contexts.
@@ -1155,9 +1198,14 @@ std::pair<osg::VectorGLuint*, osg::BufferData*> GaussianGeometry::getIndexArrayA
     }
     else
     {
+#if defined(OSG_GLES2_AVAILABLE)
+        if (!_sortIndices.valid()) { OSG_NOTICE << "[GaussianGeometry] No index array for sorting " << getName() << "\n"; }
+        else return std::pair<osg::VectorGLuint*, osg::BufferData*>(_sortIndices.get(), _sortIndices.get());
+#else
         osg::UIntArray* vaa = static_cast<osg::UIntArray*>(getVertexAttribArray(GLOBAL_3DGS_INDEX));
         if (!vaa) { OSG_NOTICE << "[GaussianGeometry] No index array for sorting " << getName() << "\n"; }
         else return std::pair<osg::VectorGLuint*, osg::BufferData*>(vaa, vaa);
+#endif
     }
     return {NULL, NULL};
 }
@@ -1299,9 +1347,12 @@ void GaussianSorter::cull(osg::State* state, GaussianGeometry* geom, const osg::
             shouldDirty = true;
         }
         indexBuffer->dirty();
+#if defined(OSG_GLES2_AVAILABLE)
+        geom->syncGpuIndices();
+#endif
     }
 
-#if defined(OSG_GLES3_AVAILABLE) || defined(OSG_GL3_AVAILABLE)
+#if defined(OSG_GLES2_AVAILABLE) || defined(OSG_GLES3_AVAILABLE) || defined(OSG_GL3_AVAILABLE)
     unsigned int contextID = state ? state->getContextID() : 0;
     osg::VertexArrayStateList& vas = geom->getVertexArrayStateList();
     if (shouldDirty && contextID < vas.size())

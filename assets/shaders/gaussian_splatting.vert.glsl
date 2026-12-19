@@ -1,6 +1,9 @@
 #extension GL_EXT_draw_instanced : enable
 #extension GL_EXT_gpu_shader4 : enable
 #pragma import_defines(USE_INSTANCING, USE_INSTANCING_TEX, USE_INSTANCING_TEX2D, FULL_SH, CUSTOMIZED_TEX)
+#if defined(VERSE_GLES2)
+precision highp sampler2D;
+#endif
 
 uniform mat4 osg_ViewMatrixInverse;
 uniform vec2 NearFarPlanes, InvScreenResolution;
@@ -60,7 +63,11 @@ vec4 unpackHalf4(uvec2 v)
 }
 #  endif
 
+#if defined(VERSE_GLES2)
+VERSE_VS_IN float osg_UserIndex;
+#else
 VERSE_VS_IN uint osg_UserIndex;
+#endif
 VERSE_VS_OUT vec4 color, invCovariance;
 VERSE_VS_OUT vec2 center2D;
 #else

@@ -104,6 +104,9 @@ public:
     osg::FloatArray* getCoreDataBuffer() { return _coreBuffer.get(); }
     osg::UShortArray* getCoreAttributeBuffer() { return _coreAttrBuffer.get(); }
     osg::UShortArray* getShcoefBuffer() { return _shcoefBuffer.get(); }
+#if defined(OSG_GLES2_AVAILABLE)
+    void syncGpuIndices();
+#endif
 
     /** Divide current geometry into parts using HDBScan clustering algorithm (returns empty if not dividable)
         DONOT call finalize() before this method if you want to divide current Gaussian geometry;
@@ -121,6 +124,10 @@ protected:
     osg::ref_ptr<osg::FloatArray> _coreBuffer;
     osg::ref_ptr<osg::UShortArray> _coreAttrBuffer, _shcoefBuffer;
     osg::ref_ptr<osg::Texture> _coreTex[4];
+#if defined(OSG_GLES2_AVAILABLE)
+    osg::ref_ptr<osg::UIntArray> _sortIndices;
+    osg::ref_ptr<osg::FloatArray> _gpuIndices;
+#endif
     RenderMethod _method;
     int _degrees, _numSplats;
 };

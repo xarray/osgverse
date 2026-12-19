@@ -4,20 +4,24 @@ SET(EXECUTABLE_FILES
     earth_viewer.h earth_viewer.cpp
 )
 
-IF(TIFF_FOUND)
-    SET(WASM_FLAGS3 "-s EXPORTED_RUNTIME_METHODS=\"['cwrap']\" --post-js ${CMAKE_CURRENT_SOURCE_DIR}/earth_init.js")
-    NEW_EXECUTABLE(${EXE_NAME} SHARED)
-    SET_TARGET_PROPERTIES(${EXE_NAME} PROPERTIES LINK_FLAGS
-                          "${WASM_FLAGS0} ${WASM_FLAGS1} ${WASM_FLAGS2} ${WASM_FLAGS3} ${WASM_FLAGS_EX}")
+SET(VERSE_WASM_OBLIQUE_DATA_DIR "${CMAKE_SOURCE_DIR}/../generic-osgb/examples/data" CACHE PATH
+    "OSGB oblique-photogrammetry dataset preloaded into the Earth WASM demo")
+SET(WASM_FLAGS_DATA "")
+IF(EXISTS "${VERSE_WASM_OBLIQUE_DATA_DIR}/Tile_1/Tile_1.osgb")
+    SET(WASM_FLAGS_DATA "--preload-file ${VERSE_WASM_OBLIQUE_DATA_DIR}@assets/models/Oblique")
+    MESSAGE(STATUS "[osgVerse] Earth WASM will include OSGB data from ${VERSE_WASM_OBLIQUE_DATA_DIR}")
+ELSE()
+    MESSAGE(STATUS "[osgVerse] OSGB demo data not found; Earth WASM will request it from assets/models/Oblique")
+ENDIF()
 
-    SET_PROPERTY(TARGET ${EXE_NAME} PROPERTY FOLDER "APPLICATIONS")
-    TARGET_LINK_LIBRARIES(${EXE_NAME} osgVerseDependency osgVerseAnimation osgVerseReaderWriter
-                          osgVersePipeline osgVerseScript osgVerseWrappers)
-    TARGET_LINK_LIBRARIES(${EXE_NAME} tiff tiffxx osgdb_verse_tiff)
-    LINK_OSG_LIBRARY(${EXE_NAME} OpenThreads osg osgDB osgUtil osgGA osgText osgSim osgTerrain osgViewer)
-    TARGET_COMPILE_OPTIONS(${EXE_NAME} PUBLIC -D_SCL_SECURE_NO_WARNINGS)
-ELSE(TIFF_FOUND)
+SET(WASM_FLAGS3 "--post-js ${CMAKE_CURRENT_SOURCE_DIR}/earth_init.js ${WASM_FLAGS_DATA} -s STACK_SIZE=1MB")
+NEW_EXECUTABLE(${EXE_NAME} SHARED)
+SET_TARGET_PROPERTIES(${EXE_NAME} PROPERTIES LINK_FLAGS
+                      "${WASM_FLAGS0} ${WASM_FLAGS1} ${WASM_FLAGS2} ${WASM_FLAGS3} ${WASM_FLAGS_EX}")
 
-    MESSAGE("[osgVerse] Dependency libTiff not found. ${EXE_NAME} will be ignored.")
-
-ENDIF(TIFF_FOUND)
+SET_PROPERTY(TARGET ${EXE_NAME} PROPERTY FOLDER "APPLICATIONS")
+TARGET_LINK_LIBRARIES(${EXE_NAME} osgVerseDependency osgVerseAnimation osgVerseReaderWriter
+                      osgVersePipeline osgVerseScript osgVerseWrappers osgdb_verse_ogc)
+LINK_OSG_LIBRARY(${EXE_NAME} OpenThreads osg osgDB osgUtil osgGA osgText osgSim osgTerrain osgViewer)
+TARGET_COMPILE_OPTIONS(${EXE_NAME} PUBLIC -D_SCL_SECURE_NO_WARNINGS)
+WASM_POST_OUTPUT(${EXE_NAME})

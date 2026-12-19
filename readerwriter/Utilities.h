@@ -200,13 +200,14 @@ namespace osgVerse
             if (userName != NULL) attr.userName = userName;
             if (password != NULL) attr.password = password;
             if (mimeType != NULL) attr.overriddenMimeType = mimeType;
+            std::vector<const char*> cRequestHeaders;
             if (!requestHeaders.empty())
             {
-                std::vector<const char*> cRequestHeaders;
-                cRequestHeaders.reserve(requestHeaders.size());
-                for(size_t i = 0; i < requestHeaders.size(); ++i)
+                cRequestHeaders.reserve(requestHeaders.size() + 1);
+                for (size_t i = 0; i < requestHeaders.size(); ++i)
                     cRequestHeaders.push_back(requestHeaders[i].c_str());
-                attr.requestHeaders = &cRequestHeaders[0];
+                cRequestHeaders.push_back(NULL);  // Emscripten expects a NULL-terminated array
+                attr.requestHeaders = cRequestHeaders.data();
             }
 
             attr.userData = this;

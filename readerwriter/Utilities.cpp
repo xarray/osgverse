@@ -903,6 +903,34 @@ int ProcessAuxiliary::runPythonScript(const std::string& script, const std::vect
 WebAuxiliary::HttpResponseData WebAuxiliary::httpRequest(const std::string& url, HttpMethod method, const std::string& body,
                                                          const HttpRequestHeaders& headers, int timeout)
 {
+#ifdef __EMSCRIPTEN__
+    if (method == HTTP_GET)
+    {
+        std::vector<std::string> requestHeaders;
+        for (HttpRequestHeaders::const_iterator it = headers.begin(); it != headers.end(); ++it)
+        {
+            requestHeaders.push_back(it->first);
+            requestHeaders.push_back(it->second);
+        }
+
+        WebFetcher fetcher;
+        bool success = fetcher.httpGet(url, NULL, NULL, NULL, requestHeaders);
+        HttpRequestHeaders responseHeaders;
+        for (size_t i = 0; i + 1 < fetcher.resHeaders.size(); i += 2)
+            responseHeaders[fetcher.resHeaders[i]] = fetcher.resHeaders[i + 1];
+
+        std::string responseBody;
+        if (!fetcher.buffer.empty())
+            responseBody.assign(fetcher.buffer.begin(), fetcher.buffer.end());
+        if (!success && fetcher.status == 0)
+        {
+            responseBody = "[WebAuxiliary] Browser fetch failed";
+            return HttpResponseData(-1, responseBody, responseHeaders);
+        }
+        return HttpResponseData(fetcher.status, responseBody, responseHeaders);
+    }
+#endif
+
     HttpRequestPtr req = std::make_shared<HttpRequest>();
     req->method = (http_method)method; req->url = url;
     req->body = body; if (timeout > 0) req->timeout = timeout;
