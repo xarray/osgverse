@@ -4,6 +4,7 @@
 #include <osgDB/ReadFile>
 #include <osgDB/Registry>
 #include <sqlite3.h>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>

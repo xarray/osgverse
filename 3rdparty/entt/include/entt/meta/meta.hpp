@@ -763,7 +763,7 @@ struct meta_custom {
      * @tparam Type Type to which conversion is requested.
      */
     template<typename Type>
-    [[nodiscard]] operator Type *() const noexcept {
+    operator Type *() const noexcept {
         return ((node != nullptr) && (type_hash<std::remove_const_t<Type>>::value() == node->type)) ? static_cast<Type *>(node->value.get()) : nullptr;
     }
 
@@ -772,7 +772,7 @@ struct meta_custom {
      * @tparam Type Type to which conversion is requested.
      */
     template<typename Type>
-    [[nodiscard]] operator Type &() const noexcept {
+    operator Type &() const noexcept {
         ENTT_ASSERT(static_cast<Type *>(*this) != nullptr, "Invalid type");
         return *static_cast<Type *>(node->value.get());
     }

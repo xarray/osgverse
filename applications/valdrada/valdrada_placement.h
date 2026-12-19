@@ -7,6 +7,7 @@
 // 16k tree list with no idea that the lawn has been opened up underneath.
 
 #include <osg/Vec2>
+#include <algorithm>
 #include <vector>
 
 namespace valdrada

@@ -25,6 +25,21 @@
 #include <utility>
 #include <vector>
 
+// Windows SDK <GL/gl.h> only declares OpenGL 1.1; keep the GPU path portable
+// between compat (<GL/gl.h>), core (GL3 headers) and OpenGL ES builds.
+#ifndef GL_ARRAY_BUFFER
+#define GL_ARRAY_BUFFER 0x8892
+#endif
+#ifndef GL_ELEMENT_ARRAY_BUFFER
+#define GL_ELEMENT_ARRAY_BUFFER 0x8893
+#endif
+typedef ptrdiff_t NaniteGLsizeiptr;
+#if defined(GL_VERSION_3_2)
+typedef GLsync NaniteGLsync;
+#else
+typedef osg::GLsync NaniteGLsync;
+#endif
+
 #ifndef GL_COMPUTE_SHADER
 #define GL_COMPUTE_SHADER 0x91B9
 #endif
@@ -270,7 +285,7 @@ namespace osgVerse
             GLuint computeProg, graphicsProg;
             GLuint chunkBoundsBuf, chunkLevelsBuf, instanceOffsetsBuf, commandsBuf;
             GLuint statsBufs[STATS_SLOTS];
-            GLsync statsFences[STATS_SLOTS];
+            NaniteGLsync statsFences[STATS_SLOTS];
             bool statsPending[STATS_SLOTS];
             int statsWriteSlot;
             int statsCount;
@@ -406,12 +421,12 @@ namespace osgVerse
             state.bindVertexArrayObject(level.vao);
             ext->glGenBuffers(1, &level.vbo);
             ext->glBindBuffer(GL_ARRAY_BUFFER, level.vbo);
-            ext->glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(host.vertices.size() * sizeof(float)),
+            ext->glBufferData(GL_ARRAY_BUFFER, NaniteGLsizeiptr(host.vertices.size() * sizeof(float)),
                               host.vertices.data(), GL_STATIC_DRAW);
             ext->glGenBuffers(1, &level.ibo);
             ext->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, level.ibo);
             ext->glBufferData(GL_ELEMENT_ARRAY_BUFFER,
-                              GLsizeiptr(host.indices.size() * sizeof(unsigned int)),
+                              NaniteGLsizeiptr(host.indices.size() * sizeof(unsigned int)),
                               host.indices.data(), GL_STATIC_DRAW);
             ext->glEnableVertexAttribArray(0);
             ext->glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, vertexStride, (const void*)0);
@@ -435,7 +450,7 @@ namespace osgVerse
             ext->glGenBuffers(1, &res.chunkBoundsBuf);
             ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.chunkBoundsBuf);
             ext->glBufferData(GL_SHADER_STORAGE_BUFFER,
-                              GLsizeiptr(_data->chunkBounds.size() * sizeof(osg::Vec4f)),
+                              NaniteGLsizeiptr(_data->chunkBounds.size() * sizeof(osg::Vec4f)),
                               _data->chunkBounds.data(), GL_STATIC_DRAW);
         }
         // Per chunk-level index range and cluster count
@@ -444,7 +459,7 @@ namespace osgVerse
             ext->glGenBuffers(1, &res.chunkLevelsBuf);
             ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.chunkLevelsBuf);
             ext->glBufferData(GL_SHADER_STORAGE_BUFFER,
-                              GLsizeiptr(_data->chunkLevels.size() * sizeof(NaniteGpuChunkLevel)),
+                              NaniteGLsizeiptr(_data->chunkLevels.size() * sizeof(NaniteGpuChunkLevel)),
                               _data->chunkLevels.data(), GL_STATIC_DRAW);
         }
         // Per-instance translation offsets
@@ -453,7 +468,7 @@ namespace osgVerse
             ext->glGenBuffers(1, &res.instanceOffsetsBuf);
             ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.instanceOffsetsBuf);
             ext->glBufferData(GL_SHADER_STORAGE_BUFFER,
-                              GLsizeiptr(_data->instanceOffsets.size() * sizeof(osg::Vec4f)),
+                              NaniteGLsizeiptr(_data->instanceOffsets.size() * sizeof(osg::Vec4f)),
                               _data->instanceOffsets.data(), GL_STATIC_DRAW);
         }
         // Draw commands written every frame by the compute shader
@@ -461,7 +476,7 @@ namespace osgVerse
                               size_t(_data->chunkCount);
         ext->glGenBuffers(1, &res.commandsBuf);
         ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.commandsBuf);
-        ext->glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(commandCount * 20), NULL, GL_DYNAMIC_DRAW);
+        ext->glBufferData(GL_SHADER_STORAGE_BUFFER, NaniteGLsizeiptr(commandCount * 20), NULL, GL_DYNAMIC_DRAW);
 
         // Stats ring: per-level item/triangle/cluster counts + per-chunk visibility flags.
         // Several slots allow the CPU to read an older slot asynchronously via fences.
@@ -471,7 +486,7 @@ namespace osgVerse
             ext->glGenBuffers(1, &res.statsBufs[i]);
             ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.statsBufs[i]);
             ext->glBufferData(GL_SHADER_STORAGE_BUFFER,
-                              GLsizeiptr(size_t(std::max(res.statsCount, 1)) * sizeof(unsigned int)),
+                              NaniteGLsizeiptr(size_t(std::max(res.statsCount, 1)) * sizeof(unsigned int)),
                               NULL, GL_STREAM_READ);
             res.statsFences[i] = 0;
             res.statsPending[i] = false;
@@ -569,7 +584,7 @@ namespace osgVerse
                     ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.statsBufs[slot]);
                     void* ptr = ext->glMapBufferRange(
                         GL_SHADER_STORAGE_BUFFER, 0,
-                        GLsizeiptr(gpuStats.size() * sizeof(unsigned int)), GL_MAP_READ_BIT);
+                        NaniteGLsizeiptr(gpuStats.size() * sizeof(unsigned int)), GL_MAP_READ_BIT);
                     if (ptr != NULL)
                     {
                         std::memcpy(gpuStats.data(), ptr, gpuStats.size() * sizeof(unsigned int));
@@ -603,7 +618,7 @@ namespace osgVerse
             std::vector<unsigned int> zeros(size_t(std::max(res.statsCount, 1)), 0u);
             ext->glBindBuffer(GL_SHADER_STORAGE_BUFFER, res.statsBufs[writeSlot]);
             ext->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
-                                 GLsizeiptr(zeros.size() * sizeof(unsigned int)), zeros.data());
+                                 NaniteGLsizeiptr(zeros.size() * sizeof(unsigned int)), zeros.data());
         }
         ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, res.chunkBoundsBuf);
         ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, res.chunkLevelsBuf);

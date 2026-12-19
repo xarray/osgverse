@@ -12,7 +12,8 @@
 #ifndef TW_SHADERLIB_INC
 #define TW_SHADERLIB_INC
 
-static const char* GLSL_COMMON = R"GLSL(
+static const std::string GLSL_COMMON =
+    std::string(R"GLSL(
 // ---------------------------------------------------------------- shared uniform block
 uniform vec3 sunDir;
 uniform vec3 sunColor;
@@ -313,7 +314,8 @@ vec3 twStars(vec3 dir)
     vec3 sdir = normalize(onX ? vec3(sign(dir.x), sp)
                     : (onY ? vec3(sp.x, sign(dir.y), sp.y) : vec3(sp, sign(dir.z))));
     float d = length(dir - sdir) * STAR_CELLS;
-    float flux = pow(uc, -0.8);
+)GLSL")
+    + R"GLSL(    float flux = pow(uc, -0.8);
     float size = log2(flux) * 0.08 + 1.0;
     float psf = exp(d * d / (size * size) * -50.0) / (size * size);
     // subtle scintillation, stronger low in the sky
@@ -587,7 +589,8 @@ const float CLOUD_BASE_STRENGTH  = 0.69;      // shape.baseStrength (top dilatio
 // The floor uses a *different* preset value: SkyProClouds.js:117 multiplies by
 // shape.baseWeatherStrength (0.54), not baseStrength (0.69). With 0.69 here the weather field
 // (which peaks at 0.571 because its own 0.26 coverage bias is baked in) never clears the floor
-// and the deck is empty no matter what the coverage slider says.
+)GLSL"
+    + R"GLSL(// and the deck is empty no matter what the coverage slider says.
 const float CLOUD_BASE_WEATHER   = 0.54;      // shape.baseWeatherStrength (base floor)
 const float CLOUD_BASE_HEIGHT    = 0.13;      // shape.baseWeatherHeightEnd
 const float CLOUD_EDGE           = 0.095;     // shape.edgeSoftness (fraction of the shell height)
@@ -862,7 +865,8 @@ float twCloudShadow(vec3 wp)
         if (tau > 12.0) break;
     }
     float T = exp(-tau) * 0.8 + exp(-tau * 0.25) * 0.2;
-    return mix(1.0, T, 0.85);
+)GLSL"
+    + R"GLSL(    return mix(1.0, T, 0.85);
 }
 
 // ---------------------------------------------------------------- cascaded shadow map
@@ -1115,7 +1119,8 @@ float twCausticsLod(vec2 xz, float depth, float fp, float dist)
 }
 
 // P10's caustics, unchanged: the above-water views were calibrated against this and must not move.
-// Two Worley layers drifting in opposite directions, multiplied: the ridges that remain are the
+)GLSL"
+    + R"GLSL(// Two Worley layers drifting in opposite directions, multiplied: the ridges that remain are the
 // bright lines a wavy surface focuses onto the sand.
 float twCaustics(vec2 xz, float depth)
 {
@@ -1396,7 +1401,8 @@ ShoreProf twShoreProfile(float u, float lam, ShoreBreak P, bool withFoam)
     // --- shoaling: cnoidal-like peaked crest, the front compressed by a phase skew
     float skew = smoothstep(-3.0, 0.0, P.b) * 0.55;
     float phi = u - skew * (1.0 - cos(u * SHORE_TAU)) / SHORE_TAU;
-    float c = max((cos(phi * SHORE_TAU) + 1.0) * 0.5, 0.0);
+)GLSL"
+    + R"GLSL(    float c = max((cos(phi * SHORE_TAU) + 1.0) * 0.5, 0.0);
     float yPre = P.Ash * 2.0 * (pow(c, P.p) - P.meanP) * P.crestPeak;
     float Q = smoothstep(-3.0, 0.0, P.b) * 0.25 + 0.1;
     float xPre = sin(u * SHORE_TAU) * P.Ash * Q;
@@ -1686,7 +1692,8 @@ ShoreWorldS twShoreWorldAt(vec2 xz, float depth, float groundH, float beachSlope
 // which is what keeps the whitewater crisp instead of a row of interpolated vertex blobs.
 float twShoreFoamAt(vec2 xz, float depth, float beachSlope)
 {
-    float env = smoothstep(26.0, 13.0, depth) * smoothstep(-0.25, 0.05, depth);
+)GLSL"
+    + R"GLSL(    float env = smoothstep(26.0, 13.0, depth) * smoothstep(-0.25, 0.05, depth);
     if (env <= 0.0) return 0.0;
 
     vec2 dir; float exposure, along, s, tShore;

@@ -10,6 +10,7 @@
 #include <mongoc/mongoc.h>
 #include <bson/bson.h>
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <memory>
