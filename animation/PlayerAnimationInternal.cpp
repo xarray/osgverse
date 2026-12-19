@@ -499,7 +499,18 @@ bool PlayerAnimation::applyMeshes(osg::Geode& meshDataRoot, bool withSkinning)
 
     for (size_t i = 0; i < ozz->_meshes.size(); ++i)
     {
-        const ozz::sample::Mesh& mesh = ozz->_meshes[i];
+        ozz::sample::Mesh& mesh = ozz->_meshes[i];
+        if (_meshModifier)
+        {   // Apply procedural shape/face/sculpt deltas before OZZ skinning
+            for (size_t p = 0; p < mesh.parts.size(); ++p)
+            {
+                ozz::sample::Mesh::Part& part = mesh.parts[p];
+                float* positions = part.positions.empty() ? NULL : part.positions.data();
+                float* normals = (part.normals.size() == part.positions.size() && !part.normals.empty())
+                               ? part.normals.data() : NULL;
+                _meshModifier((int)i, positions, normals, part.vertex_count());
+            }
+        }
         osg::Geometry* geom = meshDataRoot.getDrawable(i)->asGeometry();
         if (!withSkinning) { ozz->applyMesh(*geom, mesh); continue; }
 

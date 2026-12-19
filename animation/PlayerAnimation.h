@@ -5,6 +5,7 @@
 #include <osg/Texture2D>
 #include <osg/Geometry>
 #include <osg/AnimationPath>
+#include <functional>
 
 namespace osgVerse
 {
@@ -15,6 +16,10 @@ namespace osgVerse
     {
     public:
         typedef float (*SetJointWeightFunc)(int, int, void*);
+        /** Optional per-frame pre-skinning modifier. It receives each OZZ mesh index and its
+            flat xyz positions / normals (float arrays, vertexCount vertices) and may modify
+            them in place before skinning. Used for procedural morph targets and face sculpts. */
+        typedef std::function<void(int, float*, float*, int)> MeshModifierFunc;
         typedef void (*ValidateSkinningFunc)(osg::Vec3*, osg::Vec3*, int, int);
 
         PlayerAnimation();
@@ -23,6 +28,8 @@ namespace osgVerse
         void setSkinningValidator(ValidateSkinningFunc func);
         virtual void operator()(osg::Node* node, osg::NodeVisitor* nv);
 
+        void setMeshModifier(const MeshModifierFunc& func) { _meshModifier = func; }
+        const MeshModifierFunc& getMeshModifier() const { return _meshModifier; }
         void setPlaying(bool b, bool rp = false) { _animated = b; _restPose = rp; }
         void setDrawingSkeleton(bool b) { _drawSkeleton = b; }
         void setDrawingSkinning(bool b) { _drawSkinning = b; }
@@ -242,6 +249,7 @@ namespace osgVerse
         std::map<std::string, std::vector<AnimationData>> _animationDataList;
         std::string _skeletonFile, _meshFile;
         float _blendingThreshold;
+        MeshModifierFunc _meshModifier;
         bool _animated, _drawSkeleton, _drawSkinning, _restPose, _externalDriven;
     };
 

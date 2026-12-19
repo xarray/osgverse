@@ -1131,7 +1131,8 @@ PlayerAnimation::PlayerAnimation(const PlayerAnimation& copy, const osg::CopyOp&
     _drawSkinning(copy._drawSkinning), _restPose(copy._restPose),
     _externalDriven(copy._externalDriven), _jointBindings(copy._jointBindings),
     _meshBindings(copy._meshBindings), _animationFiles(copy._animationFiles),
-    _skeletonFile(copy._skeletonFile), _meshFile(copy._meshFile)
+    _skeletonFile(copy._skeletonFile), _meshFile(copy._meshFile),
+    _meshModifier(copy._meshModifier)
 {
     _internal = new OzzAnimation;
 }
