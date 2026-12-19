@@ -538,6 +538,81 @@ struct MikkTSpaceHelper
         return genTangSpace(&context, angularThreshold) ? true : false;
     }
 
+    /** Decide whether MikkTSpace is safe to run. Its degenerate-triangle epilogue is O(D * G)
+        (D and G are the degenerate and good triangle counts), and a mesh whose UV mapping has
+        zero area on most faces cannot produce a meaningful tangent space anyway. Huge CAD
+        meshes easily hit both cases and make genTangSpace() look like an infinite loop. */
+    bool shouldUseMikkTSpace() const
+    {
+        const size_t numFaces = _faceList.size() / 3;
+        if (numFaces == 0) return false;
+        const unsigned int* faces = &_faceList[0];
+        size_t degeneratePos = 0, degenerateUV = 0;
+        for (size_t f = 0; f < numFaces; ++f)
+        {
+            const unsigned int i0 = faces[f * 3], i1 = faces[f * 3 + 1], i2 = faces[f * 3 + 2];
+            const osg::Vec3& p0 = _positions[i0];
+            const osg::Vec3& p1 = _positions[i1];
+            const osg::Vec3& p2 = _positions[i2];
+            if ((p0.x() == p1.x() && p0.y() == p1.y() && p0.z() == p1.z()) ||
+                (p0.x() == p2.x() && p0.y() == p2.y() && p0.z() == p2.z()) ||
+                (p1.x() == p2.x() && p1.y() == p2.y() && p1.z() == p2.z()))
+                ++degeneratePos;
+            const osg::Vec2 duv1 = _texcoords[i1] - _texcoords[i0];
+            const osg::Vec2 duv2 = _texcoords[i2] - _texcoords[i0];
+            const float det = duv1[0] * duv2[1] - duv1[1] * duv2[0];
+            if (!(fabsf(det) > 1e-20f)) ++degenerateUV;
+        }
+        const double d = (double)degeneratePos, g = (double)(numFaces - degeneratePos);
+        if (d * g > 2.0e7) return false;
+        if (degenerateUV * 2 > numFaces) return false;
+        return true;
+    }
+
+    /** Linear-time fallback for indexed/shared meshes rejected by shouldUseMikkTSpace().
+        Face tangents are accumulated per vertex from non-degenerate UV faces and orthogonalized
+        against the vertex normal; vertices without usable UV faces get a stable perpendicular
+        tangent. Unlike MikkTSpace there is no degenerate-triangle quadratic pass. */
+    void generateAccumulatedTangents()
+    {
+        const size_t numFaces = _faceList.size() / 3;
+        const unsigned int* faces = &_faceList[0];
+        std::vector<osg::Vec3> sums(_numVertices, osg::Vec3(0.0f, 0.0f, 0.0f));
+        std::vector<float> handednessSums(_numVertices, 0.0f);
+        for (size_t f = 0; f < numFaces; ++f)
+        {
+            const unsigned int i0 = faces[f * 3], i1 = faces[f * 3 + 1], i2 = faces[f * 3 + 2];
+            const osg::Vec2 duv1 = _texcoords[i1] - _texcoords[i0];
+            const osg::Vec2 duv2 = _texcoords[i2] - _texcoords[i0];
+            const float det = duv1[0] * duv2[1] - duv1[1] * duv2[0];
+            if (!(fabsf(det) > 1e-20f)) continue;
+            osg::Vec3 tangent = (_positions[i1] - _positions[i0]) * duv2[1] -
+                                (_positions[i2] - _positions[i0]) * duv1[1];
+            if (det < 0.0f) tangent = -tangent;
+            const float handedness = (det > 0.0f) ? 1.0f : -1.0f;
+            sums[i0] += tangent; sums[i1] += tangent; sums[i2] += tangent;
+            handednessSums[i0] += handedness;
+            handednessSums[i1] += handedness;
+            handednessSums[i2] += handedness;
+        }
+        osg::Vec4* tangents = &(*_tangents)[0];
+        for (unsigned int i = 0; i < _numVertices; ++i)
+        {
+            const osg::Vec3& n = _normals[i];
+            osg::Vec3 t = sums[i] - n * (n * sums[i]);
+            float len = t.length();
+            if (len > 1e-12f) t /= len;
+            else
+            {
+                osg::Vec3 axis = (fabsf(n[2]) < 0.9f) ? osg::Z_AXIS : osg::X_AXIS;
+                t = axis ^ n; len = t.length();
+                if (len > 1e-12f) t /= len; else t.set(1.0f, 0.0f, 0.0f);
+            }
+            const float handedness = (handednessSums[i] >= 0.0f) ? 1.0f : -1.0f;
+            tangents[i].set(t[0], t[1], t[2], handedness);
+        }
+    }
+
     /** Fast path for non-indexed geometries ("triangle soup", which is very common for CAD/BIM
         exports): every vertex belongs to exactly one triangle, so the per-face tangent space is
         by definition the per-vertex one. This skips all welding/grouping work of MikkTSpace and
@@ -1583,8 +1658,18 @@ namespace osgVerse
 
             if (functor._hasSharedVertices)
             {
-                if (functor.generateMikktSpace(_angularThreshold))
+                if (!functor.shouldUseMikkTSpace())
+                {
+                    functor.generateAccumulatedTangents();
                     tangentList[i] = functor._tangents;
+                }
+                else if (functor.generateMikktSpace(_angularThreshold))
+                    tangentList[i] = functor._tangents;
+                if (!tangentList[i].valid())
+                {
+                    functor.generateAccumulatedTangents();
+                    tangentList[i] = functor._tangents;
+                }
             }
             else
             {
