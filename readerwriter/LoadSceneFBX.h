@@ -7,6 +7,9 @@
 #include <iterator>
 #include <fstream>
 #include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
 
 #include <animation/PlayerAnimation.h>
 #include "3rdparty/ufbx.h"
@@ -87,6 +90,54 @@ namespace osgVerse
                                                         bool skinning = true);
     OSGVERSE_RW_EXPORT osg::ref_ptr<osg::Group> loadFbx2(std::istream& in, const std::string& dir,
                                                          int usingPBR, bool skinning = true);
+
+    /** Result of matching an animation-only FBX clip against an existing player skeleton. */
+    struct FbxAnimationLoadReport
+    {
+        std::vector<std::string> unmatchedBones;     // animated in the FBX but absent in skeleton
+        std::vector<std::string> parentMismatches;   // same bone name but different parent bone
+        std::vector<std::string> unanimatedJoints;   // skeleton joints without tracks (rest pose used)
+        int numTracks, numMatchedTracks;             // animated node tracks / matched to skeleton
+        FbxAnimationLoadReport() : numTracks(0), numMatchedTracks(0) {}
+
+        bool hasMismatch() const
+        { return !unmatchedBones.empty() || !parentMismatches.empty(); }
+
+        std::string toString() const
+        {
+            std::ostringstream ss;
+            ss << "tracks = " << numMatchedTracks << "/" << numTracks;
+            if (!unmatchedBones.empty())
+            {
+                ss << "\n  Unmatched animated bones (" << unmatchedBones.size() << "): ";
+                for (size_t i = 0; i < unmatchedBones.size(); ++i)
+                    ss << (i == 0 ? "" : ", ") << unmatchedBones[i];
+            }
+            if (!parentMismatches.empty())
+            {
+                ss << "\n  Parent mismatches (" << parentMismatches.size() << "): ";
+                for (size_t i = 0; i < parentMismatches.size(); ++i)
+                    ss << (i == 0 ? "" : "; ") << parentMismatches[i];
+            }
+            if (!unanimatedJoints.empty())
+            {
+                ss << "\n  Skeleton joints without tracks (" << unanimatedJoints.size() << "): ";
+                for (size_t i = 0; i < unanimatedJoints.size(); ++i)
+                    ss << (i == 0 ? "" : ", ") << unanimatedJoints[i];
+            }
+            return ss.str();
+        }
+    };
+
+    /** Load an animation-only FBX (skeleton + take, no mesh or skin) onto an existing player.
+        Tracks are matched to skeleton joints by bone name and parent hierarchy, so the clip
+        does not need to be the FBX that created the player. When the skeleton does not match,
+        a warning is printed, the report is filled and loading is skipped (unless allowPartial
+        is true, in which case only the matched bones are used). */
+    OSGVERSE_RW_EXPORT bool loadFbxAnimation(const std::string& file, PlayerAnimation& player,
+                                             const std::string& key,
+                                             FbxAnimationLoadReport* report = NULL,
+                                             bool allowPartial = false);
 }
 
 #endif

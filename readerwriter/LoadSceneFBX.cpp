@@ -13,6 +13,7 @@
 #include <osgUtil/SmoothingVisitor>
 #include <iostream>
 #include <sstream>
+#include <set>
 
 #include "pipeline/Utilities.h"
 #include "readerwriter/Utilities.h"
@@ -35,6 +36,68 @@ static osg::Image* createDefaultImageForColor(const osg::Vec4& color)
 
 namespace osgVerse
 {
+    namespace
+    {
+        ufbx_load_opts createFbxLoadOptions()
+        {
+            ufbx_load_opts opts = {};
+            opts.load_external_files = true;
+            opts.ignore_missing_external_files = true;
+            opts.generate_missing_normals = true;
+            opts.pivot_handling = UFBX_PIVOT_HANDLING_RETAIN;
+            opts.target_axes.right = UFBX_COORDINATE_AXIS_POSITIVE_X;
+            opts.target_axes.up = UFBX_COORDINATE_AXIS_POSITIVE_Z;
+            opts.target_axes.front = UFBX_COORDINATE_AXIS_NEGATIVE_Y;
+            //opts.space_conversion = UFBX_SPACE_CONVERSION_ADJUST_TRANSFORMS;
+            opts.target_unit_meters = 1.0f;
+            return opts;
+        }
+
+        inline osg::Vec3 fbxToVec3(const ufbx_vec3& v) { return osg::Vec3(v.x, v.y, v.z); }
+        inline osg::Quat fbxToQuat(const ufbx_quat& v) { return osg::Quat(v.x, v.y, v.z, v.w); }
+
+        void convertFbxAnimationProp(PlayerAnimation::AnimationData& anim,
+                                     const ufbx_anim_prop& prop, int order)
+        {
+            ufbx_anim_value* animValues = prop.anim_value;
+            if (!animValues) return;
+            std::map<double, osg::Vec3> kfMap;
+            std::string propName(prop.prop_name.data, prop.prop_name.length);
+            osg::Vec3 def = fbxToVec3(animValues->default_value);
+            for (int i = 0; i < 3; ++i)
+            {
+                ufbx_anim_curve* animCurve = animValues->curves[i]; if (!animCurve) continue;
+                for (size_t k = 0; k < animCurve->keyframes.count; ++k)
+                {
+                    double t = animCurve->keyframes[k].time;
+                    if (kfMap.find(t) == kfMap.end()) kfMap[t] = def;
+                    kfMap[t][i] = animCurve->keyframes[k].value;
+                }
+            }
+
+            std::vector<std::pair<float, osg::Vec3>> keyframes; if (kfMap.empty()) return;
+            for (std::map<double, osg::Vec3>::iterator it = kfMap.begin(); it != kfMap.end(); ++it)
+                keyframes.push_back(std::pair<float, osg::Vec3>((float)it->first, it->second));
+
+            ufbx_rotation_order rotOrder = (ufbx_rotation_order)order;
+            if (propName.find(UFBX_Lcl_Translation) != std::string::npos)
+                anim._positionFrames.swap(keyframes);
+            else if (propName.find(UFBX_Lcl_Scaling) != std::string::npos)
+                anim._scaleFrames.swap(keyframes);
+            else if (propName.find(UFBX_Lcl_Rotation) != std::string::npos)
+            {
+                anim._rotationFrames.resize(keyframes.size());
+                for (size_t i = 0; i < keyframes.size(); ++i)
+                {
+                    std::pair<float, osg::Vec3>& kf = keyframes[i]; osg::Vec3& v = kf.second;
+                    ufbx_quat q = ufbx_euler_to_quat({v[0], v[1], v[2]}, rotOrder);
+                    anim._rotationFrames[i] = std::pair<float, osg::Vec4>(kf.first, fbxToQuat(q).asVec4());
+                }
+            }
+            else OSG_NOTICE << "[LoaderFBX] Unknown animation prop-name: " << propName << "\n";
+        }
+    }
+
     LoaderFBX::LoaderFBX(std::istream& in, const std::string& d, int pbr, bool skinning)
         : _scene(NULL), _workingDir(d + "/"), _usingMaterialPBR(pbr), _enableSkinning(skinning)
     {
@@ -42,16 +105,7 @@ namespace osgVerse
         std::vector<char> data(std::istreambuf_iterator<char>(in), eos);
         if (data.empty()) { OSG_WARN << "[LoaderFBX] Unable to read from stream\n"; return; }
 
-        ufbx_error error; ufbx_load_opts opts = {};
-        opts.load_external_files = true;
-        opts.ignore_missing_external_files = true;
-        opts.generate_missing_normals = true;
-        opts.pivot_handling = UFBX_PIVOT_HANDLING_RETAIN;
-        opts.target_axes.right = UFBX_COORDINATE_AXIS_POSITIVE_X;
-        opts.target_axes.up = UFBX_COORDINATE_AXIS_POSITIVE_Z;
-        opts.target_axes.front = UFBX_COORDINATE_AXIS_NEGATIVE_Y;
-        //opts.space_conversion = UFBX_SPACE_CONVERSION_ADJUST_TRANSFORMS;
-        opts.target_unit_meters = 1.0f;
+        ufbx_error error; ufbx_load_opts opts = createFbxLoadOptions();
         _scene = ufbx_load_memory((void*)&data[0], data.size(), &opts, &error);
         if (error.type != UFBX_ERROR_NONE)
         {
@@ -345,38 +399,7 @@ namespace osgVerse
     void LoaderFBX::createAnimation(PlayerAnimation::AnimationData& anim,
                                     ufbx_anim_layer* layer, const ufbx_anim_prop& prop, int order)
     {
-        ufbx_anim_value* animValues = prop.anim_value; std::map<double, osg::Vec3> kfMap;
-        std::string propName(prop.prop_name.data, prop.prop_name.length);
-        osg::Vec3 def = toVec3(animValues->default_value);
-        for (int i = 0; i < 3; ++i)
-        {
-            ufbx_anim_curve* animCurve = animValues->curves[i]; if (!animCurve) continue;
-            for (size_t k = 0; k < animCurve->keyframes.count; ++k)
-            {
-                double t = animCurve->keyframes[k].time;
-                if (kfMap.find(t) == kfMap.end()) kfMap[t] = def;
-                kfMap[t][i] = animCurve->keyframes[k].value;
-            }
-        }
-
-        std::vector<std::pair<float, osg::Vec3>> keyframes; if (kfMap.empty()) return;
-        for (std::map<double, osg::Vec3>::iterator it = kfMap.begin(); it != kfMap.end(); ++it)
-            keyframes.push_back(std::pair<float, osg::Vec3>((float)it->first, it->second));
-        
-        ufbx_rotation_order rotOrder = (ufbx_rotation_order)order;
-        if (propName.find(UFBX_Lcl_Translation) != std::string::npos) anim._positionFrames.swap(keyframes);
-        else if (propName.find(UFBX_Lcl_Scaling) != std::string::npos) anim._scaleFrames.swap(keyframes);
-        else if (propName.find(UFBX_Lcl_Rotation) != std::string::npos)
-        {
-            anim._rotationFrames.resize(keyframes.size());
-            for (size_t i = 0; i < keyframes.size(); ++i)
-            {
-                std::pair<float, osg::Vec3>& kf = keyframes[i]; osg::Vec3& v = kf.second;
-                ufbx_quat q = ufbx_euler_to_quat({v[0], v[1], v[2]}, rotOrder);
-                anim._rotationFrames[i] = std::pair<float, osg::Vec4>(kf.first, toQuat(q).asVec4());
-            }
-        }
-        else OSG_NOTICE << "[LoaderFBX] Unknown animation prop-name: " << propName << "\n";
+        convertFbxAnimationProp(anim, prop, order);
     }
 
     osg::Node* LoaderFBX::createMesh(const osg::Matrix& matrix, ufbx_mesh* srcMesh)
@@ -811,5 +834,192 @@ namespace osgVerse
     {
         osg::ref_ptr<LoaderFBX> loader = new LoaderFBX(in, dir, pbr > 0, skinning);
         return loader->getRoot();
+    }
+
+    bool loadFbxAnimation(const std::string& file, PlayerAnimation& player, const std::string& key,
+                          FbxAnimationLoadReport* report, bool allowPartial)
+    {
+        FbxAnimationLoadReport localReport;
+        FbxAnimationLoadReport& rep = report ? *report : localReport;
+        rep = FbxAnimationLoadReport();
+
+        std::ifstream in(file.c_str(), std::ios::in | std::ios::binary);
+        if (!in)
+        {
+            OSG_WARN << "[LoaderFBX] Animation file not readable: " << file << std::endl;
+            return false;
+        }
+        std::vector<char> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (data.empty())
+        {
+            OSG_WARN << "[LoaderFBX] Empty animation file: " << file << std::endl;
+            return false;
+        }
+
+        ufbx_load_opts opts = createFbxLoadOptions(); ufbx_error error;
+        ufbx_scene* scene = ufbx_load_memory((void*)&data[0], data.size(), &opts, &error);
+        if (!scene)
+        {
+            std::string desc(error.description.data ? error.description.data : "",
+                             error.description.length);
+            OSG_WARN << "[LoaderFBX] Unable to parse animation file " << file
+                     << ": " << desc << std::endl;
+            return false;
+        }
+        struct SceneGuard
+        {
+            ufbx_scene* ptr;
+            SceneGuard(ufbx_scene* p) : ptr(p) {}
+            ~SceneGuard() { if (ptr) ufbx_free_scene(ptr); }
+        } sceneGuard(scene);
+
+        // Collect the target skeleton joints by index so animation tracks can be mapped by name
+        std::vector<std::string> jointNames;
+        std::vector<int> jointParents;
+        const std::vector<PlayerAnimation::JointBinding>& bindings = player.getJointBindings();
+        if (!bindings.empty())
+        {
+            jointNames.resize(bindings.size()); jointParents.resize(bindings.size());
+            for (size_t i = 0; i < bindings.size(); ++i)
+            { jointNames[i] = bindings[i].name; jointParents[i] = bindings[i].parent; }
+        }
+        else
+        {
+            std::vector<PlayerAnimation::ThisAndParent> joints = player.getSkeletonIndices();
+            int jointCount = 0;
+            for (size_t i = 0; i < joints.size(); ++i)
+                jointCount = osg::maximum(jointCount, joints[i].first + 1);
+            if (jointCount > 0)
+            {
+                jointNames.resize(jointCount); jointParents.assign(jointCount, -1);
+                for (int i = 0; i < jointCount; ++i) jointNames[i] = player.getSkeletonJointName(i);
+                for (size_t i = 0; i < joints.size(); ++i)
+                    if (joints[i].first >= 0 && joints[i].first < jointCount)
+                        jointParents[joints[i].first] = joints[i].second;
+            }
+        }
+        if (jointNames.empty())
+        {
+            OSG_WARN << "[LoaderFBX] Can't load animation '" << file << "': player has no skeleton."
+                     << std::endl;
+            return false;
+        }
+
+        std::map<std::string, int> nameToJoint;
+        for (size_t i = 0; i < jointNames.size(); ++i)
+        { if (!jointNames[i].empty()) nameToJoint[jointNames[i]] = (int)i; }
+
+        // Pick the first animation stack/layer which actually contains animated properties
+        ufbx_anim_layer* layer = NULL;
+        for (size_t i = 0; i < scene->anim_stacks.count && !layer; ++i)
+        {
+            ufbx_anim_stack* st = scene->anim_stacks.data[i];
+            for (size_t j = 0; j < st->layers.count; ++j)
+            {
+                if (st->layers.data[j]->anim_props.count > 0)
+                { layer = st->layers.data[j]; break; }
+            }
+        }
+        if (!layer)
+        {
+            OSG_WARN << "[LoaderFBX] No animation tracks found in " << file << std::endl;
+            return false;
+        }
+
+        // Group node animation properties by source node
+        std::map<ufbx_node*, std::vector<const ufbx_anim_prop*>> propsByNode;
+        for (size_t i = 0; i < layer->anim_props.count; ++i)
+        {
+            const ufbx_anim_prop& prop = layer->anim_props.data[i];
+            if (!prop.element || prop.element->type != UFBX_ELEMENT_NODE) continue;
+            propsByNode[(ufbx_node*)prop.element].push_back(&prop);
+        }
+
+        // Match every animated node to a skeleton joint by name and parent hierarchy
+        std::map<ufbx_node*, int> matchedNodes;
+        std::set<int> animatedJoints;
+        for (std::map<ufbx_node*, std::vector<const ufbx_anim_prop*>>::iterator it = propsByNode.begin();
+             it != propsByNode.end(); ++it)
+        {
+            ufbx_node* srcNode = it->first;
+            std::string nodeName(srcNode->name.data, srcNode->name.length);
+            rep.numTracks++;
+            std::map<std::string, int>::iterator jt = nameToJoint.find(nodeName);
+            if (jt == nameToJoint.end())
+            {
+                rep.unmatchedBones.push_back(nodeName.empty() ? "<unnamed>" : nodeName);
+                continue;
+            }
+
+            int joint = jt->second;
+            int parentJoint = jointParents[joint];
+            std::string parentName = (parentJoint >= 0 && parentJoint < (int)jointNames.size())
+                                   ? jointNames[parentJoint] : std::string();
+            std::string animParentName = srcNode->parent
+                ? std::string(srcNode->parent->name.data, srcNode->parent->name.length)
+                : std::string();
+            if (parentName != animParentName)
+            {
+                rep.parentMismatches.push_back(nodeName + " (animation: '" + animParentName
+                    + "', skeleton: '" + parentName + "')");
+                continue;
+            }
+
+            matchedNodes[srcNode] = joint; animatedJoints.insert(joint);
+            rep.numMatchedTracks++;
+        }
+
+        for (size_t i = 0; i < jointNames.size(); ++i)
+        {
+            if (!jointNames[i].empty() && animatedJoints.find((int)i) == animatedJoints.end())
+                rep.unanimatedJoints.push_back(jointNames[i]);
+        }
+
+        std::string animKey = key.empty() ? osgDB::getStrippedName(file) : key;
+        if (rep.hasMismatch())
+        {
+            OSG_WARN << "[LoaderFBX] Animation '" << animKey << "' does not match the player skeleton:\n  "
+                     << rep.toString() << std::endl;
+            if (!allowPartial || matchedNodes.empty()) return false;
+        }
+        if (matchedNodes.empty())
+        {
+            OSG_WARN << "[LoaderFBX] Animation '" << animKey << "' has no track matching the skeleton."
+                     << std::endl;
+            return false;
+        }
+
+        // Convert matched tracks into per-joint animation data, then let PlayerAnimation build it
+        std::vector<PlayerAnimation::AnimationData> dataList(jointNames.size());
+        bool hasKeyframes = false;
+        for (std::map<ufbx_node*, int>::iterator it = matchedNodes.begin();
+             it != matchedNodes.end(); ++it)
+        {
+            int joint = it->second; ufbx_node* srcNode = it->first;
+            PlayerAnimation::AnimationData& animData = dataList[joint];
+            const std::vector<const ufbx_anim_prop*>& props = propsByNode[srcNode];
+            for (size_t i = 0; i < props.size(); ++i)
+                convertFbxAnimationProp(animData, *(props[i]), (int)srcNode->rotation_order);
+            if (!animData._positionFrames.empty() || !animData._rotationFrames.empty() ||
+                !animData._scaleFrames.empty()) hasKeyframes = true;
+        }
+        if (!hasKeyframes)
+        {
+            OSG_WARN << "[LoaderFBX] Animation '" << animKey << "' contains no usable keyframes."
+                     << std::endl;
+            return false;
+        }
+
+        if (!player.loadAnimation(animKey, dataList))
+        {
+            OSG_WARN << "[LoaderFBX] Failed to add animation '" << animKey << "' to player."
+                     << std::endl;
+            return false;
+        }
+
+        OSG_NOTICE << "[LoaderFBX] Loaded animation '" << animKey << "' from " << file
+                   << " (" << rep.numMatchedTracks << "/" << rep.numTracks << " bones matched)"
+                   << std::endl;
+        return true;
     }
 }

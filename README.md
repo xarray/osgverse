@@ -171,7 +171,7 @@ separate library) and is only compiled when `VERSE_WITH_VKSPLAT` is enabled; the
 9. osgVerse_Test_Pbr_Prerequisite: a quick utility to pre-compute global PBR textures and save them to IBL osgb files.
 10. osgVerse_Test_Paging_Lod: a quick utility for paged LOD file combination, optimization and transferring to levelDB.
 11. osgVerse_Test_Point_Cloud: an example for point cloud viewing and manipulating. (TBD: eye-dome rendering)
-12. osgVerse_Test_Player_Animation: an example of character animation loading and playing. (TBD: simple UI)
+12. osgVerse_Test_Player_Animation: character animation loading/playing example with Mixamo clips and HUD controls.
 13. osgVerse_Test_Symbols: an example for drawing with ThorVG and displaying massive symbols with icons and texts.
 14. osgVerse_Test_Tween_Animation: an example for tween animations, like path and data-driven animations. (TBD: time-out events)
 15. osgVerse_Test_Polygon2D: an eample of 2D polygon operations. (TBD: labeling, spline usage, loading MVT)

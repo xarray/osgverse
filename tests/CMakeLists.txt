@@ -221,7 +221,7 @@ IF(NOT VERSE_USE_EXTERNAL_GLES)
     NEW_EXAMPLE(osgVerse_Test_Particle_U3D particle_u3d_example.cpp)  # Unity-like particle effect example  // FIXME: more effects
     NEW_EXAMPLE(osgVerse_Test_Particle_Cloud particle_cloud_example.cpp)  # Convert data to particle example  // FIXME: merge with last example
     NEW_EXAMPLE(osgVerse_Test_Pbr_Prerequisite pbr_prerequisite_example.cpp)  # PBR necessary textures creator example
-    NEW_EXAMPLE(osgVerse_Test_Player_Animation player_animation_example.cpp)  # Player animation example  // FIXME: with simple UI
+    NEW_EXAMPLE(osgVerse_Test_Player_Animation player_animation_example.cpp)  # Player animation example with Mixamo clips and HUD controls
     NEW_EXAMPLE(osgVerse_Test_Point_Cloud point_cloud_example.cpp)  # Point cloud with simple picking example  // FIXME: add eye-doming, UI
     NEW_EXAMPLE(osgVerse_Test_Polygon2D polygon2d_example.cpp)  # 2D polygon processing example  // FIXME: with simple hint UI
     NEW_EXAMPLE(osgVerse_Test_Symbols symbols_example.cpp)  # Massive symbol/label example  // FIXME: show on earth, with picking and UI
