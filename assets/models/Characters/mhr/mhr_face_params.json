@@ -1,0 +1,359 @@
+{
+  "version": 1,
+  "description": "M3 face semantic sliders, face presets and MHR FACS expression presets for Game_HumanSculpt. Operation centers/radii are in MHR cm space; translate is mm at slider=100, rotate is degrees, scale is fractional factor. Operations adapted conceptually from Humanoit's face semantics (MIT, see applications/game_humansculpt/HUMANOIT_NOTICE.md).",
+  "presetOrder": ["neutral", "soft", "sharp", "round", "mature", "delicate"],
+  "presets": {
+    "neutral": {},
+    "soft": {
+      "faceWidth": -10, "forehead": 8, "temples": -8, "browHeight": 10,
+      "browArch": 14, "eyeSize": 10, "eyeTilt": 14, "noseWidth": -8,
+      "noseLength": -10, "tipAngle": 10, "cheekbone": 12, "cheekVolume": 22,
+      "mouthWidth": -4, "upperLip": 22, "lowerLip": 18, "jawWidth": -12,
+      "chinLength": -10, "chinWidth": -8, "earSize": 6
+    },
+    "sharp": {
+      "faceWidth": -12, "temples": 14, "skullDepth": 8, "browHeight": -8,
+      "browArch": -10, "browDepth": 18, "eyeSize": -6, "eyeTilt": 20,
+      "noseWidth": -12, "bridge": 18, "noseDepth": 24, "noseLength": 10,
+      "tipAngle": -12, "cheekbone": 26, "cheekVolume": -10, "mouthWidth": 12,
+      "upperLip": -6, "lowerLip": -8, "jawWidth": 22, "jawHeight": -14,
+      "chinLength": 12, "chinDepth": 18, "chinWidth": 16, "earSize": -8
+    },
+    "round": {
+      "faceWidth": 18, "forehead": 6, "temples": -8, "browHeight": 12,
+      "browArch": 16, "eyeSize": 16, "eyeSpace": 8, "noseWidth": 12,
+      "noseLength": -12, "noseDepth": -8, "cheekbone": 8, "cheekVolume": 30,
+      "mouthWidth": 8, "upperLip": 16, "lowerLip": 22, "jawWidth": 14,
+      "jawHeight": 8, "chinLength": -14, "chinDepth": -6, "chinWidth": 8,
+      "earSize": 8
+    },
+    "mature": {
+      "faceWidth": -8, "temples": 10, "skullDepth": 12, "browHeight": -10,
+      "browDepth": 28, "eyeSize": -8, "eyeDepth": -16, "eyeOpen": -18,
+      "noseLength": 22, "noseDepth": 20, "tipAngle": -10, "cheekbone": 20,
+      "cheekVolume": -18, "mouthWidth": 6, "upperLip": -10, "lowerLip": -12,
+      "jawWidth": 18, "jawHeight": -18, "chinLength": 16, "chinDepth": 20,
+      "chinWidth": 18, "earSize": 14, "earHeight": 8
+    },
+    "delicate": {
+      "faceWidth": -16, "forehead": 6, "temples": -14, "browHeight": 8,
+      "browArch": 18, "eyeSize": 18, "eyeSpace": 10, "eyeTilt": 12,
+      "noseWidth": -16, "noseLength": -14, "noseDepth": -4, "cheekbone": 10,
+      "cheekVolume": 8, "mouthWidth": -10, "upperLip": 14, "lowerLip": 12,
+      "jawWidth": -22, "jawHeight": 6, "chinLength": -12, "chinDepth": -8,
+      "chinWidth": -16, "earSize": -8, "earHeight": 10
+    }
+  },
+  "sliders": [
+    {
+      "id": "faceWidth", "label": "Face width", "group": "Proportions",
+      "ops": [
+        {"center": [7.8, 164.0, 4.0], "radii": [2.6, 5.0, 5.0], "translate": [5.0, 0, 0], "mirror": true},
+        {"center": [5.0, 159.9, 11.4], "radii": [2.6, 3.5, 3.0], "translate": [4.0, 0, 0], "mirror": true},
+        {"center": [4.8, 157.6, 11.7], "radii": [2.4, 3.0, 3.0], "translate": [3.5, 0, 0], "mirror": true},
+        {"center": [4.4, 152.1, 8.5], "radii": [2.5, 3.0, 3.5], "translate": [3.0, 0, 0], "mirror": true},
+        {"center": [7.8, 160.0, 1.5], "radii": [2.0, 3.0, 2.5], "translate": [4.0, 0, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "forehead", "label": "Forehead height", "group": "Proportions",
+      "ops": [
+        {"center": [0, 167.0, 12.6], "radii": [6.0, 2.5, 4.0], "translate": [0, 5.0, 0], "mirror": false},
+        {"center": [0, 171.0, 4.0], "radii": [6.0, 2.5, 5.5], "translate": [0, 5.0, 0], "mirror": false}
+      ]
+    },
+    {
+      "id": "temples", "label": "Temple width", "group": "Proportions",
+      "ops": [
+        {"center": [6.8, 164.5, 8.0], "radii": [2.2, 4.0, 4.0], "translate": [5.0, 0, 0], "mirror": true},
+        {"center": [5.5, 166.0, 10.0], "radii": [2.5, 3.0, 3.0], "translate": [3.0, 0, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "skullDepth", "label": "Cranial depth", "group": "Proportions",
+      "ops": [
+        {"center": [0, 163.0, -4.5], "radii": [7.0, 6.0, 4.0], "translate": [0, 0, -8.0], "mirror": false},
+        {"center": [0, 170.0, 3.0], "radii": [5.0, 2.5, 5.0], "translate": [0, 0, -3.0], "mirror": false}
+      ]
+    },
+    {
+      "id": "browHeight", "label": "Brow height", "group": "Brows",
+      "ops": [
+        {"center": [3.3, 164.3, 12.4], "radii": [2.5, 2.0, 3.0], "translate": [0, 4.2, 0], "mirror": true},
+        {"center": [0, 165.5, 12.8], "radii": [3.0, 2.0, 3.0], "translate": [0, 2.5, 0], "mirror": false}
+      ]
+    },
+    {
+      "id": "browArch", "label": "Brow arch", "group": "Brows",
+      "ops": [
+        {"center": [1.9, 163.8, 12.8], "radii": [1.8, 1.8, 2.5], "translate": [0, -2.0, 0], "mirror": true},
+        {"center": [3.3, 164.3, 12.7], "radii": [2.0, 2.0, 2.5], "translate": [0, 5.0, 0], "mirror": true},
+        {"center": [5.0, 164.0, 11.8], "radii": [2.0, 1.8, 2.5], "translate": [0, -2.0, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "browDepth", "label": "Brow projection", "group": "Brows",
+      "ops": [
+        {"center": [3.3, 164.3, 12.5], "radii": [3.5, 2.2, 2.5], "translate": [0, 0, 4.8], "mirror": true}
+      ]
+    },
+    {
+      "id": "eyeSize", "label": "Eye size", "group": "Eyes",
+      "ops": [
+        {"center": [3.2, 162.1, 11.9], "radii": [2.2, 1.8, 2.0], "scale": [0.135, 0.135, 0.135], "mirror": true}
+      ]
+    },
+    {
+      "id": "eyeSpace", "label": "Eye spacing", "group": "Eyes",
+      "ops": [
+        {"center": [3.2, 162.1, 11.8], "radii": [2.2, 1.8, 2.0], "translate": [4.75, 0, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "eyeHeight", "label": "Eye height", "group": "Eyes",
+      "ops": [
+        {"center": [3.2, 162.2, 11.8], "radii": [2.5, 1.8, 2.0], "translate": [0, 3.8, 0], "mirror": true},
+        {"center": [3.2, 164.0, 12.4], "radii": [3.0, 2.0, 2.5], "translate": [0, 1.5, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "eyeDepth", "label": "Eye depth", "group": "Eyes",
+      "ops": [
+        {"center": [3.2, 162.1, 11.8], "radii": [2.2, 1.8, 2.0], "translate": [0, 0, 4.25], "mirror": true}
+      ]
+    },
+    {
+      "id": "eyeTilt", "label": "Outer tilt", "group": "Eyes",
+      "ops": [
+        {"center": [3.2, 162.2, 11.8], "radii": [2.4, 1.8, 2.0], "rotate": [0, 0, 8.0], "mirror": true}
+      ]
+    },
+    {
+      "id": "eyeOpen", "label": "Opening", "group": "Eyes",
+      "ops": [
+        {"center": [3.17, 162.75, 12.0], "radii": [2.0, 1.2, 1.8], "translate": [0, 3.9, 0], "mirror": true},
+        {"center": [3.25, 161.87, 12.0], "radii": [2.0, 1.2, 1.8], "translate": [0, -2.9, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "eyeWidth", "label": "Corner span", "group": "Eyes",
+      "ops": [
+        {"center": [4.64, 162.24, 11.3], "radii": [1.3, 1.3, 1.6], "translate": [4.0, 0, 0], "mirror": true},
+        {"center": [1.84, 162.15, 11.7], "radii": [1.2, 1.3, 1.6], "translate": [-2.0, 0, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "bridge", "label": "Bridge", "group": "Nose",
+      "ops": [
+        {"center": [0, 161.5, 14.2], "radii": [1.6, 2.2, 1.8], "translate": [0, 0, 6.7], "mirror": false},
+        {"center": [0, 162.8, 13.8], "radii": [2.2, 1.8, 2.0], "translate": [0, 0, 2.8], "mirror": false}
+      ]
+    },
+    {
+      "id": "noseWidth", "label": "Nostril width", "group": "Nose",
+      "ops": [
+        {"center": [1.0, 157.4, 14.2], "radii": [1.5, 1.5, 1.8], "translate": [6.0, 0, 0], "mirror": true},
+        {"center": [1.26, 159.6, 14.2], "radii": [1.4, 2.0, 1.8], "translate": [2.0, 0, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "noseLength", "label": "Length", "group": "Nose",
+      "ops": [
+        {"center": [0, 159.1, 15.4], "radii": [1.6, 1.5, 2.0], "translate": [0, -3.0, 0], "mirror": false},
+        {"center": [0, 157.5, 14.3], "radii": [2.0, 1.3, 2.0], "translate": [0, -4.1, 0], "mirror": false}
+      ]
+    },
+    {
+      "id": "noseDepth", "label": "Projection", "group": "Nose",
+      "ops": [
+        {"center": [0, 159.1, 15.4], "radii": [2.0, 2.0, 2.2], "translate": [0, 0, 4.5], "mirror": false},
+        {"center": [0, 157.5, 14.3], "radii": [1.8, 1.3, 2.0], "translate": [0, 0, 2.0], "mirror": false}
+      ]
+    },
+    {
+      "id": "tipAngle", "label": "Tip angle", "group": "Nose",
+      "ops": [
+        {"center": [0, 159.1, 15.4], "radii": [1.8, 1.7, 2.0], "translate": [0, 5.0, 0], "mirror": false},
+        {"center": [0, 157.5, 14.3], "radii": [1.8, 1.2, 2.0], "translate": [0, 2.0, 0], "mirror": false}
+      ]
+    },
+    {
+      "id": "cheekbone", "label": "Cheekbone prominence", "group": "Cheeks",
+      "ops": [
+        {"center": [5.0, 159.9, 11.4], "radii": [2.6, 2.2, 2.6], "translate": [2.0, 1.25, 5.0], "mirror": true},
+        {"center": [4.8, 157.6, 11.7], "radii": [2.5, 2.5, 2.5], "translate": [1.0, 0, 2.0], "mirror": true}
+      ]
+    },
+    {
+      "id": "cheekHeight", "label": "Cheekbone height", "group": "Cheeks",
+      "ops": [
+        {"center": [5.0, 159.9, 11.4], "radii": [2.8, 2.4, 2.8], "translate": [0, 4.1, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "cheekVolume", "label": "Cheek fullness", "group": "Cheeks",
+      "ops": [
+        {"center": [4.8, 157.6, 11.7], "radii": [3.0, 3.0, 3.0], "translate": [3.8, 0, 5.0], "mirror": true},
+        {"center": [2.8, 158.5, 12.5], "radii": [2.0, 2.0, 2.0], "translate": [1.0, 0, 2.0], "mirror": true}
+      ]
+    },
+    {
+      "id": "mouthWidth", "label": "Width", "group": "Mouth",
+      "ops": [
+        {"center": [2.45, 155.72, 13.0], "radii": [1.6, 1.4, 1.8], "translate": [7.4, 0, 0], "mirror": true},
+        {"center": [1.15, 156.0, 14.0], "radii": [1.5, 1.2, 1.6], "translate": [2.4, 0, 0], "mirror": true},
+        {"center": [1.16, 155.2, 13.9], "radii": [1.5, 1.2, 1.6], "translate": [2.4, 0, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "mouthHeight", "label": "Mouth assembly height", "group": "Mouth",
+      "ops": [
+        {"center": [0, 155.6, 13.6], "radii": [3.0, 2.2, 2.5], "translate": [0, 4.2, 0], "mirror": false}
+      ]
+    },
+    {
+      "id": "mouthDepth", "label": "Projection", "group": "Mouth",
+      "ops": [
+        {"center": [0, 155.6, 13.9], "radii": [3.0, 2.5, 2.5], "translate": [0, 0, 4.4], "mirror": false}
+      ]
+    },
+    {
+      "id": "upperLip", "label": "Upper lip fullness", "group": "Mouth",
+      "ops": [
+        {"center": [0, 155.94, 14.18], "radii": [1.6, 0.9, 1.6], "translate": [0, 1.0, 2.4], "mirror": false},
+        {"center": [1.15, 156.0, 14.0], "radii": [1.2, 0.9, 1.5], "translate": [0, 1.0, 2.0], "mirror": true}
+      ]
+    },
+    {
+      "id": "lowerLip", "label": "Lower lip fullness", "group": "Mouth",
+      "ops": [
+        {"center": [0, 155.24, 14.15], "radii": [1.7, 1.1, 1.8], "translate": [0, -1.2, 2.5], "mirror": false},
+        {"center": [1.16, 155.2, 13.9], "radii": [1.2, 1.0, 1.5], "translate": [0, -0.8, 2.0], "mirror": true}
+      ]
+    },
+    {
+      "id": "cornerLift", "label": "Corner height", "group": "Mouth",
+      "ops": [
+        {"center": [2.45, 155.72, 13.0], "radii": [1.8, 1.5, 1.8], "translate": [0, 4.6, 0], "mirror": true},
+        {"center": [1.8, 155.6, 13.6], "radii": [1.5, 1.3, 1.5], "translate": [0, 1.4, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "jawWidth", "label": "Jaw width", "group": "Jaw and chin",
+      "ops": [
+        {"center": [4.4, 152.1, 8.5], "radii": [2.6, 2.8, 3.2], "translate": [5.7, 0, 0], "mirror": true},
+        {"center": [4.6, 153.9, 10.8], "radii": [2.4, 2.5, 2.5], "translate": [4.0, 0, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "jawHeight", "label": "Jaw angle", "group": "Jaw and chin",
+      "ops": [
+        {"center": [4.4, 152.1, 8.5], "radii": [2.6, 2.8, 3.2], "translate": [0, 6.0, 0], "mirror": true},
+        {"center": [4.6, 153.9, 10.8], "radii": [2.4, 2.5, 2.5], "translate": [0, 3.0, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "chinLength", "label": "Chin length", "group": "Jaw and chin",
+      "ops": [
+        {"center": [0, 150.94, 12.67], "radii": [2.8, 2.2, 2.5], "translate": [0, -4.7, 0], "mirror": false},
+        {"center": [0, 152.8, 12.8], "radii": [3.0, 1.8, 2.5], "translate": [0, -2.5, 0], "mirror": false}
+      ]
+    },
+    {
+      "id": "chinDepth", "label": "Chin projection", "group": "Jaw and chin",
+      "ops": [
+        {"center": [0, 150.94, 12.67], "radii": [2.5, 2.2, 2.5], "translate": [0, 0, 5.5], "mirror": false},
+        {"center": [0, 152.8, 12.8], "radii": [2.5, 1.8, 2.0], "translate": [0, 0, 2.8], "mirror": false}
+      ]
+    },
+    {
+      "id": "chinWidth", "label": "Chin width", "group": "Jaw and chin",
+      "ops": [
+        {"center": [1.64, 151.37, 12.74], "radii": [1.6, 1.8, 2.2], "translate": [6.2, 0, 0], "mirror": true},
+        {"center": [0, 150.94, 12.67], "radii": [2.5, 2.2, 2.5], "scale": [0.06, 0, 0], "mirror": false}
+      ]
+    },
+    {
+      "id": "earSize", "label": "Ear size", "group": "Ears",
+      "ops": [
+        {"center": [7.9, 160.0, 1.5], "radii": [2.2, 3.2, 2.5], "scale": [0.14, 0.14, 0.14], "mirror": true}
+      ]
+    },
+    {
+      "id": "earHeight", "label": "Ear height", "group": "Ears",
+      "ops": [
+        {"center": [7.9, 160.0, 1.5], "radii": [2.2, 3.2, 2.5], "translate": [0, 5.6, 0], "mirror": true}
+      ]
+    },
+    {
+      "id": "earAngle", "label": "Ear angle", "group": "Ears",
+      "ops": [
+        {"center": [7.8, 160.0, 1.5], "radii": [2.2, 3.2, 2.5], "translate": [1.0, 0, 0], "rotate": [0, 0, -9.0], "mirror": true}
+      ]
+    }
+  ],
+  "expressionNames": [
+    "browLowerer_L", "browLowerer_R", "cheekPuff_L", "cheekPuff_R",
+    "cheekRaiser_L", "cheekRaiser_R", "cheekSuck_L", "cheekSuck_R",
+    "chinRaiser_B", "chinRaiser_T", "dimpler_L", "dimpler_R",
+    "eyesClosed_L", "eyesClosed_R", "eyesLookDown_L", "eyesLookDown_R",
+    "eyesLookLeft_L", "eyesLookLeft_R", "eyesLookRight_L", "eyesLookRight_R",
+    "eyesLookUp_L", "eyesLookUp_R", "innerBrowRaiser_L", "innerBrowRaiser_R",
+    "jawDrop", "jawSidewaysLeft", "jawSidewaysRight", "jawThrust",
+    "lidTightener_L", "lidTightener_R", "lipCornerDepressor_L", "lipCornerDepressor_R",
+    "lipCornerPuller_L", "lipCornerPuller_R", "lipFunneler_LB", "lipFunneler_LT",
+    "lipFunneler_RB", "lipFunneler_RT", "lipPressor_L", "lipPressor_R",
+    "lipPucker_L", "lipPucker_R", "lipStretcher_L", "lipStretcher_R",
+    "lipSuck_LB", "lipSuck_LT", "lipSuck_RB", "lipSuck_RT",
+    "lipTightener_L", "lipTightener_R", "lipsToward_LB", "lipsToward_LT",
+    "lipsToward_RB", "lipsToward_RT", "lowerLipDepressor_L", "lowerLipDepressor_R",
+    "mouthLeft", "mouthRight", "nasolabialFurrow_L", "nasolabialFurrow_R",
+    "noseWrinkler_L", "noseWrinkler_R", "nostrilCompressor_L", "nostrilCompressor_R",
+    "nostrilDilator_L", "nostrilDilator_R", "outerBrowRaiser_L", "outerBrowRaiser_R",
+    "upperLidRaiser_L", "upperLidRaiser_R", "upperLipRaiser_L", "upperLipRaiser_R"
+  ],
+  "expressionOrder": [
+    "neutral", "smile", "laugh", "surprise", "blink", "jawOpen",
+    "showTeeth", "frown", "browFurrow"
+  ],
+  "expressions": {
+    "neutral": {},
+    "smile": {
+      "lipCornerPuller_L": 0.80, "lipCornerPuller_R": 0.80,
+      "cheekRaiser_L": 0.25, "cheekRaiser_R": 0.25,
+      "lipStretcher_L": 0.15, "lipStretcher_R": 0.15
+    },
+    "laugh": {
+      "lipCornerPuller_L": 1.0, "lipCornerPuller_R": 1.0,
+      "jawDrop": 0.50, "cheekRaiser_L": 0.50, "cheekRaiser_R": 0.50,
+      "upperLipRaiser_L": 0.15, "upperLipRaiser_R": 0.15
+    },
+    "surprise": {
+      "innerBrowRaiser_L": 0.70, "innerBrowRaiser_R": 0.70,
+      "outerBrowRaiser_L": 0.50, "outerBrowRaiser_R": 0.50,
+      "upperLidRaiser_L": 0.60, "upperLidRaiser_R": 0.60,
+      "jawDrop": 0.40
+    },
+    "blink": {
+      "eyesClosed_L": 1.0, "eyesClosed_R": 1.0
+    },
+    "jawOpen": {
+      "jawDrop": 0.80
+    },
+    "showTeeth": {
+      "lipCornerPuller_L": 0.50, "lipCornerPuller_R": 0.50,
+      "upperLipRaiser_L": 0.55, "upperLipRaiser_R": 0.55,
+      "lowerLipDepressor_L": 0.45, "lowerLipDepressor_R": 0.45,
+      "jawDrop": 0.20, "lipStretcher_L": 0.15, "lipStretcher_R": 0.15
+    },
+    "frown": {
+      "browLowerer_L": 0.65, "browLowerer_R": 0.65,
+      "lipCornerDepressor_L": 0.70, "lipCornerDepressor_R": 0.70,
+      "lipPressor_L": 0.20, "lipPressor_R": 0.20
+    },
+    "browFurrow": {
+      "browLowerer_L": 0.95, "browLowerer_R": 0.95,
+      "noseWrinkler_L": 0.10, "noseWrinkler_R": 0.10
+    }
+  }
+}

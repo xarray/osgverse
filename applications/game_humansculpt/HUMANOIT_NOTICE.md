@@ -4,7 +4,8 @@ The high-level body slider mapping, local anatomical sculpt formulas, region mas
 and body presets in this application are adapted from:
 
 - Humanoit — https://github.com/azakhary/humanoit
-  (`src/body/parameters.js`, `src/body/shape.js`, `src/body/regions.js`)
+  (`src/body/parameters.js`, `src/body/shape.js`, `src/body/regions.js`,
+  `src/head/catalog.js`, `src/head/landmarks.js`)
 
 ```
 MIT License

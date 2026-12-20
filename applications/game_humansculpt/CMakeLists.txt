@@ -2,6 +2,8 @@ SET(EXE_NAME osgVerse_Game_HumanSculpt)
 SET(EXECUTABLE_FILES
     GameHumanSculpt.cpp MhrAsset.cpp MhrAsset.h
     BodyParameters.cpp BodyParameters.h
+    FaceParameters.cpp FaceParameters.h FaceSculpt.cpp FaceSculpt.h
+    ProjectState.cpp ProjectState.h
 )
 NEW_EXECUTABLE(${EXE_NAME} SHARED)
 SET_PROPERTY(TARGET ${EXE_NAME} PROPERTY FOLDER "APPLICATIONS")
@@ -35,12 +37,20 @@ ADD_CUSTOM_COMMAND(TARGET ${EXE_NAME} POST_BUILD
             "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_body_params.json"
             "$<TARGET_FILE_DIR:${EXE_NAME}>/../models/Characters/mhr/mhr_body_params.json"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_face_params.json"
+            "$<TARGET_FILE_DIR:${EXE_NAME}>/../models/Characters/mhr/mhr_face_params.json"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_face_landmarks.json"
+            "$<TARGET_FILE_DIR:${EXE_NAME}>/../models/Characters/mhr/mhr_face_landmarks.json"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/HUMANOIT_NOTICE.md"
             "$<TARGET_FILE_DIR:${EXE_NAME}>/../models/Characters/mhr/HUMANOIT_NOTICE.md"
 )
 INSTALL(FILES
         "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_base_v1.mhrc"
         "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_body_params.json"
+        "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_face_params.json"
+        "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_face_landmarks.json"
         "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/LICENSE.txt"
         "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/NOTICE.md"
         "${CMAKE_CURRENT_SOURCE_DIR}/HUMANOIT_NOTICE.md"

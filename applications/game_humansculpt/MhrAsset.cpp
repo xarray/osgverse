@@ -512,7 +512,8 @@ namespace humansculpt
 
     MhrMorphDeformer::MhrMorphDeformer(const MhrAsset& asset)
         : _asset(&asset), _lastUpdateMs(0.0), _totalMs(0.0), _updates(0), _generation(1),
-          _dirty(false), _bodyEnabled(false), _bodyDataReady(false)
+          _dirty(false), _bodyEnabled(false), _bodyDataReady(false),
+          _faceEnabled(false), _faceEngine(asset), _headDeformDelta(osg::Matrix::identity())
     {
         _identity.assign(MhrAsset::IdentityShapes, 0.0f);
         _expression.assign(MhrAsset::ExpressionShapes, 0.0f);
@@ -578,6 +579,23 @@ namespace humansculpt
         computeBodyIdentity(_body, identity);
         setIdentity(identity);
         _dirty = true;
+    }
+
+    void MhrMorphDeformer::setFaceParameters(const FaceParameters& params)
+    {
+        _face = params; _faceEnabled = true; _dirty = true;
+    }
+
+    void MhrMorphDeformer::setFaceSculpt(const FaceSculptState& sculpt)
+    {
+        _faceSculpt = sculpt; _faceSculpt.ensureSize();
+        _faceEnabled = true; _dirty = true;
+    }
+
+    void MhrMorphDeformer::setFaceState(const FaceParameters& params, const FaceSculptState& sculpt)
+    {
+        _face = params; _faceSculpt = sculpt; _faceSculpt.ensureSize();
+        _faceEnabled = true; _dirty = true;
     }
 
     void MhrMorphDeformer::reset()
@@ -888,6 +906,10 @@ namespace humansculpt
             finalWorlds[(size_t)i] = (p >= 0 && p < i) ? (local * finalWorlds[(size_t)p]) : local;
             _restInverseBindPoses[(size_t)i] = osg::Matrix::inverse(finalWorlds[(size_t)i]);
         }
+        headJoint = findJoint("c_head");
+        _headDeformDelta = (headJoint >= 0)
+                         ? (_invBaseWorlds[(size_t)headJoint] * finalWorlds[(size_t)headJoint])
+                         : osg::Matrix::identity();
     }
 
     void MhrMorphDeformer::computeNormals()
@@ -964,8 +986,14 @@ namespace humansculpt
         {
             ensureBodyData();
             applyBodySculpt();
-            applyBodySkeletonAndHeight();
         }
+        if (_faceEnabled)
+        {
+            _faceEngine.applySemantic(_face, _uniquePositions);
+            _faceEngine.applySculpt(_faceSculpt, _uniquePositions);
+        }
+        if (_bodyEnabled) applyBodySkeletonAndHeight();
+        else _headDeformDelta = osg::Matrix::identity();
         computeNormals();
         const size_t rCount = (size_t)a.renderVertexCount;
         _renderPositions.resize(rCount); _renderNormals.resize(rCount);

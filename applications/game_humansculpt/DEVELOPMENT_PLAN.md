@@ -101,44 +101,51 @@
   - 说明：当前比例修改只改变 rest 骨架/绑定，不包含 MHR 204 参数
     `parameter_transform`/pose correctives；后续 M4 可接入完整关节参数。
 
-### M3 — 脸部语义参数与捏脸（2–4 周）
+### M3 — 脸部语义参数与捏脸（MVP 已完成）
 
 目标：实现 Humanoit 级别的“标志点拖动 + 区域比例 + 平滑”捏脸 MVP。
 
-- 脸部拓扑与地标：
-  - MHR LOD0 头部区域从统一网格中按坐标/骨骼权重（`c_head`、`c_jaw`、
-    `c_eye` 等）和连通性划分；
-  - 在网格上作者定义 30–60 个脸部 landmarks（眼内外角、眉、鼻梁/鼻翼/鼻尖、
-    上下唇/嘴角、颧骨、下颌角、下巴、耳等）及镜像关系，存为元数据文件；
-  - 后续可加牙齿/眼球/舌的独立子网格和材质分区（当前 MHR 网格需检查
-    UV/连通岛是否已包含这些部分）。
-- 语义滑块：
-  - 参考 Humanoit `src/head/catalog.js` 定义 faceWidth、forehead、temples、
-    skullDepth、browHeight/Arch/Depth、eyeSize/Space/Height/Depth/Tilt/Open、
-    noseWidth/Length/Depth/Tip、cheekbone/Volume、mouthWidth/Height/Depth、
-    upper/lowerLip、jawWidth/Height、chinLength/Depth/Width、earSize/Height 等；
-  - 每个滑块映射到：头部 region 的局部变换（平移/旋转/缩放）+ 局部顶点
-    位移函数（受脸部 mask 限制）；先用手工系数表，后续可用回归拟合到 45 维
-    identity 基或局部 residual。
-- 捏脸求解器（优先移植 Humanoit 小模块，数学独立于 MetaHuman 拓扑）：
-  - **标志点拖动**：`(A^T W A + λI)x = A^T W d`（`head/sculpt.js`），其中
-    A 为局部 morph/区域基，支持 pins、对称、阈值限制、稳定化；
-  - **精确点编辑**：紧支撑核 `(1-d)^4(4d+1)` + 多 handle 联立求解
-    （`head/precision.js`）；
-  - **区域变换**：带软边界、对称联动的平移/旋转/缩放（`head/regions.js`）；
-  - **平滑**：局部切空间二次 MLS（`head/smoothing.js`）和笔刷
-    （`head/relax.js`），带三角形翻转保护；
-  - **笔触/持久化**：每个笔触记录解析后的系数增量，重放不累积误差
-    （`head/strokes.js`）；Undo/redo 与 sealed layer 结构参考 `operations.js`。
-- 预设混合：
-  - 最多 3 个 face/body preset 按权重混合 identity 系数、局部变换和残差；
-  - 支持身体/脸分别混合，参数改变时更新求解结果。
-- 表情预览：
-  - 72 个 facial expression shape vector 驱动表情滑块/预设
-    （neutral/smile/laugh/surprise/blink/jawOpen 等）；
-  - 表情不写入身份雕刻结果，独立开关。
-- 验收：拖动 landmark 实时变形且邻居平滑、对称一致；可锁定/清除 landmark；
-  保存项目后重开网格与编辑前一致；脸部在 rest / expression 下无穿插。
+- 已完成：
+  - 地标元数据：`assets/models/Characters/mhr/mhr_face_landmarks.json`
+    （59 个 landmark：中线/成对，含 unique vertex、mirror landmark index、
+    半径与 base cm 坐标；生成脚本 `tools/build_face_landmarks.py`）。
+  - 脸部语义参数：36 个滑块（`mhr_face_params.json`：faceWidth、forehead、
+    temples、skullDepth、browHeight/Arch/Depth、eyeSize/Space/Height/Depth/
+    Tilt/Open/Width、bridge/noseWidth/Length/Depth/tipAngle、cheekbone/
+    Height/Volume、mouthWidth/Height/Depth/upperLip/lowerLip/cornerLift、
+    jawWidth/Height、chinLength/Depth/Width、earSize/Height/Angle），映射为
+    局部椭球软 mask 的平移/旋转/缩放残差；6 个 face preset 可各自独立混合
+    最多 3 个（`applyBlend`，CLI `--face-blend`）；body 也新增最多 3 个
+    preset 的独立 blend（`--body-blend`）。
+  - 捏脸求解器（`FaceSculptEngine`）：
+    - landmark 拖动：紧支撑核 `(1-d)^4(4d+1)` 基，正规方程
+      `(A^T W A + λI)x = A^T W d`，支持 pins（高权重锚定）、镜像对称、
+      多笔触偏移可复现存储；
+    - 精确点编辑：同一紧支撑核的局部点位移列表（`PrecisionEdit`，CLI
+      `--face-point`、项目持久化）；
+    - 平滑：对 landmark/precision 位移场做可选 Laplacian 场平滑
+      （`--face-smooth` / 项目保存），带宏观三角形翻转检查；
+    - 交互：鼠标直接拖动发光 landmark 标记（屏幕投影拾取 + 相机平面求交 +
+      head rest 变换逆映射到 base 空间）；键盘选点/微调/锁定/对称/清除；
+      HUD 显示当前滑块、landmark 偏移与工具状态。
+  - 表情预览：72 个官方 MHR FACS shape name 与 9 个表情预设
+    （neutral/smile/laugh/surprise/blink/jawOpen/showTeeth/frown/browFurrow）；
+    `V` 键切换，独立于 identity 雕刻（`--verify-face` 验证 identity 不变）。
+  - 项目 JSON v2：body/face 滑块与 blend、landmark 偏移、pins、precision
+    编辑、smoothing、expression preset 全量保存/加载；M2 文件向后兼容；
+    Undo/Redo 为组合状态快照。
+  - 验证结果（`--verify-face`）：元数据 36/59/9；kernel 边界；
+    6 个 face preset + blend 全部 PASS；72 个 face 滑块极值用例全部
+    finite/单位法线/bind-safe/有可见效果/无宏观翻转（面积 >10 mm² 三角）；
+    landmark 拖动目标误差 0.066 mm、镜像误差 0.066 mm、pin 误差 0.000 mm；
+    smoothing 与 precision 点编辑 PASS；9 个表情预设全部 PASS 且 identity
+    系数不变。P-core 上典型 face/landmark 编辑重算约 3.4–4.5 ms（在部分
+    环境/能效核调度下会升高）。
+  - 说明/后续增强：当前语义滑块为手工区域变换映射，未接入 Humanoit 的
+    patch/DMT/dental/ocular/tissue 等完整头部求解器；precision 为可叠加
+    核位移而非多 handle 耦合求解；平滑为 Laplacian 场平滑而非局部切空间
+    MLS；牙齿/眼球/舌头未拆分独立材质；高密度 MHR 网格眼部/口腔存在固有
+    微三角（<10 mm²）在极端表情下翻转，宏观面片检查通过。
 
 ### M4 — 骨骼动画、导出与资产管线（2–3 周）
 

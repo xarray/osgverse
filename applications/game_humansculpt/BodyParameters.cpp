@@ -212,6 +212,7 @@ namespace humansculpt
         values.resize(defs.size());
         for (size_t i = 0; i < defs.size(); ++i) values[i] = defs[i].defaultValue;
         preset = "neutral";
+        blend.clear();
     }
 
     bool BodyParameters::applyPreset(const std::string& name)
@@ -223,7 +224,35 @@ namespace humansculpt
         for (std::map<std::string, float>::const_iterator v = it->second.begin();
              v != it->second.end(); ++v)
             set(v->first, v->second);
-        preset = name;
+        preset = name; blend.clear();
+        return true;
+    }
+
+    bool BodyParameters::applyBlend(const std::vector<std::pair<std::string, float> >& slots)
+    {
+        if (slots.empty() || slots.size() > 3) return false;
+        std::map<std::string, std::map<std::string, float> >& table = presetTable();
+        float sum = 0.0f;
+        for (size_t i = 0; i < slots.size(); ++i)
+        {
+            if (table.find(slots[i].first) == table.end()) return false;
+            sum += std::max(0.0f, slots[i].second);
+        }
+        if (sum <= 1e-6f) return false;
+        reset();
+        std::vector<float> accum(values.size(), 0.0f);
+        for (size_t i = 0; i < slots.size(); ++i)
+        {
+            const std::map<std::string, float>& row = table[slots[i].first];
+            float w = std::max(0.0f, slots[i].second) / sum;
+            for (std::map<std::string, float>::const_iterator v = row.begin(); v != row.end(); ++v)
+            {
+                int idx = findSlider(v->first);
+                if (idx >= 0 && idx < (int)accum.size()) accum[(size_t)idx] += v->second * w;
+            }
+        }
+        for (size_t i = 0; i < accum.size(); ++i) setValue((int)i, accum[i]);
+        preset = "blend"; blend = slots;
         return true;
     }
 

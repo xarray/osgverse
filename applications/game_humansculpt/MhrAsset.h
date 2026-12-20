@@ -11,6 +11,7 @@
 #include <osg/Vec4>
 #include <animation/PlayerAnimation.h>
 #include "BodyParameters.h"
+#include "FaceSculpt.h"
 #include <cstdint>
 #include <map>
 #include <string>
@@ -87,6 +88,21 @@ namespace humansculpt
         const BodyParameters& getBodyParameters() const { return _body; }
         bool isBodyEnabled() const { return _bodyEnabled; }
 
+        /** Enable the M3 face sculpt layer (semantic sliders, landmark drag
+            solver, precision edits) applied in base space before skeleton fit. */
+        void setFaceParameters(const FaceParameters& params);
+        void setFaceSculpt(const FaceSculptState& sculpt);
+        void setFaceState(const FaceParameters& params, const FaceSculptState& sculpt);
+        const FaceParameters& getFaceParameters() const { return _face; }
+        const FaceSculptState& getFaceSculpt() const { return _faceSculpt; }
+        bool isFaceEnabled() const { return _faceEnabled; }
+
+        /** Linear rest transform mapping base-space face positions to final deformed
+            positions (after skeleton proportion and height scaling). Used by the
+            landmark drag UI to convert world drags into base-space offsets. */
+        osg::Matrix getHeadDeformDelta() const { return _headDeformDelta; }
+        FaceSculptEngine* getFaceSculptEngine() { return &_faceEngine; }
+
         /** Rest skeleton and inverse bind poses produced by the latest body
             evaluation. Feed them to PlayerAnimation::updateBindPose() after
             recompute() so OZZ skinning uses the matching bind pose. */
@@ -146,6 +162,12 @@ namespace humansculpt
         std::vector<osgVerse::PlayerAnimation::JointBinding> _baseJointBindings, _restJointBindings;
         std::vector<osg::Matrix> _baseWorlds, _invBaseWorlds, _restInverseBindPoses;
         std::map<std::string, int> _jointByName;
+
+        bool _faceEnabled;
+        FaceParameters _face;
+        FaceSculptState _faceSculpt;
+        FaceSculptEngine _faceEngine;
+        osg::Matrix _headDeformDelta;
     };
 
     /** Build a subtle ground grid (Y-up, 0.25 m spacing) for the viewport. */

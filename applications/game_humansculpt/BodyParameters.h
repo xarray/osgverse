@@ -2,6 +2,7 @@
 #define GAME_HUMANSCULPT_BODYPARAMETERS_H
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace humansculpt
@@ -21,6 +22,7 @@ namespace humansculpt
     {
         std::vector<float> values; // aligned with definitions()
         std::string preset;
+        std::vector<std::pair<std::string, float> > blend;
         unsigned int seed;
         int selected;
 
@@ -38,6 +40,7 @@ namespace humansculpt
         void setValue(int index, float value);
         void reset();
         bool applyPreset(const std::string& name);
+        bool applyBlend(const std::vector<std::pair<std::string, float> >& slots);
 
         bool loadProject(const std::string& file, std::string* error = NULL);
         bool saveProject(const std::string& file, std::string* error = NULL) const;

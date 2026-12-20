@@ -4,6 +4,7 @@
 #include <osg/MatrixTransform>
 #include <osg/ShapeDrawable>
 #include <osg/Material>
+#include <osg/Point>
 #include <osg/Uniform>
 #include <osgDB/FileUtils>
 #include <osgGA/GUIEventHandler>
@@ -27,6 +28,7 @@
 #include <iostream>
 #include <sstream>
 #include "MhrAsset.h"
+#include "ProjectState.h"
 
 #ifndef _DEBUG
 #include <backward.hpp>
@@ -182,6 +184,96 @@ namespace
                 if (params.set(key, value)) ++applied;
                 else OSG_WARN << "[HumanSculpt] Unknown body slider '" << key << "'" << std::endl;
             }
+        }
+        return applied;
+    }
+
+    int applyFaceAssignments(const std::string& text, humansculpt::FaceParameters& params)
+    {
+        int applied = 0;
+        std::string token;
+        std::stringstream ss(text);
+        while (std::getline(ss, token, ';'))
+        {
+            std::stringstream cs(token);
+            std::string part;
+            while (std::getline(cs, part, ','))
+            {
+                size_t eq = part.find('=');
+                if (eq == std::string::npos) continue;
+                std::string key = part.substr(0, eq);
+                float value = (float)atof(part.substr(eq + 1).c_str());
+                if (params.set(key, value)) ++applied;
+                else OSG_WARN << "[HumanSculpt] Unknown face slider '" << key << "'" << std::endl;
+            }
+        }
+        if (applied > 0) { params.preset = "custom"; params.blend.clear(); }
+        return applied;
+    }
+
+    bool parseFaceBlend(const std::string& text,
+                        std::vector<std::pair<std::string, float> >& slots)
+    {
+        std::string token;
+        std::stringstream ss(text);
+        while (std::getline(ss, token, ','))
+        {
+            size_t sep = token.find(':');
+            if (sep == std::string::npos) sep = token.find('=');
+            if (sep == std::string::npos) continue;
+            std::string name = token.substr(0, sep);
+            float weight = (float)atof(token.substr(sep + 1).c_str());
+            if (!name.empty()) slots.push_back(std::make_pair(name, weight));
+        }
+        return !slots.empty() && slots.size() <= 3;
+    }
+
+    int applyFacePointSpecs(const std::string& text, humansculpt::FaceSculptState& sculpt)
+    {
+        int applied = 0;
+        std::string token;
+        std::stringstream ss(text);
+        while (std::getline(ss, token, ';'))
+        {
+            float v[8] = { 0, 0, 0, 0, 0, 0, 2.0f, 1.0f };
+            int count = 0;
+            std::stringstream cs(token);
+            std::string part;
+            while (std::getline(cs, part, ',') && count < 8)
+                v[count++] = (float)atof(part.c_str());
+            if (count < 6) continue;
+            humansculpt::PrecisionEdit e;
+            e.centerCm.set(v[0], v[1], v[2]);
+            e.deltaM.set(v[3] * 0.001f, v[4] * 0.001f, v[5] * 0.001f);
+            e.radiusCm = (count >= 7) ? std::max(0.05f, v[6]) : 2.0f;
+            e.mirror = (count >= 8) ? (v[7] != 0.0f) : true;
+            sculpt.precisionEdits.push_back(e); ++applied;
+        }
+        return applied;
+    }
+
+    int applyFaceLandmarkSpecs(const std::string& text, humansculpt::FaceSculptState& sculpt)
+    {
+        const std::vector<humansculpt::FaceLandmarkDef>& lms = humansculpt::faceLandmarks();
+        int applied = 0;
+        std::string token;
+        std::stringstream ss(text);
+        while (std::getline(ss, token, ';'))
+        {
+            size_t sep = token.find(':');
+            if (sep == std::string::npos) continue;
+            std::string id = token.substr(0, sep);
+            int idx = -1;
+            for (size_t i = 0; i < lms.size(); ++i) if (lms[i].id == id) { idx = (int)i; break; }
+            if (idx < 0) { OSG_WARN << "[HumanSculpt] Unknown landmark '" << id << "'" << std::endl; continue; }
+            float v[3] = { 0, 0, 0 }; int count = 0;
+            std::stringstream cs(token.substr(sep + 1));
+            std::string part;
+            while (std::getline(cs, part, ',') && count < 3) v[count++] = (float)atof(part.c_str());
+            if (count < 3) continue;
+            sculpt.ensureSize();
+            sculpt.addLandmarkOffset(idx, osg::Vec3(v[0], v[1], v[2]) * 0.001f, sculpt.symmetry);
+            applied++;
         }
         return applied;
     }
@@ -351,6 +443,28 @@ namespace
                        << std::fixed << " -> " << (presetOk ? "PASS" : "FAIL") << std::endl;
             ok = ok && presetOk;
         }
+        {
+            humansculpt::BodyParameters p = neutral;
+            std::vector<std::pair<std::string, float> > slots;
+            if (presets.size() > 2)
+            {
+                slots.push_back(std::make_pair(presets[1], 0.5f));
+                slots.push_back(std::make_pair(presets[2], 0.5f));
+            }
+            bool applied = p.applyBlend(slots);
+            deformer.setBodyParameters(p); deformer.recompute();
+            BodyCheckResult r = checkBodyMesh(deformer, neutralPos);
+            double target = p.get("height") * 0.01;
+            double bind = maxBindDeviation(deformer);
+            bool pass = applied && r.allFinite && r.normalError < 1e-3 && bind < 1e-3 &&
+                        std::fabs(r.bounds.yMax() - r.bounds.yMin() - target) < 0.003 &&
+                        r.maxDelta > 1e-4 && p.blend.size() == slots.size();
+            OSG_NOTICE << "[HumanSculpt] Body preset blend slim:0.5/athletic:0.5: height="
+                       << std::fixed << std::setprecision(3) << (r.bounds.yMax() - r.bounds.yMin())
+                       << " m (target " << target << "), delta=" << r.maxDelta * 1000.0
+                       << " mm -> " << (pass ? "PASS" : "FAIL") << std::endl;
+            ok = ok && pass;
+        }
 
         // 4) Every slider must have a finite, bind-safe effect at its extremes.
         int tested = 0, failed = 0;
@@ -416,6 +530,319 @@ namespace
         deformer.setBodyParameters(neutral); deformer.recompute();
         return ok;
     }
+
+    int countFaceFlips(const humansculpt::MhrAsset& asset,
+                       const std::vector<osg::Vec3>& reference,
+                       const std::vector<osg::Vec3>& current,
+                       float minAreaM2 = 1e-5f, double* maxAreaMm2 = NULL)
+    {
+        int flips = 0;
+        double maxArea = 0.0;
+        const size_t triCount = asset.indices.size() / 3;
+        for (size_t t = 0; t < triCount; ++t)
+        {
+            uint32_t ia = asset.baseIndices[asset.indices[t * 3 + 0]];
+            uint32_t ib = asset.baseIndices[asset.indices[t * 3 + 1]];
+            uint32_t ic = asset.baseIndices[asset.indices[t * 3 + 2]];
+            osg::Vec3 n0 = (reference[ib] - reference[ia]) ^ (reference[ic] - reference[ia]);
+            float area0 = n0.length() * 0.5f;
+            if (area0 < minAreaM2) continue;
+            osg::Vec3 n1 = (current[ib] - current[ia]) ^ (current[ic] - current[ia]);
+            if (n1.length2() > 1e-18f && (n0 * n1) < 0.0f)
+            {
+                ++flips;
+                maxArea = std::max(maxArea, (double)area0 * 1e6);
+            }
+        }
+        if (maxAreaMm2) *maxAreaMm2 = maxArea;
+        return flips;
+    }
+
+    int findLandmarkById(const std::string& id)
+    {
+        const std::vector<humansculpt::FaceLandmarkDef>& lms = humansculpt::faceLandmarks();
+        for (size_t i = 0; i < lms.size(); ++i)
+            if (lms[i].id == id) return (int)i;
+        return -1;
+    }
+
+    bool verifyFaceDeformer(humansculpt::MhrMorphDeformer& deformer,
+                            const humansculpt::MhrAsset& asset)
+    {
+        OSG_NOTICE << "[HumanSculpt] Verifying M3 face sculpt/expression deformer..." << std::endl;
+        bool ok = true;
+        const std::vector<humansculpt::FaceSliderDef>& fdefs = humansculpt::faceSliderDefs();
+        const std::vector<humansculpt::FaceLandmarkDef>& lms = humansculpt::faceLandmarks();
+        const std::vector<humansculpt::FaceExpressionDef>& exprs = humansculpt::faceExpressionDefs();
+        bool metaOk = fdefs.size() >= 30 && lms.size() >= 30 && lms.size() <= 60 && exprs.size() >= 5;
+        OSG_NOTICE << "[HumanSculpt] Face metadata: sliders=" << fdefs.size()
+                   << ", landmarks=" << lms.size() << ", expression presets=" << exprs.size()
+                   << " -> " << (metaOk ? "PASS" : "FAIL") << std::endl;
+        ok = ok && metaOk;
+
+        // Compact precision kernel: (1-d)^4 (4d+1), normalized d in [0,1].
+        float k0 = humansculpt::FaceSculptEngine::compactKernel(0.0f);
+        float kMid = humansculpt::FaceSculptEngine::compactKernel(0.5f);
+        float k1 = humansculpt::FaceSculptEngine::compactKernel(1.0f);
+        bool kernelOk = std::fabs(k0 - 1.0f) < 1e-6f && std::fabs(k1) < 1e-6f &&
+                        kMid > 0.0f && kMid < 1.0f;
+        OSG_NOTICE << "[HumanSculpt] Precision kernel: k(0)=" << k0 << ", k(0.5)=" << kMid
+                   << ", k(1)=" << k1 << " -> " << (kernelOk ? "PASS" : "FAIL") << std::endl;
+        ok = ok && kernelOk;
+
+        const size_t vCount = (size_t)asset.vertexCount;
+        humansculpt::BodyParameters body;
+        humansculpt::FaceParameters face;
+        humansculpt::FaceSculptState emptySculpt;
+        emptySculpt.ensureSize();
+        std::vector<float> zeroExpr(humansculpt::MhrAsset::ExpressionShapes, 0.0f);
+        deformer.setBodyParameters(body);
+        deformer.setFaceState(face, emptySculpt);
+        deformer.setExpression(zeroExpr);
+        deformer.recompute();
+        const std::vector<osg::Vec3> neutralPos = deformer.getDeformedUniquePositions();
+        BodyCheckResult neutralCheck = checkBodyMesh(deformer, neutralPos);
+        double neutralBind = maxBindDeviation(deformer);
+        bool neutralOk = neutralCheck.allFinite && neutralCheck.normalError < 1e-3 &&
+                         neutralCheck.bounds.valid() && neutralBind < 1e-3;
+        OSG_NOTICE << "[HumanSculpt] Face neutral: finite=" << (neutralCheck.allFinite ? "yes" : "no")
+                   << ", normal error=" << std::scientific << neutralCheck.normalError
+                   << ", bind=" << neutralBind << std::fixed
+                   << " -> " << (neutralOk ? "PASS" : "FAIL") << std::endl;
+        ok = ok && neutralOk;
+
+        // Face presets.
+        const std::vector<std::string>& facePresetNames = humansculpt::facePresetNames();
+        for (size_t i = 0; i < facePresetNames.size(); ++i)
+        {
+            humansculpt::FaceParameters p = face;
+            bool applied = p.applyPreset(facePresetNames[i]);
+            deformer.setFaceState(p, emptySculpt); deformer.recompute();
+            BodyCheckResult r = checkBodyMesh(deformer, neutralPos);
+            int flips = countFaceFlips(asset, neutralPos, deformer.getDeformedUniquePositions());
+            double bind = maxBindDeviation(deformer);
+            bool changed = facePresetNames[i] == "neutral" || r.maxDelta > 1e-4;
+            bool pass = applied && r.allFinite && r.normalError < 1e-3 && bind < 1e-3 &&
+                        flips == 0 && changed;
+            OSG_NOTICE << "[HumanSculpt] Face preset " << facePresetNames[i] << ": delta="
+                       << std::fixed << std::setprecision(3) << r.maxDelta * 1000.0
+                       << " mm, flips=" << flips << ", update=" << deformer.getLastUpdateMs()
+                       << " ms -> " << (pass ? "PASS" : "FAIL") << std::endl;
+            ok = ok && pass;
+        }
+
+        // Face preset blend (up to 3 presets).
+        {
+            humansculpt::FaceParameters p = face;
+            std::vector<std::pair<std::string, float> > blend;
+            if (facePresetNames.size() > 2)
+            {
+                blend.push_back(std::make_pair(facePresetNames[1], 0.6f));
+                blend.push_back(std::make_pair(facePresetNames[2], 0.4f));
+            }
+            bool applied = p.applyBlend(blend);
+            deformer.setFaceState(p, emptySculpt); deformer.recompute();
+            BodyCheckResult r = checkBodyMesh(deformer, neutralPos);
+            int flips = countFaceFlips(asset, neutralPos, deformer.getDeformedUniquePositions());
+            bool pass = applied && r.allFinite && r.normalError < 1e-3 && flips == 0 &&
+                        r.maxDelta > 1e-4;
+            OSG_NOTICE << "[HumanSculpt] Face preset blend soft:0.6/sharp:0.4: delta="
+                       << std::fixed << std::setprecision(3) << r.maxDelta * 1000.0
+                       << " mm, flips=" << flips << " -> " << (pass ? "PASS" : "FAIL") << std::endl;
+            ok = ok && pass;
+        }
+
+        // Every face semantic slider at both extremes: finite, no flips, visible effect.
+        int tested = 0, failed = 0;
+        double minEffect = 1e9, maxUpdate = 0.0;
+        for (size_t i = 0; i < fdefs.size(); ++i)
+        {
+            for (int s = 0; s < 2; ++s)
+            {
+                humansculpt::FaceParameters p = face;
+                float value = (s == 0) ? fdefs[i].maxValue : fdefs[i].minValue;
+                p.setValue((int)i, value);
+                deformer.setFaceState(p, emptySculpt); deformer.recompute();
+                BodyCheckResult r = checkBodyMesh(deformer, neutralPos);
+                int flips = countFaceFlips(asset, neutralPos, deformer.getDeformedUniquePositions());
+                double bind = maxBindDeviation(deformer);
+                bool pass = r.allFinite && r.normalError < 1e-3 && bind < 1e-3 &&
+                            flips == 0 && r.maxDelta > 1e-5;
+                minEffect = std::min(minEffect, r.maxDelta);
+                maxUpdate = std::max(maxUpdate, deformer.getLastUpdateMs());
+                ++tested;
+                if (!pass)
+                {
+                    ++failed;
+                    OSG_WARN << "[HumanSculpt] Face slider failed: " << fdefs[i].id << "=" << value
+                             << " finite=" << (r.allFinite ? "yes" : "no")
+                             << " normalErr=" << r.normalError << " bind=" << bind
+                             << " flips=" << flips << " delta=" << r.maxDelta * 1000.0
+                             << " mm" << std::endl;
+                }
+            }
+        }
+        bool sliderOk = (failed == 0);
+        OSG_NOTICE << "[HumanSculpt] Face slider sweep: " << tested << " extremes, min effect="
+                   << std::fixed << std::setprecision(3) << minEffect * 1000.0
+                   << " mm, max update=" << maxUpdate << " ms -> "
+                   << (sliderOk ? "PASS" : "FAIL") << std::endl;
+        ok = ok && sliderOk;
+
+        // Landmark solver: drag with symmetry, check target accuracy, mirror and pins.
+        int lmLeft = findLandmarkById("mouthCornerL");
+        int lmRight = findLandmarkById("mouthCornerR");
+        int lmPin = findLandmarkById("chin");
+        if (lmLeft >= 0 && lmRight >= 0 && lmPin >= 0)
+        {
+            humansculpt::FaceSculptState sculpt = emptySculpt;
+            osg::Vec3 target(0.006f, 0.003f, 0.002f);
+            sculpt.addLandmarkOffset(lmLeft, target, true);
+            sculpt.pinned[(size_t)lmPin] = 1;
+            sculpt.addLandmarkOffset(lmLeft, osg::Vec3(0.001f, 0.0f, 0.0f), true);
+            // The second add tests additive strokes; keep the final target for verification.
+            target += osg::Vec3(0.001f, 0.0f, 0.0f);
+            deformer.setFaceState(face, sculpt); deformer.recompute();
+            const std::vector<osg::Vec3>& pos = deformer.getDeformedUniquePositions();
+            BodyCheckResult r = checkBodyMesh(deformer, neutralPos);
+            int flips = countFaceFlips(asset, neutralPos, pos);
+            osg::Vec3 dL = pos[(size_t)lms[(size_t)lmLeft].vertex] - neutralPos[(size_t)lms[(size_t)lmLeft].vertex];
+            osg::Vec3 dR = pos[(size_t)lms[(size_t)lmRight].vertex] - neutralPos[(size_t)lms[(size_t)lmRight].vertex];
+            osg::Vec3 dPin = pos[(size_t)lms[(size_t)lmPin].vertex] - neutralPos[(size_t)lms[(size_t)lmPin].vertex];
+            double targetErr = (dL - target).length();
+            double mirrorErr = (dR - osg::Vec3(-target.x(), target.y(), target.z())).length();
+            double pinErr = dPin.length();
+            bool pass = r.allFinite && r.normalError < 1e-3 && flips == 0 &&
+                        targetErr < 0.0025 && mirrorErr < 0.0025 && pinErr < 0.001;
+            OSG_NOTICE << "[HumanSculpt] Landmark drag: target error="
+                       << std::fixed << std::setprecision(3) << targetErr * 1000.0
+                       << " mm, mirror error=" << mirrorErr * 1000.0
+                       << " mm, pin error=" << pinErr * 1000.0 << " mm, flips=" << flips
+                       << ", update=" << deformer.getLastUpdateMs() << " ms -> "
+                       << (pass ? "PASS" : "FAIL") << std::endl;
+            ok = ok && pass;
+
+            // Smoothing pass on the same sculpt field.
+            sculpt.smoothing = 0.6f;
+            deformer.setFaceState(face, sculpt); deformer.recompute();
+            r = checkBodyMesh(deformer, neutralPos);
+            flips = countFaceFlips(asset, neutralPos, deformer.getDeformedUniquePositions());
+            bool smoothOk = r.allFinite && r.normalError < 1e-3 && flips == 0;
+            OSG_NOTICE << "[HumanSculpt] Landmark sculpt smoothing 0.6: flips=" << flips
+                       << ", update=" << deformer.getLastUpdateMs() << " ms -> "
+                       << (smoothOk ? "PASS" : "FAIL") << std::endl;
+            ok = ok && smoothOk;
+
+            // Precision point edit kernel at the nose tip.
+            int nose = findLandmarkById("noseTip");
+            if (nose >= 0)
+            {
+                sculpt.clearAll();
+                humansculpt::PrecisionEdit edit;
+                edit.centerCm = asset.basePositions[(size_t)lms[(size_t)nose].vertex] * 100.0f;
+                edit.deltaM = osg::Vec3(0.0f, 0.0f, 0.004f);
+                edit.radiusCm = 2.0f; edit.mirror = false;
+                sculpt.precisionEdits.push_back(edit);
+                deformer.setFaceState(face, sculpt); deformer.recompute();
+                r = checkBodyMesh(deformer, neutralPos);
+                flips = countFaceFlips(asset, neutralPos, deformer.getDeformedUniquePositions());
+                osg::Vec3 dNose = deformer.getDeformedUniquePositions()[(size_t)lms[(size_t)nose].vertex] -
+                                  neutralPos[(size_t)lms[(size_t)nose].vertex];
+                bool pass = r.allFinite && r.normalError < 1e-3 && flips == 0 &&
+                            dNose.z() > 0.002f;
+                OSG_NOTICE << "[HumanSculpt] Precision point edit: nose dz="
+                           << std::fixed << std::setprecision(3) << dNose.z() * 1000.0
+                           << " mm, flips=" << flips << ", update=" << deformer.getLastUpdateMs()
+                           << " ms -> " << (pass ? "PASS" : "FAIL") << std::endl;
+                ok = ok && pass;
+            }
+        }
+        else
+        {
+            OSG_WARN << "[HumanSculpt] Missing required landmarks for solver tests." << std::endl;
+            ok = false;
+        }
+
+        // Expression previews: independent from identity sculpt, check each preset.
+        deformer.setFaceState(face, emptySculpt);
+        deformer.setExpression(zeroExpr); deformer.recompute();
+        const std::vector<osg::Vec3> expressionNeutral = deformer.getDeformedUniquePositions();
+        std::vector<float> identityRef = deformer.getIdentity();
+        for (size_t i = 0; i < exprs.size(); ++i)
+        {
+            deformer.setExpression(exprs[i].weights); deformer.recompute();
+            BodyCheckResult r = checkBodyMesh(deformer, expressionNeutral);
+            int flips = countFaceFlips(asset, expressionNeutral, deformer.getDeformedUniquePositions());
+            double bind = maxBindDeviation(deformer);
+            bool unchanged = (deformer.getIdentity() == identityRef);
+            bool changed = exprs[i].id == "neutral" || r.maxDelta > 1e-5;
+            bool pass = r.allFinite && r.normalError < 1e-3 && bind < 1e-3 &&
+                        flips == 0 && changed && unchanged;
+            OSG_NOTICE << "[HumanSculpt] Expression " << exprs[i].id << ": delta="
+                       << std::fixed << std::setprecision(3) << r.maxDelta * 1000.0
+                       << " mm, flips=" << flips << ", update=" << deformer.getLastUpdateMs()
+                       << " ms -> " << (pass ? "PASS" : "FAIL") << std::endl;
+            ok = ok && pass;
+        }
+        deformer.setExpression(zeroExpr);
+        deformer.setFaceState(face, emptySculpt);
+        deformer.recompute();
+        return ok;
+    }
+
+    class RawKeyHandler : public osgGA::GUIEventHandler
+    {
+    public:
+        typedef std::function<bool(int, int)> Callback;
+        explicit RawKeyHandler(const Callback& cb) : _callback(cb) {}
+        virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
+        {
+            if (ea.getEventType() != osgGA::GUIEventAdapter::KEYDOWN) return false;
+            return _callback ? _callback(ea.getKey(), ea.getModKeyMask()) : false;
+        }
+    protected:
+        Callback _callback;
+    };
+
+    class LandmarkMouseHandler : public osgGA::GUIEventHandler
+    {
+    public:
+        typedef std::function<int(float, float, osgViewer::View*)> PickFunc;
+        typedef std::function<void(int, float, float, osgViewer::View*, int)> DragFunc;
+        LandmarkMouseHandler(const PickFunc& pick, const DragFunc& drag)
+            : _pick(pick), _drag(drag), _dragging(-1) {}
+
+        virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter& aa)
+        {
+            osgViewer::View* view = dynamic_cast<osgViewer::View*>(&aa);
+            if (!view) return false;
+            if (ea.getEventType() == osgGA::GUIEventAdapter::PUSH &&
+                ea.getButton() == osgGA::GUIEventAdapter::LEFT_MOUSE_BUTTON)
+            {
+                int hit = _pick ? _pick(ea.getX(), ea.getY(), view) : -1;
+                if (hit < 0) return false;
+                _dragging = hit;
+                if (_drag) _drag(hit, ea.getX(), ea.getY(), view, 0);
+                return true;
+            }
+            if (ea.getEventType() == osgGA::GUIEventAdapter::DRAG && _dragging >= 0)
+            {
+                if (_drag) _drag(_dragging, ea.getX(), ea.getY(), view, 1);
+                return true;
+            }
+            if (ea.getEventType() == osgGA::GUIEventAdapter::RELEASE && _dragging >= 0)
+            {
+                if (_drag) _drag(_dragging, ea.getX(), ea.getY(), view, 2);
+                _dragging = -1;
+                return true;
+            }
+            return false;
+        }
+    protected:
+        PickFunc _pick;
+        DragFunc _drag;
+        int _dragging;
+    };
 
     enum BodyCommand
     {
@@ -654,7 +1081,13 @@ namespace
             if (ea.getEventType() == osgGA::GUIEventAdapter::KEYDOWN &&
                 (ea.getKey() == 'r' || ea.getKey() == 'R'))
             {
-                if (_manipulator.valid()) _manipulator->home(0.0);
+                if (_manipulator.valid())
+                {
+                    _manipulator->setHomePosition(osg::Vec3(1.1f, 1.1f, 4.3f),
+                                                  osg::Vec3(0.0f, 0.86f, 0.0f),
+                                                  osg::Vec3(0.0f, 1.0f, 0.0f));
+                    _manipulator->home(0.0);
+                }
                 return true;
             }
             if (ea.getEventType() == osgGA::GUIEventAdapter::KEYDOWN &&
@@ -681,11 +1114,22 @@ int main(int argc, char** argv)
     bool showSkeleton = arguments.read("--skeleton");
     bool verifyMorph = arguments.read("--verify-morph");
     bool verifyBody = arguments.read("--verify-body");
+    bool verifyFace = arguments.read("--verify-face");
     std::string morphArg; bool hasMorphArg = arguments.read("--morph", morphArg);
-    std::string bodyPresetArg, bodyAssignArg, projectArg, bodySeedArg;
+    std::string bodyPresetArg, bodyAssignArg, bodyBlendArg, projectArg, bodySeedArg;
     bool hasBodyPreset = arguments.read("--body-preset", bodyPresetArg);
+    bool hasBodyBlend = arguments.read("--body-blend", bodyBlendArg);
     bool hasBodyAssign = arguments.read("--body", bodyAssignArg);
     bool hasBodySeed = arguments.read("--body-seed", bodySeedArg);
+    std::string facePresetArg, faceBlendArg, faceAssignArg, faceExprArg, faceSmoothArg, facePointArg, faceLandmarkArg;
+    bool hasFacePreset = arguments.read("--face-preset", facePresetArg);
+    bool hasFaceBlend = arguments.read("--face-blend", faceBlendArg);
+    bool hasFaceAssign = arguments.read("--face", faceAssignArg);
+    bool hasFaceExpr = arguments.read("--expression", faceExprArg);
+    bool hasFaceSmooth = arguments.read("--face-smooth", faceSmoothArg);
+    bool hasFacePoint = arguments.read("--face-point", facePointArg);
+    bool hasFaceLandmark = arguments.read("--face-landmark", faceLandmarkArg);
+    std::string uiModeArg; bool hasUiMode = arguments.read("--ui-mode", uiModeArg);
     bool hasProjectArg = arguments.read("--project", projectArg);
     unsigned int bodySeed = 1u;
     if (hasBodySeed) bodySeed = (unsigned int)strtoul(bodySeedArg.c_str(), NULL, 10);
@@ -725,12 +1169,38 @@ int main(int argc, char** argv)
             OSG_NOTICE << "[HumanSculpt] Body preset config: " << configFile << std::endl;
         else OSG_WARN << "[HumanSculpt] " << configError << std::endl;
     }
+    const std::string faceConfigFile = findSiblingFile(modelFile, "mhr_face_params.json");
+    if (!faceConfigFile.empty())
+    {
+        std::string faceError;
+        if (humansculpt::loadFaceConfig(faceConfigFile, &faceError))
+            OSG_NOTICE << "[HumanSculpt] Face config: " << faceConfigFile << std::endl;
+        else OSG_WARN << "[HumanSculpt] " << faceError << std::endl;
+    }
+    else OSG_WARN << "[HumanSculpt] Missing mhr_face_params.json" << std::endl;
+    const std::string faceLandmarkFile = findSiblingFile(modelFile, "mhr_face_landmarks.json");
+    if (!faceLandmarkFile.empty())
+    {
+        std::string faceError;
+        if (humansculpt::loadFaceLandmarks(faceLandmarkFile, &faceError))
+            OSG_NOTICE << "[HumanSculpt] Face landmarks: " << humansculpt::faceLandmarks().size()
+                       << " from " << faceLandmarkFile << std::endl;
+        else OSG_WARN << "[HumanSculpt] " << faceError << std::endl;
+    }
+    else OSG_WARN << "[HumanSculpt] Missing mhr_face_landmarks.json" << std::endl;
 
     if (verifyBody)
     {
         osg::ref_ptr<humansculpt::MhrMorphDeformer> tester = new humansculpt::MhrMorphDeformer(asset);
         bool ok = verifyBodyDeformer(*tester, asset);
         OSG_NOTICE << "[HumanSculpt] Body verification " << (ok ? "PASSED" : "FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
+    if (verifyFace)
+    {
+        osg::ref_ptr<humansculpt::MhrMorphDeformer> tester = new humansculpt::MhrMorphDeformer(asset);
+        bool ok = verifyFaceDeformer(*tester, asset);
+        OSG_NOTICE << "[HumanSculpt] Face verification " << (ok ? "PASSED" : "FAILED") << std::endl;
         return ok ? 0 : 1;
     }
 
@@ -832,8 +1302,9 @@ int main(int argc, char** argv)
         OSG_WARN << "[HumanSculpt] Unknown --morph value '" << morphArg
                  << "', using neutral." << std::endl;
 
-    humansculpt::BodyParameters bodyParams;
-    bodyParams.seed = bodySeed ? bodySeed : 1u;
+    humansculpt::ProjectState state;
+    state.body.seed = bodySeed ? bodySeed : 1u;
+    state.sculpt.ensureSize();
     std::string projectPath;
     const bool explicitProject = hasProjectArg;
     if (!legacyMorph)
@@ -847,34 +1318,134 @@ int main(int argc, char** argv)
         if (!projectPath.empty() && osgDB::fileExists(projectPath))
         {
             std::string loadError;
-            if (bodyParams.loadProject(projectPath, &loadError))
+            if (humansculpt::loadProjectState(projectPath, state, &loadError))
                 OSG_NOTICE << "[HumanSculpt] Loaded project: " << projectPath
-                           << " (preset " << bodyParams.preset << ")" << std::endl;
+                           << " (body " << state.body.preset << ", face " << state.face.preset
+                           << ", expression " << state.expressionPreset << ")" << std::endl;
             else OSG_WARN << "[HumanSculpt] " << loadError << std::endl;
         }
-        if (hasBodySeed) bodyParams.seed = bodySeed ? bodySeed : 1u;
+        if (hasBodySeed) state.body.seed = bodySeed ? bodySeed : 1u;
         if (hasBodyPreset)
         {
             if (bodyPresetArg == "random")
             {
-                randomizeBody(bodyParams, bodyParams.seed);
+                randomizeBody(state.body, state.body.seed);
                 OSG_NOTICE << "[HumanSculpt] Applied random body preset (seed "
-                           << bodyParams.seed << ")" << std::endl;
+                           << state.body.seed << ")" << std::endl;
             }
-            else if (bodyParams.applyPreset(bodyPresetArg))
+            else if (state.body.applyPreset(bodyPresetArg))
                 OSG_NOTICE << "[HumanSculpt] Applied body preset: " << bodyPresetArg << std::endl;
             else
                 OSG_WARN << "[HumanSculpt] Unknown body preset '" << bodyPresetArg << "'" << std::endl;
         }
+        if (hasBodyBlend)
+        {
+            std::vector<std::pair<std::string, float> > slots;
+            if (parseFaceBlend(bodyBlendArg, slots) && state.body.applyBlend(slots))
+                OSG_NOTICE << "[HumanSculpt] Applied body preset blend: " << bodyBlendArg << std::endl;
+            else OSG_WARN << "[HumanSculpt] Invalid body blend '" << bodyBlendArg << "'" << std::endl;
+        }
         if (hasBodyAssign)
         {
-            int applied = applyBodyAssignments(bodyAssignArg, bodyParams);
-            if (applied > 0) bodyParams.preset = "custom";
+            int applied = applyBodyAssignments(bodyAssignArg, state.body);
+            if (applied > 0) { state.body.preset = "custom"; state.body.blend.clear(); }
         }
-        bodyParams.selected = std::max(0, std::min(
-            (int)humansculpt::BodyParameters::definitions().size() - 1, bodyParams.selected));
-    }
+        state.body.selected = std::max(0, std::min(
+            (int)humansculpt::BodyParameters::definitions().size() - 1, state.body.selected));
 
+        if (hasFacePreset)
+        {
+            if (state.face.applyPreset(facePresetArg))
+                OSG_NOTICE << "[HumanSculpt] Applied face preset: " << facePresetArg << std::endl;
+            else OSG_WARN << "[HumanSculpt] Unknown face preset '" << facePresetArg << "'" << std::endl;
+        }
+        if (hasFaceBlend)
+        {
+            std::vector<std::pair<std::string, float> > slots;
+            if (parseFaceBlend(faceBlendArg, slots) && state.face.applyBlend(slots))
+                OSG_NOTICE << "[HumanSculpt] Applied face preset blend: " << faceBlendArg << std::endl;
+            else OSG_WARN << "[HumanSculpt] Invalid face blend '" << faceBlendArg << "'" << std::endl;
+        }
+        if (hasFaceAssign)
+        {
+            int applied = applyFaceAssignments(faceAssignArg, state.face);
+            if (applied <= 0) OSG_WARN << "[HumanSculpt] No face sliders applied from --face" << std::endl;
+        }
+        if (hasFaceExpr) state.expressionPreset = faceExprArg;
+        if (!humansculpt::findFaceExpression(state.expressionPreset))
+        {
+            OSG_WARN << "[HumanSculpt] Unknown expression '" << state.expressionPreset
+                     << "', using neutral." << std::endl;
+            state.expressionPreset = "neutral";
+        }
+        if (hasFaceSmooth)
+            state.sculpt.smoothing = std::max(0.0f, std::min(1.0f, (float)atof(faceSmoothArg.c_str())));
+        if (hasFacePoint && applyFacePointSpecs(facePointArg, state.sculpt) <= 0)
+            OSG_WARN << "[HumanSculpt] Invalid --face-point specification." << std::endl;
+        if (hasFaceLandmark && applyFaceLandmarkSpecs(faceLandmarkArg, state.sculpt) <= 0)
+            OSG_WARN << "[HumanSculpt] Invalid --face-landmark specification." << std::endl;
+        state.face.selected = std::max(0, std::min(
+            (int)humansculpt::faceSliderDefs().size() - 1, state.face.selected));
+        state.sculpt.ensureSize();
+    }
+    int uiMode = 0; // 0 = body, 1 = face
+    if (hasUiMode && uiModeArg == "face") uiMode = 1;
+    bool showLandmarks = true;
+    int selectedLandmark = 0;
+
+    // Landmark marker overlay (unlit points, visible through the mesh).
+    osg::ref_ptr<osg::Vec3Array> landmarkPoints = new osg::Vec3Array;
+    osg::ref_ptr<osg::Vec4Array> landmarkColors = new osg::Vec4Array;
+    osg::ref_ptr<osg::Geometry> landmarkGeom = new osg::Geometry;
+    landmarkGeom->setVertexArray(landmarkPoints.get());
+    landmarkGeom->setColorArray(landmarkColors.get());
+    landmarkGeom->setColorBinding(osg::Geometry::BIND_PER_VERTEX);
+    landmarkGeom->addPrimitiveSet(new osg::DrawArrays(GL_POINTS, 0, 0));
+    landmarkGeom->setDataVariance(osg::Object::DYNAMIC);
+    landmarkGeom->getOrCreateStateSet()->setMode(GL_LIGHTING, osg::StateAttribute::OFF);
+    landmarkGeom->getOrCreateStateSet()->setMode(GL_DEPTH_TEST, osg::StateAttribute::OFF);
+    landmarkGeom->getOrCreateStateSet()->setAttributeAndModes(new osg::Point(10.0f));
+    landmarkGeom->getOrCreateStateSet()->setRenderingHint(osg::StateSet::TRANSPARENT_BIN);
+    osg::ref_ptr<osg::Geode> landmarkGeode = new osg::Geode;
+    landmarkGeode->setName("MHR_FaceLandmarks");
+    landmarkGeode->addDrawable(landmarkGeom.get());
+    sceneRoot->addChild(landmarkGeode.get());
+
+    auto updateLandmarkOverlay = [&]()
+    {
+        const std::vector<humansculpt::FaceLandmarkDef>& lms = humansculpt::faceLandmarks();
+        const size_t n = lms.size();
+        bool visible = !legacyMorph && uiMode == 1 && showLandmarks && n > 0;
+        landmarkGeode->setNodeMask(visible ? 0xffffffffu : 0u);
+        if (!visible) return;
+        if (landmarkPoints->size() != n) landmarkPoints->resize(n);
+        if (landmarkColors->size() != n) landmarkColors->resize(n);
+        const std::vector<osg::Vec3>& pos = deformer->getDeformedUniquePositions();
+        for (size_t i = 0; i < n; ++i)
+        {
+            int v = lms[i].vertex;
+            (*landmarkPoints)[i] = (v >= 0 && v < (int)pos.size()) ? pos[(size_t)v] : osg::Vec3();
+            bool pinned = i < state.sculpt.pinned.size() && state.sculpt.pinned[i] != 0;
+            if ((int)i == selectedLandmark) (*landmarkColors)[i] = osg::Vec4(1.0f, 0.9f, 0.1f, 1.0f);
+            else if (pinned) (*landmarkColors)[i] = osg::Vec4(0.1f, 0.9f, 1.0f, 1.0f);
+            else (*landmarkColors)[i] = osg::Vec4(0.2f, 1.0f, 0.35f, 1.0f);
+        }
+        osg::DrawArrays* da = (osg::DrawArrays*)landmarkGeom->getPrimitiveSet(0);
+        if (da) da->setCount((GLsizei)n);
+        landmarkPoints->dirty(); landmarkColors->dirty();
+        landmarkGeom->dirtyBound();
+    };
+
+    auto frameFaceCamera = [&]()
+    {
+        if (!manipulator || !deformer.valid()) return;
+        osg::BoundingBox bb = deformer->computeBounds();
+        float h = bb.yMax() - bb.yMin();
+        osg::Vec3 center(0.0f, bb.yMin() + h * 0.92f, 0.10f);
+        osg::Vec3 eye(center.x() + 0.22f, center.y() + 0.05f, center.z() + 0.52f);
+        manipulator->setHomePosition(eye, center, osg::Vec3(0.0f, 1.0f, 0.0f));
+        manipulator->home(0.0);
+    };
     std::function<void()> refreshHud = [&]()
     {
         if (!infoText) return;
@@ -903,28 +1474,37 @@ int main(int argc, char** argv)
                << "5 random expression  6 random mix\n"
                << "Left-drag: orbit   Right-drag: pan   Wheel: zoom   R: reset view   Esc: quit";
         }
-        else
+        else if (uiMode == 0)
         {
             const std::vector<humansculpt::BodySliderDef>& defs =
                 humansculpt::BodyParameters::definitions();
-            int sel = std::max(0, std::min((int)defs.size() - 1, bodyParams.selected));
+            int sel = std::max(0, std::min((int)defs.size() - 1, state.body.selected));
             const humansculpt::BodySliderDef& sd = defs[(size_t)sel];
-            float value = (sel < (int)bodyParams.values.size()) ? bodyParams.values[(size_t)sel] : 0.0f;
+            float value = (sel < (int)state.body.values.size()) ? state.body.values[(size_t)sel] : 0.0f;
             float frac = (sd.maxValue > sd.minValue) ? (value - sd.minValue) / (sd.maxValue - sd.minValue) : 0.0f;
             frac = std::max(0.0f, std::min(1.0f, frac));
             int fill = (int)std::floor(frac * 24.0f + 0.5f);
-            ss << "Game_HumanSculpt  |  Meta Momentum Human Rig v1.2.2 (LOD0)  |  M2 Body\n"
+            ss << "Game_HumanSculpt  |  Meta Momentum Human Rig v1.2.2 (LOD0)  |  M3 Body\n"
                << "Vertices " << asset.vertexCount << " unique / " << asset.renderVertexCount
                << " render   Triangles " << (asset.indexCount / 3)
                << "   Joints " << asset.jointCount << "\n"
-               << "Body preset: " << bodyParams.preset << "   seed " << bodyParams.seed
+               << "Body preset: " << state.body.preset;
+            if (!state.body.blend.empty())
+            {
+                ss << " (blend";
+                for (size_t i = 0; i < state.body.blend.size(); ++i)
+                    ss << (i ? "," : " ") << state.body.blend[i].first << ":" << state.body.blend[i].second;
+                ss << ")";
+            }
+            ss << "   seed " << state.body.seed
                << "   active identity " << countActive(id) << "/"
                << humansculpt::MhrAsset::IdentityShapes << "   expression "
                << countActive(ex) << "/" << humansculpt::MhrAsset::ExpressionShapes << "\n"
+               << "Face: " << state.face.preset << "   expression: " << state.expressionPreset << "\n"
                << "Slider " << (sel + 1) << "/" << defs.size() << " [" << sd.group << "] "
                << sd.label << ": " << std::fixed << std::setprecision(0) << value
                << (sd.id == "height" ? " cm" : "") << "  (" << sd.minValue << ".." << sd.maxValue << ")\n"
-               << "  ["; 
+               << "  [";
             for (int i = 0; i < 24; ++i) ss << (i < fill ? '#' : '-');
             ss << "]\n" << std::fixed << std::setprecision(2)
                << "Deform: last " << deformer->getLastUpdateMs() << " ms, avg "
@@ -933,6 +1513,59 @@ int main(int argc, char** argv)
                << "Bounds: " << formatBounds(bb) << "\n"
                << "Project: " << (projectPath.empty() ? std::string("none") : projectPath) << "\n"
                << "Keys: Up/Down select | Left/Right adjust (Shift x5) | 0 reset | 1-6 presets | N random\n"
+               << "      Tab: Face mode | Ctrl+Z/Y undo/redo | R view | Esc quit";
+        }
+        else
+        {
+            const std::vector<humansculpt::FaceSliderDef>& defs = humansculpt::faceSliderDefs();
+            int sel = std::max(0, std::min((int)defs.size() - 1, state.face.selected));
+            const humansculpt::FaceSliderDef& sd = defs[(size_t)sel];
+            float value = (sel < (int)state.face.values.size()) ? state.face.values[(size_t)sel] : 0.0f;
+            float frac = (sd.maxValue > sd.minValue) ? (value - sd.minValue) / (sd.maxValue - sd.minValue) : 0.0f;
+            frac = std::max(0.0f, std::min(1.0f, frac));
+            int fill = (int)std::floor(frac * 24.0f + 0.5f);
+            const std::vector<humansculpt::FaceLandmarkDef>& lms = humansculpt::faceLandmarks();
+            int lmCount = (int)lms.size();
+            int lmIdx = (lmCount > 0) ? std::max(0, std::min(lmCount - 1, selectedLandmark)) : 0;
+            bool pinned = lmIdx < (int)state.sculpt.pinned.size() && state.sculpt.pinned[(size_t)lmIdx] != 0;
+            osg::Vec3 offM = (lmIdx < (int)state.sculpt.landmarkOffsetsM.size())
+                           ? state.sculpt.landmarkOffsetsM[(size_t)lmIdx] : osg::Vec3();
+            ss << "Game_HumanSculpt  |  Meta Momentum Human Rig v1.2.2 (LOD0)  |  M3 Face\n"
+               << "Face preset: " << state.face.preset;
+            if (!state.face.blend.empty())
+            {
+                ss << " (blend";
+                for (size_t i = 0; i < state.face.blend.size(); ++i)
+                    ss << (i ? "," : " ") << state.face.blend[i].first << ":" << state.face.blend[i].second;
+                ss << ")";
+            }
+            ss << "   expression: " << state.expressionPreset << "   active identity "
+               << countActive(id) << "/" << humansculpt::MhrAsset::IdentityShapes << "\n"
+               << "Slider " << (sel + 1) << "/" << defs.size() << " [" << sd.group << "] "
+               << sd.label << ": " << std::fixed << std::setprecision(0) << value
+               << "  (" << sd.minValue << ".." << sd.maxValue << ")\n"
+               << "  [";
+            for (int i = 0; i < 24; ++i) ss << (i < fill ? '#' : '-');
+            ss << "]\n";
+            if (lmCount > 0)
+            {
+                const humansculpt::FaceLandmarkDef& lm = lms[(size_t)lmIdx];
+                ss << "Landmark " << (lmIdx + 1) << "/" << lmCount << " " << lm.label
+                   << (pinned ? " [PINNED]" : "") << " offset(" << std::fixed << std::setprecision(1)
+                   << offM.x() * 1000.0f << "," << offM.y() * 1000.0f << "," << offM.z() * 1000.0f
+                   << ")mm\n";
+            }
+            ss << "Sculpt: symmetry " << (state.sculpt.symmetry ? "ON" : "OFF")
+               << " | markers " << (showLandmarks ? "ON" : "OFF")
+               << " | smoothing " << std::fixed << std::setprecision(2) << state.sculpt.smoothing
+               << " | precision " << state.sculpt.precisionEdits.size() << "\n"
+               << "Deform: last " << deformer->getLastUpdateMs() << " ms, avg "
+               << deformer->getAverageUpdateMs() << " ms, updates " << deformer->getUpdateCount()
+               << " | bounds " << formatBounds(bb) << "\n"
+               << "Project: " << (projectPath.empty() ? std::string("none") : projectPath) << "\n"
+               << "Keys: Up/Down slider | Left/Right adjust (Shift x5) | 1-6 face presets | V expression\n"
+               << "      Drag marker: mouse | L next landmark | P pin | O symmetry | C clear sculpt\n"
+               << "      A/D X  W/S Y  Q/E Z landmark (Shift x5) | F frame face | M markers | Tab body\n"
                << "      Ctrl+Z/Y undo/redo | R view | Esc quit";
         }
         infoText->setText(ss.str(), osgText::String::ENCODING_UTF8);
@@ -956,49 +1589,187 @@ int main(int argc, char** argv)
                    << " ms, bounds " << formatBounds(bb) << std::endl;
     };
 
-    std::vector<humansculpt::BodyParameters> undoStack, redoStack;
-    auto applyBodyState = [&]()
+    std::vector<humansculpt::ProjectState> undoStack, redoStack;
+    auto expressionWeights = [&]()
     {
-        deformer->setBodyParameters(bodyParams);
+        std::vector<float> w(humansculpt::MhrAsset::ExpressionShapes, 0.0f);
+        const humansculpt::FaceExpressionDef* def = humansculpt::findFaceExpression(state.expressionPreset);
+        if (def) w = def->weights;
+        return w;
+    };
+    auto applyState = [&]()
+    {
+        deformer->setBodyParameters(state.body);
+        deformer->setFaceState(state.face, state.sculpt);
+        deformer->setExpression(expressionWeights());
         deformer->recompute();
         if (!player->updateBindPose(deformer->getRestJointBindings(), deformer->getInverseBindPoses()))
             OSG_WARN << "[HumanSculpt] updateBindPose() failed." << std::endl;
         refreshHud();
-        const std::vector<humansculpt::BodySliderDef>& defs =
-            humansculpt::BodyParameters::definitions();
-        int sel = std::max(0, std::min((int)defs.size() - 1, bodyParams.selected));
+        updateLandmarkOverlay();
         osg::BoundingBox bb = deformer->computeBounds();
-        OSG_NOTICE << "[HumanSculpt] Body preset=" << bodyParams.preset
-                   << " seed=" << bodyParams.seed << " selected=" << defs[(size_t)sel].id
-                   << "=" << bodyParams.values[(size_t)sel] << " height="
-                   << std::fixed << std::setprecision(3) << (bb.yMax() - bb.yMin())
-                   << " m floor=" << bb.yMin() << " update=" << deformer->getLastUpdateMs()
+        int offsetCount = 0;
+        for (size_t i = 0; i < state.sculpt.landmarkOffsetsM.size(); ++i)
+            if (state.sculpt.landmarkOffsetsM[i].length2() > 1e-14f) ++offsetCount;
+        OSG_NOTICE << "[HumanSculpt] State body=" << state.body.preset
+                   << " face=" << state.face.preset << " expression=" << state.expressionPreset
+                   << " landmarkOffsets=" << offsetCount
+                   << " precision=" << state.sculpt.precisionEdits.size()
+                   << " height=" << std::fixed << std::setprecision(3)
+                   << (bb.yMax() - bb.yMin()) << " m update=" << deformer->getLastUpdateMs()
                    << " ms bounds=" << formatBounds(bb) << std::endl;
     };
-    auto commitBody = [&](const humansculpt::BodyParameters& next)
+    auto commitState = [&](const humansculpt::ProjectState& next)
     {
-        if (!bodyParams.sameValues(next))
+        if (!state.sameDocument(next))
         {
-            undoStack.push_back(bodyParams);
+            undoStack.push_back(state);
             if (undoStack.size() > 100) undoStack.erase(undoStack.begin());
             redoStack.clear();
         }
-        bodyParams = next;
-        applyBodyState();
+        state = next;
+        applyState();
     };
-    auto undoBody = [&]()
+    auto undoState = [&]()
     {
         if (undoStack.empty()) return;
-        redoStack.push_back(bodyParams);
-        bodyParams = undoStack.back(); undoStack.pop_back();
-        applyBodyState();
+        redoStack.push_back(state);
+        state = undoStack.back(); undoStack.pop_back();
+        applyState();
     };
-    auto redoBody = [&]()
+    auto redoState = [&]()
     {
         if (redoStack.empty()) return;
-        undoStack.push_back(bodyParams);
-        bodyParams = redoStack.back(); redoStack.pop_back();
-        applyBodyState();
+        undoStack.push_back(state);
+        state = redoStack.back(); redoStack.pop_back();
+        applyState();
+    };
+
+    // Landmark dragging via mouse (screen-plane projection) and keyboard.
+    bool landmarkDragActive = false, landmarkDragUndoPushed = false;
+    int dragLandmarkIndex = -1;
+    osg::Vec3 dragPlanePoint, dragPlaneNormal, dragStartHit, dragStartOffset;
+    osg::Matrix dragHeadInv = osg::Matrix::identity();
+
+    auto makeViewRay = [](osgViewer::View* view, double x, double y,
+                          osg::Vec3& origin, osg::Vec3& dir) -> bool
+    {
+        osg::Camera* cam = view ? view->getCamera() : NULL;
+        osg::Viewport* vp = cam ? cam->getViewport() : NULL;
+        if (!cam || !vp || vp->width() <= 0.0 || vp->height() <= 0.0) return false;
+        double nx = 2.0 * (x - vp->x()) / vp->width() - 1.0;
+        double ny = 2.0 * (y - vp->y()) / vp->height() - 1.0;
+        osg::Matrixd inv = osg::Matrixd::inverse(
+            cam->getViewMatrix() * cam->getProjectionMatrix());
+        osg::Vec4d nearP = osg::Vec4d(nx, ny, -1.0, 1.0) * inv;
+        osg::Vec4d farP = osg::Vec4d(nx, ny, 1.0, 1.0) * inv;
+        if (std::fabs(nearP.w()) < 1e-9 || std::fabs(farP.w()) < 1e-9) return false;
+        osg::Vec3d a(nearP.x() / nearP.w(), nearP.y() / nearP.w(), nearP.z() / nearP.w());
+        osg::Vec3d b(farP.x() / farP.w(), farP.y() / farP.w(), farP.z() / farP.w());
+        origin.set((float)a.x(), (float)a.y(), (float)a.z());
+        dir.set((float)(b.x() - a.x()), (float)(b.y() - a.y()), (float)(b.z() - a.z()));
+        dir.normalize();
+        return true;
+    };
+    auto rayPlane = [](const osg::Vec3& origin, const osg::Vec3& dir,
+                       const osg::Vec3& point, const osg::Vec3& normal, osg::Vec3& hit) -> bool
+    {
+        float denom = dir * normal;
+        if (std::fabs(denom) < 1e-8f) return false;
+        float t = ((point - origin) * normal) / denom;
+        hit = origin + dir * t;
+        return true;
+    };
+    auto pickLandmark = [&](float x, float y, osgViewer::View* view) -> int
+    {
+        if (legacyMorph || uiMode != 1 || !showLandmarks) return -1;
+        const std::vector<humansculpt::FaceLandmarkDef>& lms = humansculpt::faceLandmarks();
+        osg::Camera* cam = view ? view->getCamera() : NULL;
+        osg::Viewport* vp = cam ? cam->getViewport() : NULL;
+        if (!cam || !vp || lms.empty()) return -1;
+        const std::vector<osg::Vec3>& pos = deformer->getDeformedUniquePositions();
+        osg::Matrix viewProj = cam->getViewMatrix() * cam->getProjectionMatrix();
+        osg::Matrix window = vp->computeWindowMatrix();
+        float threshold = std::max(10.0f, (float)vp->height() / 55.0f);
+        float best = threshold * threshold; int bestIndex = -1;
+        for (size_t i = 0; i < lms.size(); ++i)
+        {
+            int v = lms[i].vertex;
+            if (v < 0 || v >= (int)pos.size()) continue;
+            const osg::Vec3& p = pos[(size_t)v];
+            osg::Vec4 clip = osg::Vec4(p.x(), p.y(), p.z(), 1.0f) * viewProj;
+            if (clip.w() <= 1e-6f) continue;
+            osg::Vec4 win = osg::Vec4(clip.x() / clip.w(), clip.y() / clip.w(),
+                                      clip.z() / clip.w(), 1.0f) * window;
+            float dx = (float)win.x() - x, dy = (float)win.y() - y;
+            float d2 = dx * dx + dy * dy;
+            if (d2 < best) { best = d2; bestIndex = (int)i; }
+        }
+        return bestIndex;
+    };
+    auto landmarkDrag = [&](int index, float x, float y, osgViewer::View* view, int phase)
+    {
+        if (legacyMorph || uiMode != 1) return;
+        const std::vector<humansculpt::FaceLandmarkDef>& lms = humansculpt::faceLandmarks();
+        if (index < 0 || index >= (int)lms.size()) return;
+        if (phase == 0)
+        {
+            selectedLandmark = index;
+            refreshHud(); updateLandmarkOverlay();
+            if (index < (int)state.sculpt.pinned.size() && state.sculpt.pinned[(size_t)index]) return;
+            osg::Vec3 origin, dir;
+            if (!makeViewRay(view, x, y, origin, dir)) return;
+            const std::vector<osg::Vec3>& pos = deformer->getDeformedUniquePositions();
+            int v = lms[(size_t)index].vertex;
+            osg::Vec3 landmarkWorld = (v >= 0 && v < (int)pos.size()) ? pos[(size_t)v] : osg::Vec3();
+            dragPlanePoint = landmarkWorld; dragPlaneNormal = dir;
+            if (!rayPlane(origin, dir, dragPlanePoint, dragPlaneNormal, dragStartHit))
+                dragStartHit = landmarkWorld;
+            state.sculpt.ensureSize();
+            dragStartOffset = (index < (int)state.sculpt.landmarkOffsetsM.size())
+                            ? state.sculpt.landmarkOffsetsM[(size_t)index] : osg::Vec3();
+            dragHeadInv = osg::Matrix::inverse(deformer->getHeadDeformDelta());
+            dragHeadInv.setTrans(0.0f, 0.0f, 0.0f); // vector delta: linear part only
+            dragLandmarkIndex = index;
+            landmarkDragActive = true;
+            landmarkDragUndoPushed = false;
+        }
+        else if (phase == 1 && landmarkDragActive && dragLandmarkIndex >= 0)
+        {
+            if (dragLandmarkIndex < (int)state.sculpt.pinned.size() &&
+                state.sculpt.pinned[(size_t)dragLandmarkIndex]) return;
+            osg::Vec3 origin, dir, hit;
+            if (!makeViewRay(view, x, y, origin, dir)) return;
+            if (!rayPlane(origin, dir, dragPlanePoint, dragPlaneNormal, hit)) return;
+            osg::Vec3 worldDelta = hit - dragStartHit;
+            osg::Vec3 baseDelta = worldDelta * dragHeadInv;
+            osg::Vec3 newOffset = dragStartOffset + baseDelta;
+            int mirror = state.sculpt.mirrorOf(dragLandmarkIndex);
+            if (state.sculpt.symmetry && mirror == dragLandmarkIndex) newOffset.x() = 0.0f;
+            osg::Vec3 cur = state.sculpt.landmarkOffsetsM[(size_t)dragLandmarkIndex];
+            if ((newOffset - cur).length2() < 1e-12f) return;
+            humansculpt::ProjectState next = state;
+            next.sculpt.ensureSize();
+            next.sculpt.landmarkOffsetsM[(size_t)dragLandmarkIndex] = newOffset;
+            if (next.sculpt.symmetry && mirror != dragLandmarkIndex &&
+                mirror >= 0 && mirror < (int)next.sculpt.landmarkOffsetsM.size() &&
+                !(mirror < (int)next.sculpt.pinned.size() && next.sculpt.pinned[(size_t)mirror]))
+                next.sculpt.landmarkOffsetsM[(size_t)mirror] =
+                    osg::Vec3(-newOffset.x(), newOffset.y(), newOffset.z());
+            if (!landmarkDragUndoPushed)
+            {
+                undoStack.push_back(state);
+                if (undoStack.size() > 100) undoStack.erase(undoStack.begin());
+                redoStack.clear();
+                landmarkDragUndoPushed = true;
+            }
+            state = next;
+            applyState();
+        }
+        else if (phase == 2)
+        {
+            landmarkDragActive = false; dragLandmarkIndex = -1; landmarkDragUndoPushed = false;
+        }
     };
 
     if (legacyMorph)
@@ -1013,63 +1784,219 @@ int main(int argc, char** argv)
     }
     else
     {
-        viewer.addEventHandler(new BodyKeyHandler([&](int cmd, int arg)
+        viewer.addEventHandler(new LandmarkMouseHandler(
+            [&](float x, float y, osgViewer::View* v) { return pickLandmark(x, y, v); },
+            [&](int idx, float x, float y, osgViewer::View* v, int phase)
+            { landmarkDrag(idx, x, y, v, phase); }));
+
+        viewer.addEventHandler(new RawKeyHandler([&](int key, int mods) -> bool
         {
-            const std::vector<humansculpt::BodySliderDef>& defs =
-                humansculpt::BodyParameters::definitions();
-            const std::vector<std::string>& names = humansculpt::BodyParameters::presetNames();
-            if (cmd == BODY_CMD_SELECT)
+            bool ctrl = (mods & osgGA::GUIEventAdapter::MODKEY_CTRL) != 0;
+            bool shift = (mods & osgGA::GUIEventAdapter::MODKEY_SHIFT) != 0;
+            if (ctrl && (key == 'z' || key == 'Z' || key == 26)) { undoState(); return true; }
+            if (ctrl && (key == 'y' || key == 'Y' || key == 25)) { redoState(); return true; }
+            if (key == osgGA::GUIEventAdapter::KEY_Tab)
             {
-                int n = (int)defs.size();
-                int sel = (bodyParams.selected + arg) % n;
-                if (sel < 0) sel += n;
-                bodyParams.selected = sel;
-                refreshHud();
+                uiMode = (uiMode == 0) ? 1 : 0;
+                refreshHud(); updateLandmarkOverlay();
+                return true;
             }
-            else if (cmd == BODY_CMD_ADJUST)
+            if (uiMode == 0)
             {
-                int sel = std::max(0, std::min((int)defs.size() - 1, bodyParams.selected));
-                humansculpt::BodyParameters next = bodyParams;
-                float value = bodyParams.values[(size_t)sel] + defs[(size_t)sel].step * arg;
-                next.setValue(sel, value); next.preset = "custom";
-                commitBody(next);
-            }
-            else if (cmd == BODY_CMD_RESET)
-            {
-                humansculpt::BodyParameters next = bodyParams;
-                next.reset(); next.seed = bodyParams.seed; next.selected = bodyParams.selected;
-                commitBody(next);
-            }
-            else if (cmd == BODY_CMD_PRESET)
-            {
-                if (arg >= 0 && arg < (int)names.size())
+                const std::vector<humansculpt::BodySliderDef>& defs =
+                    humansculpt::BodyParameters::definitions();
+                if (key == osgGA::GUIEventAdapter::KEY_Up || key == osgGA::GUIEventAdapter::KEY_Down)
                 {
-                    humansculpt::BodyParameters next = bodyParams;
-                    if (next.applyPreset(names[(size_t)arg]))
+                    int n = (int)defs.size(); if (n <= 0) return true;
+                    int delta = (key == osgGA::GUIEventAdapter::KEY_Up) ? -1 : 1;
+                    int sel = (state.body.selected + delta) % n; if (sel < 0) sel += n;
+                    state.body.selected = sel; refreshHud(); return true;
+                }
+                if (key == osgGA::GUIEventAdapter::KEY_Left || key == osgGA::GUIEventAdapter::KEY_Right)
+                {
+                    int n = (int)defs.size(); if (n <= 0) return true;
+                    int sel = std::max(0, std::min(n - 1, state.body.selected));
+                    int step = (key == osgGA::GUIEventAdapter::KEY_Left) ? -1 : 1;
+                    if (shift) step *= 5;
+                    humansculpt::ProjectState next = state;
+                    next.body.setValue(sel, state.body.values[(size_t)sel] + defs[(size_t)sel].step * step);
+                    next.body.preset = "custom"; next.body.blend.clear();
+                    commitState(next); return true;
+                }
+                if (key == '0')
+                {
+                    humansculpt::ProjectState next = state;
+                    next.body.reset(); next.body.seed = state.body.seed;
+                    next.body.selected = state.body.selected;
+                    commitState(next); return true;
+                }
+                if (key >= '1' && key <= '6')
+                {
+                    const std::vector<std::string>& names = humansculpt::BodyParameters::presetNames();
+                    int idx = key - '1';
+                    if (idx >= 0 && idx < (int)names.size())
                     {
-                        next.seed = bodyParams.seed; next.selected = bodyParams.selected;
-                        commitBody(next);
+                        humansculpt::ProjectState next = state;
+                        if (next.body.applyPreset(names[(size_t)idx]))
+                        {
+                            next.body.seed = state.body.seed; next.body.selected = state.body.selected;
+                            commitState(next);
+                        }
+                    }
+                    return true;
+                }
+                if (key == 'n' || key == 'N')
+                {
+                    unsigned int newSeed = (state.body.seed + 1u) & 0x7FFFFFFFu;
+                    if (newSeed == 0) newSeed = 1;
+                    humansculpt::ProjectState next = state;
+                    randomizeBody(next.body, newSeed);
+                    next.body.selected = state.body.selected; next.body.seed = newSeed;
+                    commitState(next); return true;
+                }
+                return false;
+            }
+
+            // Face mode
+            const std::vector<humansculpt::FaceSliderDef>& fdefs = humansculpt::faceSliderDefs();
+            const std::vector<humansculpt::FaceLandmarkDef>& lms = humansculpt::faceLandmarks();
+            if (key == osgGA::GUIEventAdapter::KEY_Up || key == osgGA::GUIEventAdapter::KEY_Down)
+            {
+                int n = (int)fdefs.size(); if (n <= 0) return true;
+                int delta = (key == osgGA::GUIEventAdapter::KEY_Up) ? -1 : 1;
+                int sel = (state.face.selected + delta) % n; if (sel < 0) sel += n;
+                state.face.selected = sel; refreshHud(); return true;
+            }
+            if (key == osgGA::GUIEventAdapter::KEY_Left || key == osgGA::GUIEventAdapter::KEY_Right)
+            {
+                int n = (int)fdefs.size(); if (n <= 0) return true;
+                int sel = std::max(0, std::min(n - 1, state.face.selected));
+                int step = (key == osgGA::GUIEventAdapter::KEY_Left) ? -1 : 1;
+                if (shift) step *= 5;
+                humansculpt::ProjectState next = state;
+                next.face.setValue(sel, state.face.values[(size_t)sel] + fdefs[(size_t)sel].step * step);
+                next.face.preset = "custom"; next.face.blend.clear();
+                commitState(next); return true;
+            }
+            if (key == '0')
+            {
+                humansculpt::ProjectState next = state;
+                next.face.reset(); next.face.selected = state.face.selected;
+                next.sculpt.clearAll(); next.expressionPreset = "neutral";
+                commitState(next); return true;
+            }
+            if (key >= '1' && key <= '6')
+            {
+                const std::vector<std::string>& names = humansculpt::facePresetNames();
+                int idx = key - '1';
+                if (idx >= 0 && idx < (int)names.size())
+                {
+                    humansculpt::ProjectState next = state;
+                    if (next.face.applyPreset(names[(size_t)idx]))
+                    {
+                        next.face.selected = state.face.selected;
+                        commitState(next);
                     }
                 }
+                return true;
             }
-            else if (cmd == BODY_CMD_RANDOM)
+            if (key == 'v' || key == 'V')
             {
-                unsigned int newSeed = (bodyParams.seed + 1u) & 0x7FFFFFFFu;
-                if (newSeed == 0) newSeed = 1;
-                humansculpt::BodyParameters next = bodyParams;
-                randomizeBody(next, newSeed);
-                next.selected = bodyParams.selected; next.seed = newSeed;
-                commitBody(next);
+                const std::vector<humansculpt::FaceExpressionDef>& exprs =
+                    humansculpt::faceExpressionDefs();
+                if (!exprs.empty())
+                {
+                    int cur = 0;
+                    for (size_t i = 0; i < exprs.size(); ++i)
+                        if (exprs[i].id == state.expressionPreset) { cur = (int)i; break; }
+                    int nextIdx = (cur + (shift ? (int)exprs.size() - 1 : 1)) % (int)exprs.size();
+                    humansculpt::ProjectState next = state;
+                    next.expressionPreset = exprs[(size_t)nextIdx].id;
+                    commitState(next);
+                }
+                return true;
             }
-            else if (cmd == BODY_CMD_UNDO) undoBody();
-            else if (cmd == BODY_CMD_REDO) redoBody();
+            if (key == 'l' || key == 'L')
+            {
+                if (!lms.empty())
+                {
+                    selectedLandmark = (selectedLandmark + 1) % (int)lms.size();
+                    refreshHud(); updateLandmarkOverlay();
+                }
+                return true;
+            }
+            if (key == 'm' || key == 'M')
+            {
+                showLandmarks = !showLandmarks; refreshHud(); updateLandmarkOverlay(); return true;
+            }
+            if (key == 'p' || key == 'P')
+            {
+                if (!lms.empty())
+                {
+                    state.sculpt.ensureSize();
+                    int idx = std::max(0, std::min((int)lms.size() - 1, selectedLandmark));
+                    humansculpt::ProjectState next = state;
+                    next.sculpt.ensureSize();
+                    bool newState = !(next.sculpt.pinned[(size_t)idx] != 0);
+                    next.sculpt.pinned[(size_t)idx] = newState ? 1 : 0;
+                    int mirror = next.sculpt.mirrorOf(idx);
+                    if (next.sculpt.symmetry && mirror != idx && mirror >= 0 && mirror < (int)lms.size())
+                        next.sculpt.pinned[(size_t)mirror] = newState ? 1 : 0;
+                    commitState(next);
+                }
+                return true;
+            }
+            if (key == 'o' || key == 'O')
+            {
+                humansculpt::ProjectState next = state;
+                next.sculpt.symmetry = !state.sculpt.symmetry;
+                commitState(next); return true;
+            }
+            if (key == 'c' || key == 'C')
+            {
+                humansculpt::ProjectState next = state;
+                next.sculpt.clearAll();
+                commitState(next); return true;
+            }
+            if (key == 'f' || key == 'F')
+            {
+                frameFaceCamera();
+                return true;
+            }
+            // Keyboard landmark nudges in base space (A/D X, W/S Y, Q/E Z).
+            {
+                osg::Vec3 delta(0.0f, 0.0f, 0.0f);
+                float step = 0.002f * (shift ? 5.0f : 1.0f);
+                if (key == 'a' || key == 'A') delta.x() = -step;
+                else if (key == 'd' || key == 'D') delta.x() = step;
+                else if (key == 'w' || key == 'W') delta.y() = step;
+                else if (key == 's' || key == 'S') delta.y() = -step;
+                else if (key == 'q' || key == 'Q') delta.z() = -step;
+                else if (key == 'e' || key == 'E') delta.z() = step;
+                if (delta.length2() > 0.0f && !lms.empty())
+                {
+                    int idx = std::max(0, std::min((int)lms.size() - 1, selectedLandmark));
+                    state.sculpt.ensureSize();
+                    if (idx < (int)state.sculpt.pinned.size() && state.sculpt.pinned[(size_t)idx])
+                        return true;
+                    humansculpt::ProjectState next = state;
+                    next.sculpt.ensureSize();
+                    next.sculpt.addLandmarkOffset(idx, delta, next.sculpt.symmetry);
+                    commitState(next);
+                    return true;
+                }
+            }
+            return false;
         }));
-        applyBodyState();
+        if (uiMode == 1) frameFaceCamera();
+        applyState();
     }
     if (infoText && !noHud) refreshHud();
+    if (!legacyMorph) updateLandmarkOverlay();
 
     while (!viewer.done())
     {
+        if (!legacyMorph) updateLandmarkOverlay();
         if (showSkeleton && skeletonRoot.valid())
             player->applyTransforms(*skeletonRoot, true, true, jointShape.get(), 0);
         viewer.frame();
@@ -1081,7 +2008,7 @@ int main(int argc, char** argv)
         std::filesystem::path p(projectPath);
         if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
         std::string saveError;
-        if (bodyParams.saveProject(projectPath, &saveError))
+        if (humansculpt::saveProjectState(projectPath, state, &saveError))
             OSG_NOTICE << "[HumanSculpt] Project saved: " << projectPath << std::endl;
         else OSG_WARN << "[HumanSculpt] " << saveError << std::endl;
     }
