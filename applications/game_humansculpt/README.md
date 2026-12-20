@@ -3,7 +3,8 @@
 Starter application for the osgVerse procedural character / face-sculpting
 workflow, built on Meta's **Momentum Human Rig (MHR) v1.2.2** (Apache-2.0).
 
-Current scope (M0 + M1 + M2 + M3 + M4 core):
+Current scope (M0 + M1 + M2 + M3 + M4 core + M5 pose correctives / ImGui UI /
+compressed textures):
 
 - loads `assets/models/Characters/mhr/mhr_base_v1.mhrc`, a compact custom
   format (7,649,678 bytes = 7.30 MiB) containing the MHR LOD0 base mesh, UVs,
@@ -79,9 +80,35 @@ Current scope (M0 + M1 + M2 + M3 + M4 core):
     inverse bind matrices, 4-influence 16-bit joints/float weights, UVs and a
     PBR material), OBJ+MTL, OSGB/OSGT, and project JSON v2;
   - not yet included in GLB: sparse morph targets and animation clips (the GLB
-    contains the current static pose/skeleton); pose correctives/LOD/texture
-    packs remain optional follow-ups;
-- displays the character + ground grid + HUD in a Y-up viewport;
+    contains the current static pose/skeleton);
+- **M5 pose correctives, ImGui UI and compressed material textures**:
+  - `mhr_correctives_v1.mhrp` (7,532,316 bytes = 7.18 MiB) packs the official
+    3000 hidden pose-corrective ReLU units / 2184 non-zero components / 91
+    shared vertex supports using 7-bit quantized offsets and xz compression
+    (verified max quantization error 0.0695 mm); `MhrPoseCorrectives` evaluates
+    offsets from 125 joints x 6D rotation features in ~3-4 ms, and
+    `MhrMorphDeformer` adds them after body/face/skeleton deformation only when
+    local joint rotations change (rest pose stays neutral). Enabled by default;
+    `--correctives <file>`, `--pose-correctives <on|off>`, `--verify-correctives`;
+  - `SculptUI` implements the `osgVerse::ImGuiContentHandler` panel on the left
+    (`Game_HumanSculpt` window): Body (preset/random, 55 grouped sliders), Face
+    (preset/expression, landmarks, symmetry/smoothing, 36 sliders), Animation
+    (clip, play/pause, seek, speed, root motion, pose-correctives toggle and
+    timing), Appearance (clay/textured/wireframe, texture list) and Export
+    (prefix/formats/export/save project). `--no-imgui` restores the legacy HUD
+    + keyboard workflow; `--hud` keeps the HUD next to the panel;
+    `--ui-font <file>` loads a font;
+  - compressed procedural PBR textures under
+    `assets/models/Characters/mhr/textures/` (5 WebP files, 372,826 bytes =
+    0.36 MiB, decoded through `osgdb_verse_webp`): `skin_albedo.webp`,
+    `skin_normal.webp`, `skin_orm.webp` (1024x1024) and `eye_albedo.webp` /
+    `teeth_albedo.webp` (512x256 / 512x512). `MhrMaterialLibrary` provides an
+    inline skin PBR program (albedo + screen-space tangent normal map + ORM
+    ambient occlusion/roughness/metallic + wrap lighting); MHR LOD0 is a single
+    body mesh so the eye/teeth maps are loaded and ready but not assigned to
+    separate geometry. `--render-mode <clay|textured|wireframe>`,
+    `--texture-dir <dir>`, `--verify-materials`;
+- displays the character + ground grid + HUD (or ImGui panel) in a Y-up viewport;
 - optional `--skeleton` draws the PlayerAnimation skeleton via
   `applyTransforms()`.
 
@@ -113,6 +140,13 @@ Animation options: `--animation <Climbing|Dying|Kneeling|Taunt|WalkStrafeLeft>`,
 time for deterministic review), `--animation-speed <f>`,
 `--animation-root-motion` (keep horizontal root motion; default in-place),
 `--anim-dir <dir>` (or env `HUMANSCULPT_ANIM_DIR`), `--verify-animation`.
+
+Pose-corrective options: `--correctives <file>`,
+`--pose-correctives <on|off>` (default `on`), `--verify-correctives`.
+
+UI / material options: `--no-imgui`, `--hud`, `--ui-font <path>`,
+`--render-mode <clay|textured|wireframe>` (default `textured` when the WebP
+textures are found), `--texture-dir <dir>`, `--verify-materials`.
 
 Export options: `--export <prefix> --export-formats "glb,obj,osgb,osgt,project"`
 (defaults to `glb,obj,osgb,project`); the prefix can be relative or absolute.
@@ -149,6 +183,8 @@ D:/Projects/osgVerse/verse-build/compat_x64/bin/osgVerse_Game_HumanSculpt.exe --
 D:/Projects/osgVerse/verse-build/compat_x64/bin/osgVerse_Game_HumanSculpt.exe --verify-body
 D:/Projects/osgVerse/verse-build/compat_x64/bin/osgVerse_Game_HumanSculpt.exe --verify-face
 D:/Projects/osgVerse/verse-build/compat_x64/bin/osgVerse_Game_HumanSculpt.exe --verify-animation
+D:/Projects/osgVerse/verse-build/compat_x64/bin/osgVerse_Game_HumanSculpt.exe --verify-correctives
+D:/Projects/osgVerse/verse-build/compat_x64/bin/osgVerse_Game_HumanSculpt.exe --verify-materials
 ```
 
 `--verify-morph` checks the 12-bit quantization bound (0.0086 mm vs 0.05 mm
@@ -172,6 +208,17 @@ finite model-space joint matrices at 0/25/50/75/100% of each clip, visible
 joint motion (> 0.05 m), zero horizontal root drift in in-place mode, and a
 separate root-motion case (`WalkStrafeLeft`, > 0.3 m horizontal displacement).
 
+`--verify-correctives` checks the packed archive header (3000 hidden / 2184
+non-zero / 91 supports / 53,136 sparse entries / 0.0695 mm quantization
+error), zero offsets for neutral features, 6D feature agreement between the
+direct Euler/quaternion path and the model-matrix round-trip path, and the
+test-pose golden samples (54,821 moved vertices, max 1.65 cm, gap < 0.005 cm,
+average evaluation ~3.4 ms).
+
+`--verify-materials` loads the five WebP textures, builds the skin/eye/teeth
+material state sets and the inline skin program, and checks the total texture
+size is below 1 MB (0.36 MiB).
+
 ## Data size measurement
 
 MHR v1.2.2 assets were tested from the official release:
@@ -184,12 +231,15 @@ MHR v1.2.2 assets were tested from the official release:
 | `lod0.npz` shape vectors (117) | 98.6 MB float32 |
 | `lod0.npz` pose correctives (3000) | ~2.5 GB float32 |
 | our compact `mhr_base_v1.mhrc` | **7,649,678 bytes (7.30 MiB)** |
+| our compact `mhr_correctives_v1.mhrp` | **7,532,316 bytes (7.18 MiB)** |
+| our procedural WebP textures (5 files) | **372,826 bytes (0.36 MiB)** |
 
-Because the compact render/sculpt base is below the 10 MB single-file limit,
-it lives in `assets/models/Characters/mhr/`. If later foundation data (pose
-correctives, extra LODs, textures) must be shipped, it is over the limit and
-should follow the `Game_Tidewater` / `Valdrada` first-launch downloader
-pattern instead of being committed.
+Because each compact derived asset is below the 10 MB single-file limit, the
+base archive, pose-correctives archive and textures live in
+`assets/models/Characters/mhr/`. Extra LODs (LOD1/2), FBX sources and future
+content packs would exceed the limit and should follow the
+`Game_Tidewater` / `Valdrada` first-launch downloader pattern instead of
+being committed.
 
 ## Packing
 
@@ -204,6 +254,23 @@ python applications/game_humansculpt/tools/pack_mhr.py \
 The payload is quantized (positions u16, UV u16, weights u16 top-4, shape
 vectors 12-bit signed with per-vector scale) and xz-compressed; the loader
 uses `osgVerse::decompressData()` from `readerwriter/Utilities.h`.
+
+`tools/pack_mhr_correctives.py` repacks the official pose correctives
+(`corrective_blendshapes_lod0.npz` + `corrective_activation.npz`, extracted
+from the release `assets.zip`) into `mhr_correctives_v1.mhrp`:
+
+```sh
+python applications/game_humansculpt/tools/pack_mhr_correctives.py \
+  --assets path/to/mhr/assets --out assets/models/Characters/mhr/mhr_correctives_v1.mhrp
+```
+
+`tools/generate_mhr_textures.py` deterministically generates the procedural
+WebP material textures (requires numpy + Pillow with WebP support):
+
+```sh
+python applications/game_humansculpt/tools/generate_mhr_textures.py \
+  --out assets/models/Characters/mhr/textures
+```
 
 ## Credits / licenses
 

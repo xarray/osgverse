@@ -4,7 +4,8 @@ SET(EXECUTABLE_FILES
     BodyParameters.cpp BodyParameters.h
     FaceParameters.cpp FaceParameters.h FaceSculpt.cpp FaceSculpt.h
     ProjectState.cpp ProjectState.h CharacterExport.cpp CharacterExport.h
-    MhrAnimation.cpp MhrAnimation.h
+    MhrAnimation.cpp MhrAnimation.h MhrCorrectives.cpp MhrCorrectives.h
+    MhrMaterials.cpp MhrMaterials.h SculptUI.cpp SculptUI.h
 )
 NEW_EXECUTABLE(${EXE_NAME} SHARED)
 SET_PROPERTY(TARGET ${EXE_NAME} PROPERTY FOLDER "APPLICATIONS")
@@ -44,14 +45,28 @@ ADD_CUSTOM_COMMAND(TARGET ${EXE_NAME} POST_BUILD
             "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_face_landmarks.json"
             "$<TARGET_FILE_DIR:${EXE_NAME}>/../models/Characters/mhr/mhr_face_landmarks.json"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_correctives_v1.mhrp"
+            "$<TARGET_FILE_DIR:${EXE_NAME}>/../models/Characters/mhr/mhr_correctives_v1.mhrp"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/HUMANOIT_NOTICE.md"
             "$<TARGET_FILE_DIR:${EXE_NAME}>/../models/Characters/mhr/HUMANOIT_NOTICE.md"
 )
+FOREACH(TEX skin_albedo.webp skin_normal.webp skin_orm.webp eye_albedo.webp teeth_albedo.webp)
+    ADD_CUSTOM_COMMAND(TARGET ${EXE_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_FILE_DIR:${EXE_NAME}>/../models/Characters/mhr/textures"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/textures/${TEX}"
+                "$<TARGET_FILE_DIR:${EXE_NAME}>/../models/Characters/mhr/textures/${TEX}")
+    INSTALL(FILES "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/textures/${TEX}"
+            DESTINATION "models/Characters/mhr/textures")
+ENDFOREACH()
 INSTALL(FILES
         "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_base_v1.mhrc"
         "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_body_params.json"
         "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_face_params.json"
         "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_face_landmarks.json"
+        "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/mhr_correctives_v1.mhrp"
         "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/LICENSE.txt"
         "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/NOTICE.md"
         "${CMAKE_CURRENT_SOURCE_DIR}/HUMANOIT_NOTICE.md"

@@ -512,7 +512,8 @@ namespace humansculpt
 
     MhrMorphDeformer::MhrMorphDeformer(const MhrAsset& asset)
         : _asset(&asset), _lastUpdateMs(0.0), _totalMs(0.0), _updates(0), _generation(1),
-          _dirty(false), _bodyEnabled(false), _bodyDataReady(false),
+          _dirty(false), _poseOffsetsEnabled(false), _poseScale(1.0f),
+          _bodyEnabled(false), _bodyDataReady(false),
           _faceEnabled(false), _faceEngine(asset), _headDeformDelta(osg::Matrix::identity())
     {
         _identity.assign(MhrAsset::IdentityShapes, 0.0f);
@@ -880,6 +881,7 @@ namespace humansculpt
         }
         float targetHeight = b.get("height") * 0.01f;
         float scale = (maxY > minY + 1e-5f) ? (targetHeight / (maxY - minY)) : 1.0f;
+        _poseScale = scale;
         float floorDy = -minY * scale;
         for (size_t i = 0; i < vCount; ++i)
         {
@@ -993,7 +995,14 @@ namespace humansculpt
             _faceEngine.applySculpt(_faceSculpt, _uniquePositions);
         }
         if (_bodyEnabled) applyBodySkeletonAndHeight();
-        else _headDeformDelta = osg::Matrix::identity();
+        else { _headDeformDelta = osg::Matrix::identity(); _poseScale = 1.0f; }
+        _baseUniquePositions = _uniquePositions;
+        if (_poseOffsetsEnabled && _poseOffsetsCm.size() == vCount)
+        {
+            const float offsetScale = 0.01f * _poseScale;
+            for (size_t i = 0; i < vCount; ++i)
+                _uniquePositions[i] += _poseOffsetsCm[i] * offsetScale;
+        }
         computeNormals();
         const size_t rCount = (size_t)a.renderVertexCount;
         _renderPositions.resize(rCount); _renderNormals.resize(rCount);
@@ -1008,6 +1017,59 @@ namespace humansculpt
         _totalMs += _lastUpdateMs; ++_updates;
         ++_generation;
         _dirty = false;
+    }
+
+    void MhrMorphDeformer::refreshPoseCorrectives()
+    {
+        const MhrAsset& a = *_asset;
+        const size_t vCount = (size_t)a.vertexCount;
+        if (_baseUniquePositions.size() != vCount)
+        { _dirty = true; return; }
+        osg::Timer_t t0 = osg::Timer::instance()->tick();
+        const bool apply = _poseOffsetsEnabled && _poseOffsetsCm.size() == vCount;
+        const float offsetScale = 0.01f * _poseScale;
+        for (size_t i = 0; i < vCount; ++i)
+        {
+            osg::Vec3 p = _baseUniquePositions[i];
+            if (apply) p += _poseOffsetsCm[i] * offsetScale;
+            _uniquePositions[i] = p;
+        }
+        computeNormals();
+        const size_t rCount = (size_t)a.renderVertexCount;
+        _renderPositions.resize(rCount); _renderNormals.resize(rCount);
+        for (size_t i = 0; i < rCount; ++i)
+        {
+            uint32_t bv = a.baseIndices[i];
+            _renderPositions[i] = _uniquePositions[bv];
+            _renderNormals[i] = _uniqueNormals[bv];
+        }
+        osg::Timer_t t1 = osg::Timer::instance()->tick();
+        _lastUpdateMs = osg::Timer::instance()->delta_m(t0, t1);
+        _totalMs += _lastUpdateMs; ++_updates;
+        ++_generation; _dirty = false;
+    }
+
+    void MhrMorphDeformer::setPoseCorrectiveOffsets(const std::vector<osg::Vec3>& offsetsCm, bool enabled)
+    {
+        const bool wasEnabled = _poseOffsetsEnabled;
+        _poseOffsetsCm = offsetsCm;
+        _poseOffsetsEnabled = enabled && offsetsCm.size() == (size_t)_asset->vertexCount;
+        if (_dirty || _baseUniquePositions.size() != (size_t)_asset->vertexCount)
+        {
+            if (_dirty) return;
+            _dirty = true; return;
+        }
+        if (!wasEnabled && !_poseOffsetsEnabled) return;
+        refreshPoseCorrectives();
+    }
+
+    void MhrMorphDeformer::clearPoseCorrectiveOffsets()
+    {
+        if (!_poseOffsetsEnabled && _poseOffsetsCm.empty()) return;
+        _poseOffsetsCm.clear();
+        _poseOffsetsEnabled = false;
+        if (!_dirty && _baseUniquePositions.size() == (size_t)_asset->vertexCount)
+            refreshPoseCorrectives();
     }
 
     void MhrMorphDeformer::modify(int meshIndex, float* positions, float* normals, int vertexCount)

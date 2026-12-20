@@ -124,6 +124,13 @@ namespace humansculpt
         /** Recompute unique/render deformed positions and normals immediately. */
         void recompute();
 
+        /** Optional MHR pose correctives: offsets are raw cm deltas evaluated
+            from the current joint rotations and added after body/face/skeleton
+            deformation (scaled by the height fit factor) before skinning. */
+        void setPoseCorrectiveOffsets(const std::vector<osg::Vec3>& offsetsCm, bool enabled);
+        void clearPoseCorrectiveOffsets();
+        bool hasPoseCorrectiveOffsets() const { return _poseOffsetsEnabled; }
+
         /** PlayerAnimation::MeshModifierFunc callback. Copies the current
             deformed render mesh into one OZZ submesh. */
         void modify(int meshIndex, float* positions, float* normals, int vertexCount);
@@ -143,11 +150,15 @@ namespace humansculpt
         void ensureBodyData();
         void applyBodySculpt();
         void applyBodySkeletonAndHeight();
+        void refreshPoseCorrectives();
         int findJoint(const char* name) const;
 
         const MhrAsset* _asset;
         std::vector<float> _identity, _expression, _scratch;
         std::vector<osg::Vec3> _uniquePositions, _uniqueNormals, _renderPositions, _renderNormals;
+        std::vector<osg::Vec3> _baseUniquePositions, _poseOffsetsCm;
+        bool _poseOffsetsEnabled;
+        float _poseScale;
         std::vector<uint32_t> _triUniqueIndices; // render index list -> unique vertices
         std::vector<std::vector<uint32_t>> _meshRenderVertices;
         std::vector<unsigned int> _meshAppliedGeneration;

@@ -21,17 +21,24 @@
 #include <readerwriter/Utilities.h>
 #include <modeling/Utilities.h>
 #include <ui/Utilities.h>
+#include <ui/ImGui.h>
+#include <3rdparty/imgui/imgui.h>
 #include <osgText/Text>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include "MhrAsset.h"
 #include "MhrAnimation.h"
+#include "MhrCorrectives.h"
+#include "MhrMaterials.h"
+#include "SculptUI.h"
 #include "ProjectState.h"
 #include "CharacterExport.h"
 
@@ -937,6 +944,119 @@ namespace
         return ok;
     }
 
+    bool verifyMhrCorrectives(const humansculpt::MhrAsset& asset, const std::string& file)
+    {
+        OSG_NOTICE << "[HumanSculpt] Verifying MHR pose correctives: " << file << std::endl;
+        humansculpt::MhrPoseCorrectives pc;
+        std::string err;
+        if (!pc.load(file, &err))
+        {
+            OSG_WARN << "[HumanSculpt] " << err << std::endl;
+            return false;
+        }
+        bool headerOk = (pc.getVertexCount() == asset.vertexCount && pc.getHiddenCount() == 3000 &&
+                         pc.getFeatureCount() == 750 && pc.getJointCount() == 125 &&
+                         pc.getSupportCount() == 91 && pc.getNonzeroComponents() == 2184 &&
+                         pc.getSparseEntryCount() == 53136 && pc.getQuantMaxErrorMm() < 0.08);
+        OSG_NOTICE << "[HumanSculpt] Correctives archive: hidden " << pc.getHiddenCount()
+                   << ", nonzero " << pc.getNonzeroComponents() << ", supports " << pc.getSupportCount()
+                   << ", sparse " << pc.getSparseEntryCount() << ", quant error "
+                   << std::fixed << std::setprecision(4) << pc.getQuantMaxErrorMm()
+                   << " mm, load " << std::setprecision(2) << pc.getLoadMs() << " ms -> "
+                   << (headerOk ? "PASS" : "FAIL") << std::endl;
+        bool ok = headerOk;
+
+        // Neutral features must produce no offsets.
+        std::vector<float> zero(750, 0.0f);
+        std::vector<osg::Vec3> offsets;
+        pc.evaluateFeatures(zero.data(), offsets);
+        double zeroMax = 0.0; bool finite = (offsets.size() == (size_t)asset.vertexCount);
+        for (size_t i = 0; finite && i < offsets.size(); ++i)
+        {
+            const osg::Vec3& o = offsets[i]; zeroMax = std::max(zeroMax, (double)o.length());
+            if (!std::isfinite(o.x()) || !std::isfinite(o.y()) || !std::isfinite(o.z())) finite = false;
+        }
+        bool neutralOk = finite && zeroMax < 1e-7;
+        OSG_NOTICE << "[HumanSculpt] Correctives neutral: max offset " << zeroMax << " cm -> "
+                   << (neutralOk ? "PASS" : "FAIL") << std::endl;
+        ok = ok && neutralOk;
+
+        // Deterministic test pose through direct Euler features and through quaternion path.
+        std::vector<float> euler; humansculpt::MhrPoseCorrectives::makeTestEulerAngles(125, euler);
+        std::vector<float> featEuler, featQuat, featModel;
+        humansculpt::MhrPoseCorrectives::buildFeaturesFromEuler(euler.data(), 125, featEuler);
+        std::vector<osg::Quat> local(asset.jointCount), pre = asset.jointPrerotations;
+        for (int j = 0; j < asset.jointCount; ++j)
+        {
+            osg::Quat q = (j >= 2 && j < 127)
+                        ? humansculpt::MhrPoseCorrectives::eulerXYZToQuat(
+                              euler[(size_t)(j - 2) * 3], euler[(size_t)(j - 2) * 3 + 1],
+                              euler[(size_t)(j - 2) * 3 + 2]) : osg::Quat();
+            local[(size_t)j] = pre[(size_t)j] * q;
+        }
+        pc.computeFeatures(local, pre, featQuat);
+        double featDiff = 0.0;
+        for (size_t i = 0; i < 750 && i < featEuler.size() && i < featQuat.size(); ++i)
+            featDiff = std::max(featDiff, (double)std::fabs(featEuler[i] - featQuat[i]));
+        bool featureOk = featDiff < 1e-4;
+        OSG_NOTICE << "[HumanSculpt] Correctives 6D feature path: max diff " << featDiff << " -> "
+                   << (featureOk ? "PASS" : "FAIL") << std::endl;
+        ok = ok && featureOk;
+
+        // Quaternion -> model space -> local rotations -> features round trip.
+        std::vector<osg::Matrix> models((size_t)asset.jointCount);
+        for (int j = 0; j < asset.jointCount; ++j)
+        {
+            osg::Matrix lm = osg::Matrix::rotate(local[(size_t)j])
+                           * osg::Matrix::translate(asset.jointOffsets[(size_t)j]);
+            int p = asset.parents[(size_t)j];
+            models[(size_t)j] = (p >= 0 && p < j) ? (lm * models[(size_t)p]) : lm;
+        }
+        std::vector<osg::Quat> extracted;
+        humansculpt::MhrPoseCorrectives::extractLocalRotations(models, asset.parents, extracted);
+        pc.computeFeatures(extracted, pre, featModel);
+        double modelDiff = 0.0;
+        for (size_t i = 0; i < 750 && i < featEuler.size() && i < featModel.size(); ++i)
+            modelDiff = std::max(modelDiff, (double)std::fabs(featEuler[i] - featModel[i]));
+        bool modelOk = modelDiff < 1e-3;
+        OSG_NOTICE << "[HumanSculpt] Correctives model-matrix path: max diff " << modelDiff << " -> "
+                   << (modelOk ? "PASS" : "FAIL") << std::endl;
+        ok = ok && modelOk;
+
+        std::vector<osg::Vec3> testOffsets;
+        pc.evaluateFeatures(featEuler.data(), testOffsets);
+        double maxMag = 0.0, maxGap = 0.0; int moved = 0;
+        finite = (testOffsets.size() == (size_t)asset.vertexCount);
+        for (size_t i = 0; finite && i < testOffsets.size(); ++i)
+        {
+            const osg::Vec3& o = testOffsets[i];
+            if (!std::isfinite(o.x()) || !std::isfinite(o.y()) || !std::isfinite(o.z())) finite = false;
+            double len = (double)o.length(); maxMag = std::max(maxMag, len);
+            if (len > 1e-4) ++moved;
+        }
+        std::vector<int> gv; std::vector<osg::Vec3> go;
+        if (pc.getVerifyOffsets(gv, go))
+        {
+            for (size_t i = 0; i < gv.size(); ++i)
+            {
+                if (gv[i] < 0 || gv[i] >= asset.vertexCount) { maxGap = 1e9; continue; }
+                maxGap = std::max(maxGap, (double)(testOffsets[(size_t)gv[i]] - go[i]).length());
+            }
+        }
+        else maxGap = 1e9;
+        bool evalOk = finite && moved > 5000 && maxMag > 0.001 && maxMag < 10.0 && maxGap < 0.005;
+        OSG_NOTICE << "[HumanSculpt] Correctives test pose: moved " << moved << " vertices, max "
+                   << std::fixed << std::setprecision(3) << maxMag << " cm, golden max gap "
+                   << std::setprecision(5) << maxGap << " cm, last eval " << pc.getLastEvalMs()
+                   << " ms -> " << (evalOk ? "PASS" : "FAIL") << std::endl;
+        ok = ok && evalOk;
+
+        for (int i = 0; i < 8; ++i) pc.evaluateFeatures(featEuler.data(), testOffsets);
+        OSG_NOTICE << "[HumanSculpt] Correctives timing: avg " << std::setprecision(2)
+                   << pc.getAverageEvalMs() << " ms (last " << pc.getLastEvalMs() << " ms)" << std::endl;
+        return ok;
+    }
+
     class RawKeyHandler : public osgGA::GUIEventHandler
     {
     public:
@@ -1226,6 +1346,9 @@ namespace
         virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
         {
             if (ea.getEventType() == osgGA::GUIEventAdapter::KEYDOWN &&
+                ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureKeyboard)
+                return false;
+            if (ea.getEventType() == osgGA::GUIEventAdapter::KEYDOWN &&
                 (ea.getKey() == 'r' || ea.getKey() == 'R'))
             {
                 if (_manipulator.valid())
@@ -1258,11 +1381,22 @@ int main(int argc, char** argv)
         argc, argv, osgVerse::defaultInitParameters());
     osg::setNotifyHandler(new osgVerse::ConsoleHandler);
     bool noHud = arguments.read("--no-hud");
+    bool noImgui = arguments.read("--no-imgui");
+    bool forceHud = arguments.read("--hud");
+    std::string uiFontArg; bool hasUiFont = arguments.read("--ui-font", uiFontArg);
     bool showSkeleton = arguments.read("--skeleton");
     bool verifyMorph = arguments.read("--verify-morph");
     bool verifyBody = arguments.read("--verify-body");
     bool verifyFace = arguments.read("--verify-face");
     bool verifyAnimation = arguments.read("--verify-animation");
+    bool verifyCorrectives = arguments.read("--verify-correctives");
+    bool verifyMaterials = arguments.read("--verify-materials");
+    std::string renderModeArg, textureDirArg;
+    bool hasRenderMode = arguments.read("--render-mode", renderModeArg);
+    bool hasTextureDir = arguments.read("--texture-dir", textureDirArg);
+    std::string correctivesFileArg, poseCorrectivesArg;
+    bool hasCorrectivesFile = arguments.read("--correctives", correctivesFileArg);
+    bool hasPoseCorrectivesArg = arguments.read("--pose-correctives", poseCorrectivesArg);
     std::string animationArg, animDirArg, animTimeArg, animSpeedArg;
     bool hasAnimTime = arguments.read("--animation-time", animTimeArg);
     bool hasAnimSpeed = arguments.read("--animation-speed", animSpeedArg);
@@ -1324,6 +1458,48 @@ int main(int argc, char** argv)
         OSG_NOTICE << "[HumanSculpt] Animation verification " << (ok ? "PASSED" : "FAILED") << std::endl;
         return ok ? 0 : 1;
     }
+    const std::string correctivesFile = hasCorrectivesFile ? correctivesFileArg
+        : findSiblingFile(modelFile, "mhr_correctives_v1.mhrp");
+    std::string textureDir;
+    if (hasTextureDir && !textureDirArg.empty()) textureDir = textureDirArg;
+    else
+    {
+        size_t slash = modelFile.find_last_of("/\\");
+        if (slash != std::string::npos) textureDir = modelFile.substr(0, slash + 1) + "textures";
+        else textureDir = "assets/models/Characters/mhr/textures";
+    }
+    if (verifyMaterials)
+    {
+        humansculpt::MhrMaterialLibrary tester;
+        std::string matError;
+        bool ok = tester.load(textureDir, &matError);
+        if (!ok) OSG_WARN << "[HumanSculpt] " << matError << std::endl;
+        else
+        {
+            osg::StateSet* skin = tester.createMaterialStateSet(humansculpt::MHR_MATERIAL_SKIN);
+            osg::StateSet* eye = tester.createMaterialStateSet(humansculpt::MHR_MATERIAL_EYE);
+            osg::StateSet* teeth = tester.createMaterialStateSet(humansculpt::MHR_MATERIAL_TEETH);
+            ok = tester.getProgram() && skin && eye && teeth && tester.getTextureCount() == 5 &&
+                 tester.getTotalTextureMegabytes() < 1.0;
+            OSG_NOTICE << "[HumanSculpt] Materials: " << tester.getTextureCount()
+                       << " compressed WebP textures, " << std::fixed << std::setprecision(2)
+                       << tester.getTotalTextureMegabytes() << " MB, load " << tester.getLoadMs()
+                       << " ms -> " << (ok ? "PASS" : "FAIL") << std::endl;
+        }
+        OSG_NOTICE << "[HumanSculpt] Material verification " << (ok ? "PASSED" : "FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
+    if (verifyCorrectives)
+    {
+        if (correctivesFile.empty() || !osgDB::fileExists(correctivesFile))
+        {
+            OSG_WARN << "[HumanSculpt] Pose correctives archive not found (use --correctives <file>)." << std::endl;
+            return 1;
+        }
+        bool ok = verifyMhrCorrectives(asset, correctivesFile);
+        OSG_NOTICE << "[HumanSculpt] Correctives verification " << (ok ? "PASSED" : "FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
 
     const std::string configFile = findSiblingFile(modelFile, "mhr_body_params.json");
     if (!configFile.empty())
@@ -1369,6 +1545,8 @@ int main(int argc, char** argv)
     }
 
     const bool legacyMorph = hasMorphArg;
+    const bool showImgui = !noImgui && !legacyMorph;
+    if (showImgui && !forceHud) noHud = true;
     int currentMode = MORPH_NEUTRAL;
     unsigned int currentSeed = morphSeed;
     const float effectiveScale = (morphScale > 0.0f) ? morphScale : 1.0f;
@@ -1537,10 +1715,104 @@ int main(int argc, char** argv)
     osg::ref_ptr<humansculpt::MhrMorphDeformer> deformer = new humansculpt::MhrMorphDeformer(asset);
     for (size_t i = 0; i < meshRenderVertices.size(); ++i)
         deformer->setMeshRenderVertices((int)i, meshRenderVertices[i]);
-    player->setMeshModifier([deformer](int meshIndex, float* positions, float* normals, int vertexCount)
+    bool poseCorrectivesRequested = true;
+    if (hasPoseCorrectivesArg)
     {
+        std::string v = poseCorrectivesArg; for (size_t i = 0; i < v.size(); ++i)
+            v[i] = (char)std::tolower((unsigned char)v[i]);
+        poseCorrectivesRequested = !(v == "off" || v == "0" || v == "false" || v == "no");
+    }
+    std::unique_ptr<humansculpt::MhrPoseCorrectives> poseCorrectives;
+    bool poseCorrectivesLoaded = false, poseCorrectivesEnabled = false;
+    if (!correctivesFile.empty() && osgDB::fileExists(correctivesFile))
+    {
+        poseCorrectives.reset(new humansculpt::MhrPoseCorrectives);
+        std::string pcError;
+        if (poseCorrectives->load(correctivesFile, &pcError))
+        {
+            poseCorrectivesLoaded = true; poseCorrectivesEnabled = poseCorrectivesRequested;
+            OSG_NOTICE << "[HumanSculpt] Pose correctives loaded: " << correctivesFile
+                       << " (" << poseCorrectives->getNonzeroComponents() << " components, "
+                       << poseCorrectives->getSupportCount() << " supports, load "
+                       << std::fixed << std::setprecision(1) << poseCorrectives->getLoadMs()
+                       << " ms, " << (poseCorrectivesEnabled ? "enabled" : "disabled") << ")" << std::endl;
+        }
+        else OSG_WARN << "[HumanSculpt] Pose correctives unavailable: " << pcError << std::endl;
+    }
+    std::vector<osg::Quat> prevCorrectiveLocal;
+    std::vector<float> correctiveFeatures;
+    std::vector<osg::Vec3> correctiveOffsetsCm;
+    auto updatePoseCorrectives = [&](bool force)
+    {
+        if (!poseCorrectivesLoaded || !poseCorrectivesEnabled) return;
+        std::vector<osg::Matrix> models((size_t)asset.jointCount);
+        for (int j = 0; j < asset.jointCount; ++j)
+            models[(size_t)j] = player->getModelSpaceJointMatrix(j);
+        std::vector<osg::Quat> local;
+        humansculpt::MhrPoseCorrectives::extractLocalRotations(models, asset.parents, local);
+        bool changed = force || local.size() != prevCorrectiveLocal.size();
+        if (!changed)
+        {
+            for (size_t i = 0; i < local.size(); ++i)
+            {
+                const osg::Quat& a = local[i]; const osg::Quat& b = prevCorrectiveLocal[i];
+                if (std::fabs(a.x() - b.x()) + std::fabs(a.y() - b.y()) +
+                    std::fabs(a.z() - b.z()) + std::fabs(a.w() - b.w()) > 1e-4f)
+                { changed = true; break; }
+            }
+        }
+        if (!changed) return;
+        poseCorrectives->computeFeatures(local, asset.jointPrerotations, correctiveFeatures);
+        poseCorrectives->evaluateFeatures(correctiveFeatures.data(), correctiveOffsetsCm);
+        deformer->setPoseCorrectiveOffsets(correctiveOffsetsCm, true);
+        prevCorrectiveLocal.swap(local);
+    };
+    auto setPoseCorrectivesEnabled = [&](bool enabled)
+    {
+        poseCorrectivesEnabled = enabled && poseCorrectivesLoaded;
+        if (!poseCorrectivesEnabled)
+        {
+            deformer->clearPoseCorrectiveOffsets();
+            prevCorrectiveLocal.clear();
+        }
+        else updatePoseCorrectives(true);
+    };
+    player->setMeshModifier([&](int meshIndex, float* positions, float* normals, int vertexCount)
+    {
+        if (meshIndex == 0) updatePoseCorrectives(false);
         deformer->modify(meshIndex, positions, normals, vertexCount);
     });
+
+    // Compressed WebP skin / eye / teeth material library and render modes.
+    humansculpt::MhrMaterialLibrary materials;
+    std::string materialError;
+    bool materialsLoaded = materials.load(textureDir, &materialError);
+    if (!materialsLoaded)
+        OSG_WARN << "[HumanSculpt] Textures unavailable (" << materialError
+                 << "), using clay material." << std::endl;
+    int renderMode = materialsLoaded ? humansculpt::MHR_RENDER_TEXTURED : humansculpt::MHR_RENDER_CLAY;
+    if (hasRenderMode)
+    {
+        std::string v = renderModeArg; for (size_t i = 0; i < v.size(); ++i)
+            v[i] = (char)std::tolower((unsigned char)v[i]);
+        if (v == "clay") renderMode = humansculpt::MHR_RENDER_CLAY;
+        else if (v == "textured" || v == "skin") renderMode = humansculpt::MHR_RENDER_TEXTURED;
+        else if (v == "wireframe" || v == "wire") renderMode = humansculpt::MHR_RENDER_WIREFRAME;
+    }
+    auto applyRenderMode = [&]()
+    {
+        if (player->getMeshBindings().empty()) return;
+        osg::StateSet* ss = player->getMeshBindings()[0].stateSet.get();
+        materials.applyRenderMode(ss, renderMode);
+    };
+    applyRenderMode();
+    if (materialsLoaded)
+        OSG_NOTICE << "[HumanSculpt] Materials loaded: " << materials.getTextureCount()
+                   << " WebP textures, " << std::fixed << std::setprecision(2)
+                   << materials.getTotalTextureMegabytes() << " MB ("
+                   << (renderMode == humansculpt::MHR_RENDER_TEXTURED ? "textured" :
+                       renderMode == humansculpt::MHR_RENDER_WIREFRAME ? "wireframe" : "clay")
+                   << ")." << std::endl;
 
     // Optional retargeted Mixamo animation playback (M4). Clips are loaded on
     // demand and retargeted onto the current MHR rest skeleton; body edits
@@ -2038,6 +2310,146 @@ int main(int argc, char** argv)
         }
     };
 
+    std::string uiExportPrefix;
+    bool uiExportFormats[5] = { true, true, true, false, true };
+    osg::ref_ptr<humansculpt::SculptUI> sculptUI;
+    osg::ref_ptr<osgVerse::ImGuiManager> imgui;
+    if (showImgui)
+    {
+        const std::string exeDir = osgVerse::ProcessAuxiliary::executableDir();
+        uiExportPrefix = (exeDir.empty() ? std::string(".") : exeDir + "/..") +
+                         "/humansculpt/export/character";
+        sculptUI = new humansculpt::SculptUI;
+        humansculpt::SculptUIContext& ctx = sculptUI->context();
+        ctx.state = &state; ctx.deformer = deformer; ctx.asset = &asset; ctx.player = player;
+        ctx.correctives = poseCorrectives.get(); ctx.materials = &materials;
+        ctx.animClips = &animClips; ctx.animDir = &animDir; ctx.uiMode = &uiMode;
+        ctx.animCurrent = &animCurrent; ctx.animPaused = &animPaused;
+        ctx.animRootMotion = &animRootMotion; ctx.animSpeed = &animSpeed;
+        ctx.poseCorrectivesLoaded = &poseCorrectivesLoaded;
+        ctx.poseCorrectivesEnabled = &poseCorrectivesEnabled;
+        ctx.renderMode = &renderMode; ctx.projectPath = &projectPath;
+        ctx.exportPrefix = &uiExportPrefix; ctx.exportFormats = uiExportFormats;
+        ctx.showLandmarks = &showLandmarks; ctx.selectedLandmark = &selectedLandmark;
+        ctx.commitState = [&](const humansculpt::ProjectState& next) { commitState(next); };
+        ctx.pushUndo = [&]()
+        {
+            undoStack.push_back(state);
+            if (undoStack.size() > 100) undoStack.erase(undoStack.begin());
+            redoStack.clear();
+        };
+        ctx.applyState = [&]() { applyState(); };
+        ctx.undo = [&]() { undoState(); };
+        ctx.redo = [&]() { redoState(); };
+        ctx.canUndo = [&]() { return !undoStack.empty(); };
+        ctx.canRedo = [&]() { return !redoStack.empty(); };
+        ctx.randomBody = [&]()
+        {
+            unsigned int newSeed = (state.body.seed + 1u) & 0x7FFFFFFFu;
+            if (newSeed == 0) newSeed = 1;
+            humansculpt::ProjectState next = state;
+            randomizeBody(next.body, newSeed);
+            next.body.selected = state.body.selected; next.body.seed = newSeed;
+            commitState(next);
+        };
+        ctx.loadClip = [&](int index, float ratio, bool paused)
+        { return loadAnimationClip(index, ratio, paused); };
+        ctx.seekClip = [&](float ratio)
+        {
+            if (animCurrent < 0 || animCurrent >= (int)animClips.size()) return;
+            const std::string& clip = animClips[(size_t)animCurrent];
+            player->seek(clip, std::max(0.0f, std::min(1.0f, ratio)));
+            if (animPaused) player->setPlaying(false, false);
+            refreshHud();
+        };
+        ctx.setPaused = [&](bool paused)
+        {
+            if (animCurrent < 0 || animCurrent >= (int)animClips.size()) return;
+            const std::string& clip = animClips[(size_t)animCurrent];
+            if (paused) { player->setPlaying(false, false); animPaused = true; }
+            else
+            {
+                float ratio = std::max(0.0f, std::min(1.0f, player->getTimeRatio(clip)));
+                player->select(clip, 1.0f, true, true);
+                player->setPlaybackSpeed(clip, animSpeed);
+                player->seek(clip, ratio);
+                player->setPlaying(true, false);
+                animPaused = false;
+            }
+            refreshHud();
+        };
+        ctx.setRootMotion = [&](bool rootMotion)
+        {
+            if (animRootMotion == rootMotion) return;
+            float ratio = 0.0f;
+            if (animCurrent >= 0 && !animLoadedClip.empty())
+                ratio = std::max(0.0f, std::min(1.0f, player->getTimeRatio(animLoadedClip)));
+            animRootMotion = rootMotion;
+            if (animCurrent >= 0) loadAnimationClip(animCurrent, ratio, animPaused);
+            refreshHud();
+        };
+        ctx.setSpeed = [&](float speed)
+        {
+            animSpeed = speed;
+            if (animCurrent >= 0 && animCurrent < (int)animClips.size())
+                player->setPlaybackSpeed(animClips[(size_t)animCurrent], speed);
+            refreshHud();
+        };
+        ctx.setPoseCorrectives = [&](bool enabled)
+        { setPoseCorrectivesEnabled(enabled); refreshHud(); };
+        ctx.applyRenderMode = [&]() { applyRenderMode(); };
+        ctx.updateLandmarks = [&]() { updateLandmarkOverlay(); refreshHud(); };
+        ctx.refreshHud = [&]() { refreshHud(); };
+        ctx.resetCamera = [&]() { if (manipulator) manipulator->home(0.0); };
+        ctx.frameFaceCamera = [&]() { frameFaceCamera(); };
+        ctx.saveProject = [&]()
+        {
+            if (projectPath.empty())
+            {
+                OSG_WARN << "[HumanSculpt] No project path set (use --project <file.json>)."
+                         << std::endl; return;
+            }
+            std::error_code ec; std::filesystem::path p(projectPath);
+            if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+            std::string saveError;
+            if (humansculpt::saveProjectState(projectPath, state, &saveError))
+                OSG_NOTICE << "[HumanSculpt] Project saved: " << projectPath << std::endl;
+            else OSG_WARN << "[HumanSculpt] " << saveError << std::endl;
+        };
+        ctx.exportAction = [&](const std::string& prefix, const std::vector<std::string>& formats,
+                               std::string* exportError) -> bool
+        {
+            if (prefix.empty())
+            { if (exportError) *exportError = "Empty export prefix"; return false; }
+            osg::ref_ptr<humansculpt::MhrMorphDeformer> exporter =
+                new humansculpt::MhrMorphDeformer(asset);
+            exporter->setBodyParameters(state.body);
+            exporter->setFaceState(state.face, state.sculpt);
+            std::vector<float> exprWeights;
+            humansculpt::computeProjectExpressionWeights(state, exprWeights);
+            exporter->setExpression(exprWeights);
+            exporter->recompute();
+            std::string localError;
+            bool ok = humansculpt::exportCharacter(prefix, formats, asset, *exporter, state,
+                                                   &localError);
+            if (ok) OSG_NOTICE << "[HumanSculpt] Exported character to '" << prefix
+                               << "' (" << formats.size() << " format(s))" << std::endl;
+            else
+            {
+                OSG_WARN << "[HumanSculpt] Export failed: " << localError << std::endl;
+                if (exportError) *exportError = localError;
+            }
+            return ok;
+        };
+        imgui = new osgVerse::ImGuiManager;
+        if (hasUiFont && !uiFontArg.empty()) imgui->setChineseSimplifiedFont(uiFontArg);
+        imgui->initialize(sculptUI.get());
+        imgui->addToView(&viewer);
+        OSG_NOTICE << "[HumanSculpt] ImGui interface enabled (" << animClips.size()
+                   << " animation clips, " << (materialsLoaded ? "materials" : "clay")
+                   << ")." << std::endl;
+    }
+
     if (legacyMorph)
     {
         viewer.addEventHandler(new MorphKeyHandler([&](int mode)
@@ -2051,12 +2463,23 @@ int main(int argc, char** argv)
     else
     {
         viewer.addEventHandler(new LandmarkMouseHandler(
-            [&](float x, float y, osgViewer::View* v) { return pickLandmark(x, y, v); },
+            [&](float x, float y, osgViewer::View* v)
+            {
+                if (showImgui && ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse)
+                    return -1;
+                return pickLandmark(x, y, v);
+            },
             [&](int idx, float x, float y, osgViewer::View* v, int phase)
-            { landmarkDrag(idx, x, y, v, phase); }));
+            {
+                if (phase == 0 && showImgui && ImGui::GetCurrentContext() &&
+                    ImGui::GetIO().WantCaptureMouse) return;
+                landmarkDrag(idx, x, y, v, phase);
+            }));
 
         viewer.addEventHandler(new RawKeyHandler([&](int key, int mods) -> bool
         {
+            if (showImgui && ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureKeyboard)
+                return false;
             bool ctrl = (mods & osgGA::GUIEventAdapter::MODKEY_CTRL) != 0;
             bool shift = (mods & osgGA::GUIEventAdapter::MODKEY_SHIFT) != 0;
             if (ctrl && (key == 'z' || key == 'Z' || key == 26)) { undoState(); return true; }
@@ -2340,6 +2763,11 @@ int main(int argc, char** argv)
     while (!viewer.done())
     {
         if (!legacyMorph) updateLandmarkOverlay();
+        if (materialsLoaded)
+        {
+            osg::Matrix invView = osg::Matrix::inverse(viewer.getCamera()->getViewMatrix());
+            materials.setCameraWorldPosition(invView.getTrans());
+        }
         if (showSkeleton && skeletonRoot.valid())
             player->applyTransforms(*skeletonRoot, true, true, jointShape.get(), 0);
         viewer.frame();
@@ -2353,6 +2781,7 @@ int main(int argc, char** argv)
         }
     }
 
+    if (imgui.valid()) imgui->shutdown();
     if (!legacyMorph && !projectPath.empty() && (!agentMode || explicitProject))
     {
         std::error_code ec;

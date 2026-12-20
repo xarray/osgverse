@@ -191,9 +191,8 @@
     `climbing/dying/kneeling/taunt/walk` 固定时间截图确认姿态自然、无撕裂；
     M1/M2/M3 三项原有验证继续 PASS；导出文件经 GLB 二进制结构/访问器检查、
     osgconv 回读与 OBJ/项目 JSON 计数检查通过。
-  - 仍待后续（可选）：`parameter_transform` 稀疏参数写入 `.mhrc`、pose
-    correctives 下载包、GLB sparse morph targets / 动画轨道导出、LOD1/2 与
-    皮肤/眼睛/牙齿材质贴图内容包。
+  - 仍待后续（可选）：`parameter_transform` 稀疏参数写入 `.mhrc`、GLB
+    sparse morph targets / 动画轨道导出、LOD1/2 与独立眼球/牙齿几何。
 
 ### M5 — 外观、UI 完善与质量（持续）
 
@@ -213,6 +212,42 @@
 - 许可合规：所有从 MHR 派生的文件保留 Apache-2.0 `LICENSE.txt` 与
   `NOTICE.md`；不引入 MetaHuman/EULA 私有数据；新增第三方资产逐项审计。
 
+- 本阶段已完成（2026-12-20）：
+  - **pose correctives（无需下载）**：原始 `corrective_blendshapes_lod0.npz`
+    2.65 GB 中 96.9% 为零，3000 个 hidden 仅 2184 个非零、仅 91 种重复顶点
+    支撑集；`tools/pack_mhr_correctives.py` 以稀疏第一层激活 + 支撑集去重 +
+    X/Y/Z 平面 7-bit 量化 + xz 压缩生成 `mhr_correctives_v1.mhrp`
+    （7,532,316 bytes / 7.18 MiB，量化最大误差 0.0695 mm，低于 10 MB
+    单文件限制，直接随仓库分发）。`MhrPoseCorrectives` 由 125 关节 6D
+    旋转特征评估偏移（平均约 3.4 ms），`MhrMorphDeformer` 在基础形变后按
+    身高缩放加入 cm 偏移并重新法线；仅在局部关节旋转变化时刷新，静息态
+    保持中性。默认启用，提供 `--correctives`、`--pose-correctives <on|off>`、
+    `--verify-correctives`。
+  - **ImGui / osgVerseUI 界面**：`SculptUI`（`osgVerse::ImGuiContentHandler`）
+    在左上绘制 `Game_HumanSculpt` 面板：Body（预设/随机、55 个分组滑块）、
+    Face（预设/Expression、landmark、对称/平滑、36 个滑块）、Animation
+    （片段/播放暂停/拖动时间/速度/root motion/pose correctives 开关与统计）、
+    Appearance（clay/textured/wireframe 与贴图列表）、Export（前缀/格式/
+    导出/保存项目）；与撤销重做、`--project`、`--export` 共用应用回调。
+    `--no-imgui` 保留旧 HUD+键盘流程，`--hud` 与面板并存，`--ui-font` 指定字体。
+  - **压缩材质贴图**：MHR v1.2.2 不含贴图，`tools/generate_mhr_textures.py`
+    程序化生成 5 张 WebP（`skin_albedo/normal/orm` 1024²、`eye_albedo`
+    512x256、`teeth_albedo` 512²），合计 372,826 bytes / 0.36 MiB，经
+    `osgdb_verse_webp` 解码；`MhrMaterialLibrary` 提供内联皮肤 PBR shader
+    （albedo、屏幕空间切线法线、ORM、wrap 光照）。MHR LOD0 为单一皮肤网格，
+    眼部/牙齿贴图已加载备用但暂无独立几何可分配。支持
+    `--render-mode <clay|textured|wireframe>`、`--texture-dir`、
+    `--verify-materials`。
+  - 验证：`--verify-correctives` PASS（archive 头、neutral 0、Euler/四元数与
+    模型矩阵特征一致、测试位姿 54,821 顶点移动、max 1.65 cm、golden 最大
+    差 0.00000 cm）；`--verify-materials` PASS（5 张 WebP、0.36 MB、内联
+    shader）；`--verify-morph/body/face/animation` 全部继续 PASS；GLB/OBJ/
+    OSGB/OSGT/project 五格式导出正常；UI 默认/Clay/Wireframe/动画截图确认
+    静息与动作姿态正常、无着色器错误。
+  - 仍待后续（可选）：LOD1/2 子网格（当前不考虑）、独立眼球/牙齿/舌头几何、
+    GLB 内嵌贴图/稀疏 morph targets/动画轨道导出、`parameter_transform`
+    稀疏参数。
+
 ## 3. 关键风险与待决策
 
 | 风险/问题 | 影响 | 应对 |
@@ -220,7 +255,7 @@
 | MHR 原始 7 个骨骼影响压到 top-4 | 极端姿势/肩颈可能失真 | M1 对比误差；必要时扩展 MeshBinding/PlayerAnimation 权重通道 |
 | 45 identity / 72 expression 仅为线性基 | 高层滑块映射需要人工/学习拟合 | M2 先做映射表 + 局部解剖修正；预留回归拟合脚本 |
 | 无现成脸部 landmarks / 22 patch | 捏脸需要一次拓扑标注 | M3 先用手工坐标/区域 mask + 少量 landmark，逐步扩充 |
-| pose correctives / 完整 FBX 数据 >10 MB | 不能进 Git | 采用 Tidewater/Valdrada 首次运行下载；精简渲染/捏脸基座常驻 Git |
+| pose correctives / 完整 FBX 数据 >10 MB | 不能进 Git | pose correctives 已稀疏化+量化压缩到 7.18 MiB 常驻 Git；完整 FBX/LOD1/2 后续仍走 Tidewater/Valdrada 首次运行下载 |
 | 面部/手指/眼球材质分离 | 导出/贴图/表情质量 | M1/M3 检查 MHR 网格连通岛与 UV，决定拆 mesh 方案 |
 | 坐标系与 rest pose 差异 | Mixamo 重定向与导出朝向错误 | 固定 Y-up 米制，建立 rest pose 对照；参考 Humanoit `rig/game.js` |
 
