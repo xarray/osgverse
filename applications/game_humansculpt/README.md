@@ -3,7 +3,7 @@
 Starter application for the osgVerse procedural character / face-sculpting
 workflow, built on Meta's **Momentum Human Rig (MHR) v1.2.2** (Apache-2.0).
 
-Current scope (M0 + M1 + M2 + M3 MVP):
+Current scope (M0 + M1 + M2 + M3 + M4 core):
 
 - loads `assets/models/Characters/mhr/mhr_base_v1.mhrc`, a compact custom
   format (7,649,678 bytes = 7.30 MiB) containing the MHR LOD0 base mesh, UVs,
@@ -57,6 +57,30 @@ Current scope (M0 + M1 + M2 + M3 MVP):
   - project JSON v2 saves body sliders/blend, face sliders/blend, landmark
     offsets/pins/precision edits/smoothing and expression preset (M2 files
     still load);
+- **M4 skeletal animation and export**:
+  - `LoadSceneFBX` exposes `loadFbxAnimationRetargeted()`: retargets an FBX
+    animation clip by world-space rotation deltas, converts FBX Z-up/-Y-front
+    coordinates to the MHR Y-up/+Z-front character space, resamples at 30 Hz,
+    keeps quaternion sign continuity, applies optional rest-pose aim alignment
+    (Mixamo T-pose -> MHR A-pose arms/legs/feet), and scales root motion to
+    the target skeleton height;
+  - `MhrAnimation` maps 57 MHR joints to Mixamo bones (`root`, spine, neck/
+    head, clavicles/arms/wrists, legs/feet/toes and both hands' fingers) and
+    loads the bundled `Climbing`, `Dying`, `Kneeling`, `Taunt` and
+    `WalkStrafeLeft` clips; non-root joint translations stay at MHR rest
+    lengths; in-place playback removes horizontal root motion (vertical pelvis
+    motion kept) unless root motion is enabled;
+  - playback controls: `Space` play/pause, `G` cycle to the next clip,
+    `T` toggle in-place / horizontal root motion; body edits rebuild the active
+    clip for the new bind pose; HUD shows clip name, state, time, speed and
+    root-motion mode;
+  - `--export <prefix> --export-formats "glb,obj,osgb,osgt,project"` writes the
+    current deformed character: GLB (static skinned mesh with 127 joints,
+    inverse bind matrices, 4-influence 16-bit joints/float weights, UVs and a
+    PBR material), OBJ+MTL, OSGB/OSGT, and project JSON v2;
+  - not yet included in GLB: sparse morph targets and animation clips (the GLB
+    contains the current static pose/skeleton); pose correctives/LOD/texture
+    packs remain optional follow-ups;
 - displays the character + ground grid + HUD in a Y-up viewport;
 - optional `--skeleton` draws the PlayerAnimation skeleton via
   `applyTransforms()`.
@@ -84,6 +108,15 @@ M1 raw-morph compatibility options: `--morph
 <neutral|identity|expression|mix|random-identity|random-expression|random-mix>`,
 `--morph-seed <n>`, `--morph-scale <f>`, `--verify-morph`.
 
+Animation options: `--animation <Climbing|Dying|Kneeling|Taunt|WalkStrafeLeft>`,
+`--animation-paused`, `--animation-time <seconds>` (seek and pause at a fixed
+time for deterministic review), `--animation-speed <f>`,
+`--animation-root-motion` (keep horizontal root motion; default in-place),
+`--anim-dir <dir>` (or env `HUMANSCULPT_ANIM_DIR`), `--verify-animation`.
+
+Export options: `--export <prefix> --export-formats "glb,obj,osgb,osgt,project"`
+(defaults to `glb,obj,osgb,project`); the prefix can be relative or absolute.
+
 Common options: `--model <file.mhrc>`, `--no-hud`, `--agent*` automation (see
 `pipeline/Utilities.h`). If the installed asset is missing, the app also falls
 back to the source-tree asset recorded at build time
@@ -101,6 +134,10 @@ presets, `V` cycle expression preset (Shift+V backwards), `L` next landmark,
 mouse drag on a landmark marker, `Tab` back to body, `Ctrl+Z`/`Ctrl+Y`
 undo/redo, `R` reset view, `Esc` quit.
 
+Animation playback keys (body and face modes): `Space` play/pause (or load and
+play the first clip when none is active), `G` cycle to the next clip, `T`
+toggle in-place / horizontal root motion.
+
 M1 legacy `--morph` mode keys: `0` neutral, `1` identity, `2` expression, `3`
 identity+expression, `4/5/6` random identity / expression / mixed, `R` reset
 view, `Esc` quit.
@@ -111,6 +148,7 @@ view, `Esc` quit.
 D:/Projects/osgVerse/verse-build/compat_x64/bin/osgVerse_Game_HumanSculpt.exe --verify-morph
 D:/Projects/osgVerse/verse-build/compat_x64/bin/osgVerse_Game_HumanSculpt.exe --verify-body
 D:/Projects/osgVerse/verse-build/compat_x64/bin/osgVerse_Game_HumanSculpt.exe --verify-face
+D:/Projects/osgVerse/verse-build/compat_x64/bin/osgVerse_Game_HumanSculpt.exe --verify-animation
 ```
 
 `--verify-morph` checks the 12-bit quantization bound (0.0086 mm vs 0.05 mm
@@ -127,6 +165,12 @@ precision kernel bounds, neutral/face presets/blend, 72 face slider extremes
 (finite, unit normals, bind-safe, visible effect, no macro triangle flips),
 landmark drag target/mirror/pin accuracy (~0.07 mm), smoothing, precision
 point edit, and all expression presets with identity-coefficient independence.
+
+`--verify-animation` retargets all five Mixamo clips onto the MHR skeleton and
+checks: 57 mapped joints, no unresolved mappings, sample count/duration,
+finite model-space joint matrices at 0/25/50/75/100% of each clip, visible
+joint motion (> 0.05 m), zero horizontal root drift in in-place mode, and a
+separate root-motion case (`WalkStrafeLeft`, > 0.3 m horizontal displacement).
 
 ## Data size measurement
 

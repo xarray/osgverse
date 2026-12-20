@@ -11,7 +11,11 @@
 #include <osgDB/ReadFile>
 #include <osgDB/WriteFile>
 #include <osgUtil/SmoothingVisitor>
+#include <osg/Quat>
+#include <cmath>
+#include <functional>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <set>
 
@@ -95,6 +99,50 @@ namespace osgVerse
                 }
             }
             else OSG_NOTICE << "[LoaderFBX] Unknown animation prop-name: " << propName << "\n";
+        }
+
+        osg::Matrix fbxMatrixToOsg(const ufbx_matrix& m)
+        {
+            return osg::Matrix(m.m00, m.m10, m.m20, 0.0,
+                               m.m01, m.m11, m.m21, 0.0,
+                               m.m02, m.m12, m.m22, 0.0,
+                               m.m03, m.m13, m.m23, 1.0);
+        }
+
+        osg::Matrix fbxTransformToOsg(const ufbx_transform& transform)
+        {
+            ufbx_matrix m = ufbx_transform_to_matrix(&transform);
+            return fbxMatrixToOsg(m);
+        }
+
+        osg::Matrix extractRotationMatrix(const osg::Matrix& m)
+        {
+            osg::Vec3 rows[3];
+            for (int i = 0; i < 3; ++i)
+            {
+                rows[i] = osg::Vec3(m(i, 0), m(i, 1), m(i, 2));
+                if (!rows[i].normalize()) rows[i] = (i == 0 ? osg::X_AXIS :
+                                                     (i == 1 ? osg::Y_AXIS : osg::Z_AXIS));
+            }
+            rows[2] = rows[0] ^ rows[1];
+            if (rows[2].normalize()) rows[1] = rows[2] ^ rows[0];
+            osg::Matrix r;
+            for (int i = 0; i < 3; ++i)
+            {
+                r(i, 0) = rows[i].x(); r(i, 1) = rows[i].y();
+                r(i, 2) = rows[i].z(); r(i, 3) = 0.0;
+            }
+            r(3, 0) = r(3, 1) = r(3, 2) = 0.0; r(3, 3) = 1.0;
+            return r;
+        }
+
+        osg::Quat rotationMatrixToQuat(const osg::Matrix& m)
+        {
+            osg::Vec3 t, s; osg::Quat q, so;
+            m.decompose(t, q, s, so);
+            float len = q.length();
+            if (len > 1e-8f) q = osg::Quat(q.x() / len, q.y() / len, q.z() / len, q.w() / len);
+            return q;
         }
     }
 
@@ -1020,6 +1068,331 @@ namespace osgVerse
         OSG_NOTICE << "[LoaderFBX] Loaded animation '" << animKey << "' from " << file
                    << " (" << rep.numMatchedTracks << "/" << rep.numTracks << " bones matched)"
                    << std::endl;
+        return true;
+    }
+
+    bool loadFbxAnimationRetargeted(const std::string& file, PlayerAnimation& player,
+                                    const std::string& key,
+                                    const FbxAnimationRetargetOptions& options,
+                                    FbxRetargetReport* report)
+    {
+        FbxRetargetReport localReport;
+        FbxRetargetReport& rep = report ? *report : localReport;
+        rep = FbxRetargetReport();
+        std::string animKey = key.empty() ? osgDB::getStrippedName(file) : key;
+
+        std::ifstream in(file.c_str(), std::ios::in | std::ios::binary);
+        if (!in)
+        {
+            OSG_WARN << "[LoaderFBX] Retarget source not readable: " << file << std::endl;
+            return false;
+        }
+        std::vector<char> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (data.empty())
+        {
+            OSG_WARN << "[LoaderFBX] Empty retarget source: " << file << std::endl;
+            return false;
+        }
+        ufbx_load_opts opts = createFbxLoadOptions(); ufbx_error error;
+        ufbx_scene* scene = ufbx_load_memory((void*)&data[0], data.size(), &opts, &error);
+        if (!scene)
+        {
+            std::string desc(error.description.data ? error.description.data : "",
+                             error.description.length);
+            OSG_WARN << "[LoaderFBX] Unable to parse retarget source " << file << ": "
+                     << desc << std::endl;
+            return false;
+        }
+        struct SceneGuard
+        {
+            ufbx_scene* ptr;
+            SceneGuard(ufbx_scene* p) : ptr(p) {}
+            ~SceneGuard() { if (ptr) ufbx_free_scene(ptr); }
+        } sceneGuard(scene);
+
+        const std::vector<PlayerAnimation::JointBinding>& bindings = player.getJointBindings();
+        if (bindings.empty())
+        {
+            OSG_WARN << "[LoaderFBX] Retarget target skeleton has no index-based bindings."
+                     << std::endl; return false;
+        }
+        const int numJoints = (int)bindings.size();
+        std::map<std::string, int> targetNameToIndex;
+        for (int i = 0; i < numJoints; ++i)
+            if (!bindings[(size_t)i].name.empty()) targetNameToIndex[bindings[(size_t)i].name] = i;
+        int rootIndex = -1;
+        if (!options.rootJoint.empty())
+        {
+            std::map<std::string, int>::const_iterator it = targetNameToIndex.find(options.rootJoint);
+            if (it != targetNameToIndex.end()) rootIndex = it->second;
+        }
+
+        // Select the first animation stack/layer containing usable tracks
+        ufbx_anim* anim = scene->anim; double tBegin = anim ? anim->time_begin : 0.0;
+        double tEnd = anim ? anim->time_end : 0.0;
+        bool foundAnim = false;
+        for (size_t i = 0; i < scene->anim_stacks.count && !foundAnim; ++i)
+        {
+            ufbx_anim_stack* st = scene->anim_stacks.data[i];
+            for (size_t j = 0; j < st->layers.count; ++j)
+            {
+                if (st->layers.data[j]->anim_props.count > 0 && st->anim)
+                {
+                    anim = st->anim; tBegin = st->time_begin; tEnd = st->time_end;
+                    foundAnim = true; break;
+                }
+            }
+        }
+        if (!anim || tEnd - tBegin <= 1e-5)
+        {
+            OSG_WARN << "[LoaderFBX] Retarget source '" << animKey << "' has no animation range."
+                     << std::endl; return false;
+        }
+        const double duration = tEnd - tBegin;
+
+        // Flatten the source node hierarchy (topological order, root first)
+        struct SrcNode { ufbx_node* node; int parent; osg::Matrix restLocal, restWorld, restRot; };
+        std::vector<SrcNode> srcNodes;
+        std::map<ufbx_node*, int> nodeToIndex;
+        std::map<std::string, int> nameToSrc;
+        std::function<void(ufbx_node*, int)> visit = [&](ufbx_node* node, int parent)
+        {
+            int index = (int)srcNodes.size();
+            SrcNode sn; sn.node = node; sn.parent = parent;
+            sn.restLocal = fbxMatrixToOsg(node->node_to_parent);
+            srcNodes.push_back(sn); nodeToIndex[node] = index;
+            std::string name(node->name.data ? node->name.data : "", node->name.length);
+            if (!name.empty() && nameToSrc.find(name) == nameToSrc.end()) nameToSrc[name] = index;
+            for (size_t i = 0; i < node->children.count; ++i)
+                visit(node->children.data[i], index);
+        };
+        visit(scene->root_node, -1);
+        for (size_t i = 0; i < srcNodes.size(); ++i)
+        {
+            const SrcNode& sn = srcNodes[i];
+            srcNodes[i].restWorld = (sn.parent >= 0)
+                ? (sn.restLocal * srcNodes[(size_t)sn.parent].restWorld) : sn.restLocal;
+            srcNodes[i].restRot = extractRotationMatrix(srcNodes[i].restWorld);
+        }
+        rep.sourceNodes = (int)srcNodes.size();
+
+        // Resolve target -> source mapping
+        std::vector<int> targetSource((size_t)numJoints, -1);
+        std::vector<int> sourcePropCounts(srcNodes.size(), 0);
+        if (anim->layers.count > 0)
+        {
+            for (size_t l = 0; l < anim->layers.count; ++l)
+            {
+                const ufbx_anim_layer* layer = anim->layers.data[l];
+                for (size_t k = 0; k < layer->anim_props.count; ++k)
+                {
+                    const ufbx_element* el = layer->anim_props.data[k].element;
+                    if (!el || el->type != UFBX_ELEMENT_NODE) continue;
+                    std::map<ufbx_node*, int>::const_iterator it =
+                        nodeToIndex.find((ufbx_node*)el);
+                    if (it != nodeToIndex.end()) sourcePropCounts[(size_t)it->second]++;
+                }
+            }
+        }
+        int mappedCount = 0;
+        for (std::map<std::string, std::string>::const_iterator it = options.boneMap.begin();
+             it != options.boneMap.end(); ++it)
+        {
+            std::map<std::string, int>::const_iterator jt = targetNameToIndex.find(it->first);
+            if (jt == targetNameToIndex.end()) continue;
+            std::map<std::string, int>::const_iterator st = nameToSrc.find(it->second);
+            if (st == nameToSrc.end())
+            {
+                rep.unmatchedTargets.push_back(it->first + " -> " + it->second);
+                continue;
+            }
+            targetSource[(size_t)jt->second] = st->second;
+            if (sourcePropCounts[(size_t)st->second] == 0)
+                rep.unanimatedSources.push_back(it->second);
+            ++mappedCount;
+        }
+        rep.mappedJoints = mappedCount;
+        if (mappedCount == 0)
+        {
+            OSG_WARN << "[LoaderFBX] Retarget '" << animKey << "' matched no bones." << std::endl;
+            return false;
+        }
+
+        // Target rest poses and world rotations
+        std::vector<osg::Matrix> targetRestLocal((size_t)numJoints), targetRestWorld((size_t)numJoints),
+                                 targetRestLocalRot((size_t)numJoints), targetRestWorldRot((size_t)numJoints);
+        for (int j = 0; j < numJoints; ++j)
+        {
+            const PlayerAnimation::JointBinding& b = bindings[(size_t)j];
+            targetRestLocal[(size_t)j] = b.toMatrix();
+            targetRestLocalRot[(size_t)j] = osg::Matrix::rotate(b.rotation);
+            int p = b.parent;
+            bool validParent = (p >= 0 && p < j);
+            targetRestWorld[(size_t)j] = validParent
+                ? (targetRestLocal[(size_t)j] * targetRestWorld[(size_t)p])
+                : targetRestLocal[(size_t)j];
+            targetRestWorldRot[(size_t)j] = extractRotationMatrix(targetRestWorld[(size_t)j]);
+        }
+
+        const osg::Matrix toTarget = options.sourceToTarget;
+        const osg::Matrix toSource = osg::Matrix::inverse(toTarget);
+
+        // Rest-pose alignment: build a per-joint world rotation offset K_j so that a
+        // limb chain's reference aim direction matches the source rest aim direction.
+        // Without this, a T-pose source played on an A-pose target over-rotates limbs
+        // (e.g. lowered arms cross the torso).
+        auto rotateVector = [](const osg::Vec3& v, const osg::Matrix& m) -> osg::Vec3
+        {
+            return osg::Vec3(v.x() * m(0, 0) + v.y() * m(1, 0) + v.z() * m(2, 0),
+                             v.x() * m(0, 1) + v.y() * m(1, 1) + v.z() * m(2, 1),
+                             v.x() * m(0, 2) + v.y() * m(1, 2) + v.z() * m(2, 2));
+        };
+        std::map<std::string, std::string> chainChildByRoot;
+        for (size_t i = 0; i < options.alignmentChains.size(); ++i)
+            chainChildByRoot[options.alignmentChains[i].first] = options.alignmentChains[i].second;
+        std::vector<osg::Matrix> jointAlignK((size_t)numJoints, osg::Matrix::identity());
+        for (int j = 0; j < numJoints; ++j)
+        {
+            int p = bindings[(size_t)j].parent;
+            osg::Matrix inherited = (p >= 0 && p < j) ? jointAlignK[(size_t)p] : osg::Matrix::identity();
+            std::map<std::string, std::string>::const_iterator ct =
+                chainChildByRoot.find(bindings[(size_t)j].name);
+            int s = targetSource[(size_t)j];
+            if (ct != chainChildByRoot.end() && s >= 0)
+            {
+                std::map<std::string, int>::const_iterator childIt = targetNameToIndex.find(ct->second);
+                if (childIt != targetNameToIndex.end())
+                {
+                    int child = childIt->second;
+                    osg::Vec3 targetDir = targetRestWorld[(size_t)child].getTrans()
+                                        - targetRestWorld[(size_t)j].getTrans();
+                    osg::Vec3 sourceAxis = options.sourceAimAxis;
+                    osg::Vec3 sourceDir = osg::Vec3(
+                        sourceAxis.x() * srcNodes[(size_t)s].restRot(0, 0) +
+                        sourceAxis.y() * srcNodes[(size_t)s].restRot(1, 0) +
+                        sourceAxis.z() * srcNodes[(size_t)s].restRot(2, 0),
+                        sourceAxis.x() * srcNodes[(size_t)s].restRot(0, 1) +
+                        sourceAxis.y() * srcNodes[(size_t)s].restRot(1, 1) +
+                        sourceAxis.z() * srcNodes[(size_t)s].restRot(2, 1),
+                        sourceAxis.x() * srcNodes[(size_t)s].restRot(0, 2) +
+                        sourceAxis.y() * srcNodes[(size_t)s].restRot(1, 2) +
+                        sourceAxis.z() * srcNodes[(size_t)s].restRot(2, 2));
+                    sourceDir = rotateVector(sourceDir, toTarget);
+                    if (targetDir.normalize() && sourceDir.normalize())
+                    {
+                        osg::Quat align; align.makeRotate(targetDir, sourceDir);
+                        inherited = osg::Matrix::rotate(align);
+                    }
+                }
+            }
+            jointAlignK[(size_t)j] = inherited;
+        }
+
+        int rootSource = (rootIndex >= 0) ? targetSource[(size_t)rootIndex] : -1;
+        float rootScale = options.rootMotionScale;
+        if (rootSource >= 0 && rootScale <= 0.0f)
+        {
+            osg::Vec3 srcRestT = srcNodes[(size_t)rootSource].restWorld.getTrans() * toTarget;
+            float targetH = targetRestWorld[(size_t)rootIndex].getTrans().y();
+            rootScale = (std::fabs(srcRestT.y()) > 1e-4f && std::fabs(targetH) > 1e-4f)
+                      ? (targetH / srcRestT.y()) : 1.0f;
+            if (!(rootScale > 0.0f) || !std::isfinite(rootScale)) rootScale = 1.0f;
+        }
+        if (rootScale <= 0.0f) rootScale = 1.0f;
+        rep.rootMotionScale = rootScale;
+
+        int sampleCount = std::max(1, (int)std::ceil(duration * std::max(1.0, options.sampleRate)));
+        rep.sampleCount = sampleCount + 1;
+        rep.duration = duration;
+
+        std::vector<PlayerAnimation::AnimationData> dataList((size_t)numJoints);
+        std::vector<osg::Matrix> srcWorld(srcNodes.size()), targetWorldRot((size_t)numJoints);
+        std::vector<osg::Quat> previousQuat((size_t)numJoints);
+        std::vector<bool> previousValid((size_t)numJoints, false);
+        osg::Matrix identity = osg::Matrix::identity();
+
+        for (int sample = 0; sample <= sampleCount; ++sample)
+        {
+            float localTime = (float)(duration * sample / sampleCount);
+            double sourceTime = tBegin + duration * sample / sampleCount;
+
+            for (size_t i = 0; i < srcNodes.size(); ++i)
+            {
+                const SrcNode& sn = srcNodes[i];
+                osg::Matrix local = sn.restLocal;
+                if (sn.parent >= 0 && sn.node != scene->root_node)
+                {
+                    ufbx_transform tr = ufbx_evaluate_transform(anim, sn.node, sourceTime);
+                    local = fbxTransformToOsg(tr);
+                }
+                srcWorld[i] = (sn.parent >= 0) ? (local * srcWorld[(size_t)sn.parent]) : local;
+            }
+
+            for (int j = 0; j < numJoints; ++j)
+            {
+                int p = bindings[(size_t)j].parent;
+                const osg::Matrix& parentWorld = (p >= 0 && p < j) ? targetWorldRot[(size_t)p] : identity;
+                int s = targetSource[(size_t)j];
+                if (s >= 0)
+                {
+                    osg::Matrix srcRot = extractRotationMatrix(srcWorld[(size_t)s]);
+                    osg::Matrix delta = osg::Matrix::inverse(srcNodes[(size_t)s].restRot) * srcRot;
+                    osg::Matrix deltaT = toSource * delta * toTarget;
+                    targetWorldRot[(size_t)j] =
+                        (targetRestWorldRot[(size_t)j] * jointAlignK[(size_t)j]) * deltaT;
+                    osg::Matrix localRot = targetWorldRot[(size_t)j] * osg::Matrix::inverse(parentWorld);
+                    osg::Quat q = rotationMatrixToQuat(localRot);
+                    if (previousValid[(size_t)j])
+                    {
+                        const osg::Quat& pq = previousQuat[(size_t)j];
+                        if (pq.x() * q.x() + pq.y() * q.y() + pq.z() * q.z() + pq.w() * q.w() < 0.0f)
+                            q = osg::Quat(-q.x(), -q.y(), -q.z(), -q.w());
+                    }
+                    previousQuat[(size_t)j] = q; previousValid[(size_t)j] = true;
+                    dataList[(size_t)j]._rotationFrames.push_back(
+                        std::pair<float, osg::Vec4>(localTime, q.asVec4()));
+                }
+                else
+                {
+                    targetWorldRot[(size_t)j] = targetRestLocalRot[(size_t)j] * parentWorld;
+                }
+            }
+
+            if (rootIndex >= 0 && rootSource >= 0)
+            {
+                osg::Vec3 deltaS = srcWorld[(size_t)rootSource].getTrans()
+                                 - srcNodes[(size_t)rootSource].restWorld.getTrans();
+                osg::Vec3 deltaT = (deltaS * toTarget) * rootScale;
+                if (!options.includeHorizontalRootMotion) { deltaT.x() = 0.0f; deltaT.z() = 0.0f; }
+                if (!options.includeVerticalRootMotion) deltaT.y() = 0.0f;
+                int rp = bindings[(size_t)rootIndex].parent;
+                const osg::Matrix& parentWorld = (rp >= 0 && rp < rootIndex)
+                                               ? targetWorldRot[(size_t)rp] : identity;
+                osg::Vec3 localDelta = deltaT * osg::Matrix::inverse(parentWorld);
+                osg::Vec3 localTrans = bindings[(size_t)rootIndex].translation + localDelta;
+                dataList[(size_t)rootIndex]._positionFrames.push_back(
+                    std::pair<float, osg::Vec3>(localTime, localTrans));
+                if (sample == 0) rep.targetRootRest = localTrans;
+                if (sample == sampleCount) rep.targetRootEnd = localTrans;
+            }
+        }
+
+        if (!player.loadAnimation(animKey, dataList))
+        {
+            OSG_WARN << "[LoaderFBX] Failed to add retargeted animation '" << animKey
+                     << "' to player." << std::endl; return false;
+        }
+        OSG_NOTICE << "[LoaderFBX] Retargeted animation '" << animKey << "' from " << file
+                   << " (" << mappedCount << " joints mapped, " << rep.sampleCount
+                   << " samples, " << duration << "s, root scale " << rootScale << ")"
+                   << std::endl;
+        if (!rep.unmatchedTargets.empty())
+        {
+            std::ostringstream ss;
+            for (size_t i = 0; i < rep.unmatchedTargets.size(); ++i)
+                ss << (i == 0 ? "" : ", ") << rep.unmatchedTargets[i];
+            OSG_WARN << "[LoaderFBX] Unresolved target mappings: " << ss.str() << std::endl;
+        }
         return true;
     }
 }

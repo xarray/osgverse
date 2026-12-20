@@ -3,7 +3,8 @@ SET(EXECUTABLE_FILES
     GameHumanSculpt.cpp MhrAsset.cpp MhrAsset.h
     BodyParameters.cpp BodyParameters.h
     FaceParameters.cpp FaceParameters.h FaceSculpt.cpp FaceSculpt.h
-    ProjectState.cpp ProjectState.h
+    ProjectState.cpp ProjectState.h CharacterExport.cpp CharacterExport.h
+    MhrAnimation.cpp MhrAnimation.h
 )
 NEW_EXECUTABLE(${EXE_NAME} SHARED)
 SET_PROPERTY(TARGET ${EXE_NAME} PROPERTY FOLDER "APPLICATIONS")
@@ -55,3 +56,15 @@ INSTALL(FILES
         "${CMAKE_SOURCE_DIR}/assets/models/Characters/mhr/NOTICE.md"
         "${CMAKE_CURRENT_SOURCE_DIR}/HUMANOIT_NOTICE.md"
         DESTINATION "models/Characters/mhr")
+
+# Stage the Mixamo animation clips used by the M4 retargeting layer.
+FOREACH(CLIP Climbing Dying Kneeling Taunt WalkStrafeLeft)
+    ADD_CUSTOM_COMMAND(TARGET ${EXE_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_FILE_DIR:${EXE_NAME}>/../models/Characters/mixamo"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_SOURCE_DIR}/assets/models/Characters/mixamo/${CLIP}.fbx"
+                "$<TARGET_FILE_DIR:${EXE_NAME}>/../models/Characters/mixamo/${CLIP}.fbx")
+    INSTALL(FILES "${CMAKE_SOURCE_DIR}/assets/models/Characters/mixamo/${CLIP}.fbx"
+            DESTINATION "models/Characters/mixamo")
+ENDFOREACH()

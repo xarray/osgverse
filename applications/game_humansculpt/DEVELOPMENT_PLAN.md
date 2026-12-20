@@ -147,7 +147,7 @@
     MLS；牙齿/眼球/舌头未拆分独立材质；高密度 MHR 网格眼部/口腔存在固有
     微三角（<10 mm²）在极端表情下翻转，宏观面片检查通过。
 
-### M4 — 骨骼动画、导出与资产管线（2–3 周）
+### M4 — 骨骼动画、导出与资产管线（核心已完成，可选项待后续）
 
 - **PlayerAnimation 动画输出**：
   - 支持 rest pose 之外的动作播放（`setPlaying(true,false)`）；
@@ -169,6 +169,31 @@
 - **资产升级**：
   - 增加 LOD1/2 等紧凑子网格（按需，单文件仍遵守 10 MB 限制）；
   - 可选择添加皮肤/眼睛/牙齿材质 shader 和 UV 贴图（后续内容包）。
+
+- 本阶段已完成（2026-12-20）：
+  - `LoadSceneFBX` 新增导出接口 `loadFbxAnimationRetargeted()`：以世界空间旋转
+    增量重定向 FBX 动画（源坐标系 Z-up/-Y-front → MHR Y-up/+Z-front），30 Hz
+    重采样、四元数符号连续、根位移按骨架高度比例缩放；`alignmentChains`
+    可选参考姿态校正（源骨骼局部 +Y aim 方向对齐目标肢体链），解决 Mixamo
+    T-pose 套到 MHR A-pose 时手臂过度内收的问题。
+  - `MhrAnimation`：57 个 MHR 关节 → Mixamo 骨骼映射表（root、脊柱、颈/头、
+    锁骨/上臂/前臂/手、腿/脚/趾、十指），自动查找 `models/Characters/mixamo/`
+    资源；默认 in-place（去除水平根位移、保留骨盆垂直运动），`--animation-root-motion`
+    或 `T` 键保留水平根位移；`--animation <clip>`、`--animation-paused`、
+    `--animation-time <s>`、`--animation-speed <f>`；`Space` 播放/暂停、
+    `G` 切换片段；HUD 显示片段/状态/时间/速度/root-motion 模式；身体参数变化时
+    按新 bind pose 重建当前活动片段。
+  - 导出：`CharacterExport` 提供 `glb/obj/osgb/osgt/project`；GLB 含当前形变
+    姿态、127 关节骨架/逆绑定矩阵、4 权重 16-bit 关节索引、UV 与 PBR 材质；
+    OBJ+MTL/OSGB/OSGT 为当前姿态静态网格；项目 JSON v2 保留参数状态。
+  - 验证：`--verify-animation` 覆盖 5 个片段（57 映射关节、无未解析映射、
+    有限矩阵、明显关节运动、in-place 水平漂移 0、root-motion 位移 0.798 m）；
+    `climbing/dying/kneeling/taunt/walk` 固定时间截图确认姿态自然、无撕裂；
+    M1/M2/M3 三项原有验证继续 PASS；导出文件经 GLB 二进制结构/访问器检查、
+    osgconv 回读与 OBJ/项目 JSON 计数检查通过。
+  - 仍待后续（可选）：`parameter_transform` 稀疏参数写入 `.mhrc`、pose
+    correctives 下载包、GLB sparse morph targets / 动画轨道导出、LOD1/2 与
+    皮肤/眼睛/牙齿材质贴图内容包。
 
 ### M5 — 外观、UI 完善与质量（持续）
 

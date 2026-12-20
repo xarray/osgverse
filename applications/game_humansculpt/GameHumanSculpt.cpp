@@ -1,5 +1,7 @@
 #include <osg/io_utils>
 #include <osg/ArgumentParser>
+#include <osg/FrameStamp>
+#include <osg/Timer>
 #include <osg/Group>
 #include <osg/MatrixTransform>
 #include <osg/ShapeDrawable>
@@ -15,6 +17,7 @@
 #include <animation/PlayerAnimation.h>
 #include <pipeline/Global.h>
 #include <pipeline/Utilities.h>
+#include <readerwriter/LoadSceneFBX.h>
 #include <readerwriter/Utilities.h>
 #include <modeling/Utilities.h>
 #include <ui/Utilities.h>
@@ -28,7 +31,9 @@
 #include <iostream>
 #include <sstream>
 #include "MhrAsset.h"
+#include "MhrAnimation.h"
 #include "ProjectState.h"
+#include "CharacterExport.h"
 
 #ifndef _DEBUG
 #include <backward.hpp>
@@ -790,6 +795,148 @@ namespace
         return ok;
     }
 
+    bool isFiniteMatrix(const osg::Matrix& m)
+    {
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                if (!std::isfinite(m(r, c))) return false;
+        return true;
+    }
+
+    bool verifyMhrAnimation(const humansculpt::MhrAsset& asset, const std::string& explicitDir)
+    {
+        OSG_NOTICE << "[HumanSculpt] Verifying MHR animation retargeting..." << std::endl;
+        bool ok = true;
+        const std::string dir = humansculpt::findMhrAnimationDir(explicitDir);
+        OSG_NOTICE << "[HumanSculpt] Animation clip directory: "
+                   << (dir.empty() ? std::string("<missing>") : dir) << std::endl;
+        if (dir.empty()) return false;
+
+        osg::ref_ptr<osgVerse::PlayerAnimation> player;
+        osg::ref_ptr<osg::Geode> meshGeode;
+        std::string error;
+        if (!humansculpt::createMhrPlayer(asset, NULL, player, meshGeode, NULL, &error))
+        {
+            OSG_WARN << "[HumanSculpt] " << error << std::endl;
+            return false;
+        }
+        const std::vector<std::string>& clips = humansculpt::mhrAnimationClipNames();
+        const std::vector<osgVerse::PlayerAnimation::JointBinding>& bindings =
+            player->getJointBindings();
+        std::vector<osg::Matrix> restPoses = player->getSkeletonRestPoseMatrices();
+        int rootIndex = player->getSkeletonJointIndex("root");
+        float restRootX = 0.0f, restRootZ = 0.0f;
+        if (rootIndex >= 0 && rootIndex < (int)restPoses.size())
+        {
+            restRootX = restPoses[(size_t)rootIndex].getTrans().x();
+            restRootZ = restPoses[(size_t)rootIndex].getTrans().z();
+        }
+        const float ratios[5] = { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };
+
+        for (size_t ci = 0; ci < clips.size(); ++ci)
+        {
+            const std::string& clip = clips[ci];
+            const std::string file = dir + clip + ".fbx";
+            if (!osgDB::fileExists(file))
+            {
+                OSG_WARN << "[HumanSculpt] Animation clip missing: " << file << std::endl;
+                ok = false; continue;
+            }
+            osgVerse::FbxRetargetReport report;
+            std::string animError;
+            if (!humansculpt::loadMhrAnimation(*player, file, clip, false, &report, &animError))
+            {
+                OSG_WARN << "[HumanSculpt] " << animError << std::endl;
+                ok = false; continue;
+            }
+            player->select(clip, 1.0f, true, true);
+            player->setPlaying(false, false);
+            std::vector<osg::Matrix> prevPoses;
+            double maxJointMove = 0.0, maxRootDrift = 0.0;
+            float minRootY = 1e9f, maxRootY = -1e9f;
+            bool finite = true;
+            for (int k = 0; k < 5 && finite; ++k)
+            {
+                player->seek(clip, ratios[k]);
+                osg::FrameStamp stamp; stamp.setSimulationTime(0.0);
+                if (!player->update(stamp, true)) { finite = false; break; }
+                std::vector<osg::Matrix> poses((size_t)bindings.size());
+                for (int j = 0; j < (int)bindings.size(); ++j)
+                {
+                    poses[(size_t)j] = player->getModelSpaceJointMatrix(j);
+                    if (finite && !isFiniteMatrix(poses[(size_t)j]))
+                    {
+                        OSG_WARN << "[HumanSculpt] Non-finite joint '" << bindings[(size_t)j].name
+                                 << "' at ratio " << ratios[k] << std::endl;
+                        finite = false;
+                    }
+                    if (!prevPoses.empty())
+                    {
+                        osg::Vec3 d = poses[(size_t)j].getTrans() - prevPoses[(size_t)j].getTrans();
+                        maxJointMove = std::max(maxJointMove, (double)d.length());
+                    }
+                }
+                if (rootIndex >= 0 && rootIndex < (int)poses.size())
+                {
+                    const osg::Vec3 p = poses[(size_t)rootIndex].getTrans();
+                    maxRootDrift = std::max(maxRootDrift,
+                        (double)std::sqrt((p.x() - restRootX) * (p.x() - restRootX) +
+                                          (p.z() - restRootZ) * (p.z() - restRootZ)));
+                    minRootY = std::min(minRootY, p.y());
+                    maxRootY = std::max(maxRootY, p.y());
+                }
+                prevPoses.swap(poses);
+            }
+            bool pass = finite && report.mappedJoints >= 50 && report.sampleCount >= 10 &&
+                        report.duration > 0.1 && report.unmatchedTargets.empty() &&
+                        maxJointMove > 0.05 && maxRootDrift < 0.02;
+            OSG_NOTICE << "[HumanSculpt] Animation " << clip << ": joints " << report.mappedJoints
+                       << ", tracks " << report.sourceNodes << ", samples " << report.sampleCount
+                       << ", duration " << std::fixed << std::setprecision(2) << report.duration
+                       << "s, max joint move " << std::setprecision(3) << maxJointMove
+                       << " m, in-place root drift " << maxRootDrift << " m, root Y "
+                       << minRootY << ".." << maxRootY << " (scale " << report.rootMotionScale
+                       << ") -> " << (pass ? "PASS" : "FAIL") << std::endl;
+            ok = ok && pass;
+        }
+
+        // Root motion: WalkStrafeLeft must move sideways when enabled.
+        {
+            const std::string file = dir + "WalkStrafeLeft.fbx";
+            osgVerse::FbxRetargetReport report; std::string animError;
+            if (osgDB::fileExists(file) &&
+                humansculpt::loadMhrAnimation(*player, file, "WalkStrafeLeft_RootMotion",
+                                              true, &report, &animError))
+            {
+                player->select("WalkStrafeLeft_RootMotion", 1.0f, true, true);
+                player->setPlaying(false, false);
+                osg::Vec3 p0, p1; bool finite = true;
+                for (int k = 0; k < 2; ++k)
+                {
+                    player->seek("WalkStrafeLeft_RootMotion", k == 0 ? 0.0f : 1.0f);
+                    osg::FrameStamp stamp; stamp.setSimulationTime(0.0);
+                    if (!player->update(stamp, true)) finite = false;
+                    osg::Matrix m = player->getModelSpaceJointMatrix(rootIndex);
+                    if (!isFiniteMatrix(m)) finite = false;
+                    if (k == 0) p0 = m.getTrans(); else p1 = m.getTrans();
+                }
+                float horizontal = std::sqrt((p1.x() - p0.x()) * (p1.x() - p0.x()) +
+                                             (p1.z() - p0.z()) * (p1.z() - p0.z()));
+                bool pass = finite && horizontal > 0.3f;
+                OSG_NOTICE << "[HumanSculpt] Root motion WalkStrafeLeft: horizontal displacement "
+                           << std::fixed << std::setprecision(3) << horizontal << " m -> "
+                           << (pass ? "PASS" : "FAIL") << std::endl;
+                ok = ok && pass;
+            }
+            else
+            {
+                OSG_WARN << "[HumanSculpt] Failed to load WalkStrafeLeft for root-motion test." << std::endl;
+                ok = false;
+            }
+        }
+        return ok;
+    }
+
     class RawKeyHandler : public osgGA::GUIEventHandler
     {
     public:
@@ -1115,6 +1262,14 @@ int main(int argc, char** argv)
     bool verifyMorph = arguments.read("--verify-morph");
     bool verifyBody = arguments.read("--verify-body");
     bool verifyFace = arguments.read("--verify-face");
+    bool verifyAnimation = arguments.read("--verify-animation");
+    std::string animationArg, animDirArg, animTimeArg, animSpeedArg;
+    bool hasAnimTime = arguments.read("--animation-time", animTimeArg);
+    bool hasAnimSpeed = arguments.read("--animation-speed", animSpeedArg);
+    bool animPausedArg = arguments.read("--animation-paused");
+    bool animRootMotionArg = arguments.read("--animation-root-motion");
+    bool hasAnimDir = arguments.read("--anim-dir", animDirArg);
+    bool hasAnimation = arguments.read("--animation", animationArg);
     std::string morphArg; bool hasMorphArg = arguments.read("--morph", morphArg);
     std::string bodyPresetArg, bodyAssignArg, bodyBlendArg, projectArg, bodySeedArg;
     bool hasBodyPreset = arguments.read("--body-preset", bodyPresetArg);
@@ -1130,6 +1285,9 @@ int main(int argc, char** argv)
     bool hasFacePoint = arguments.read("--face-point", facePointArg);
     bool hasFaceLandmark = arguments.read("--face-landmark", faceLandmarkArg);
     std::string uiModeArg; bool hasUiMode = arguments.read("--ui-mode", uiModeArg);
+    std::string exportPrefix, exportFormatsArg;
+    bool hasExport = arguments.read("--export", exportPrefix);
+    bool hasExportFormats = arguments.read("--export-formats", exportFormatsArg);
     bool hasProjectArg = arguments.read("--project", projectArg);
     unsigned int bodySeed = 1u;
     if (hasBodySeed) bodySeed = (unsigned int)strtoul(bodySeedArg.c_str(), NULL, 10);
@@ -1158,6 +1316,12 @@ int main(int argc, char** argv)
         osg::ref_ptr<humansculpt::MhrMorphDeformer> tester = new humansculpt::MhrMorphDeformer(asset);
         bool ok = verifyMorphDeformer(*tester, asset);
         OSG_NOTICE << "[HumanSculpt] Morph verification " << (ok ? "PASSED" : "FAILED") << std::endl;
+        return ok ? 0 : 1;
+    }
+    if (verifyAnimation)
+    {
+        bool ok = verifyMhrAnimation(asset, hasAnimDir ? animDirArg : std::string());
+        OSG_NOTICE << "[HumanSculpt] Animation verification " << (ok ? "PASSED" : "FAILED") << std::endl;
         return ok ? 0 : 1;
     }
 
@@ -1202,96 +1366,6 @@ int main(int argc, char** argv)
         bool ok = verifyFaceDeformer(*tester, asset);
         OSG_NOTICE << "[HumanSculpt] Face verification " << (ok ? "PASSED" : "FAILED") << std::endl;
         return ok ? 0 : 1;
-    }
-
-    osgViewer::Viewer viewer;
-    viewer.addEventHandler(new osgViewer::StatsHandler);
-    viewer.addEventHandler(new osgViewer::WindowSizeHandler);
-    viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getStateSet()));
-    osgVerse::configureViewerForAgent(arguments, &viewer);
-
-    osg::ref_ptr<osg::Group> sceneRoot = new osg::Group;
-    sceneRoot->setName("HumanSculpt_Scene");
-    osg::ref_ptr<osg::Group> characterRoot = new osg::Group;
-    characterRoot->setName("HumanSculpt_Character");
-#if !defined(OSG_GLES2_AVAILABLE) && !defined(OSG_GLES3_AVAILABLE) && !defined(OSG_GL3_AVAILABLE)
-    viewer.setLightingMode(osg::View::HEADLIGHT);
-    characterRoot->getOrCreateStateSet()->setMode(GL_LIGHTING, osg::StateAttribute::ON);
-    characterRoot->getOrCreateStateSet()->setMode(GL_NORMALIZE, osg::StateAttribute::ON);
-#else
-    characterRoot->getOrCreateStateSet()->setAttribute(osgVerse::createDefaultProgram("baseTexture"));
-    characterRoot->getOrCreateStateSet()->addUniform(new osg::Uniform("baseTexture", (int)0));
-#endif
-    sceneRoot->addChild(characterRoot.get());
-
-    osg::ref_ptr<osgVerse::PlayerAnimation> player;
-    osg::ref_ptr<osg::Geode> meshGeode;
-    std::vector<std::vector<uint32_t>> meshRenderVertices;
-    if (!humansculpt::createMhrPlayer(asset, sceneRoot.get(), player, meshGeode,
-                                      &meshRenderVertices, &error))
-    {
-        OSG_FATAL << "[HumanSculpt] " << error << std::endl;
-        return 1;
-    }
-    characterRoot->addChild(meshGeode.get());
-    characterRoot->addChild(humansculpt::createGroundGrid());
-
-    // CPU morph layer: evaluate identity/expression shapes and push deformed
-    // positions/normals into the OZZ submeshes before skinning each frame.
-    osg::ref_ptr<humansculpt::MhrMorphDeformer> deformer = new humansculpt::MhrMorphDeformer(asset);
-    for (size_t i = 0; i < meshRenderVertices.size(); ++i)
-        deformer->setMeshRenderVertices((int)i, meshRenderVertices[i]);
-    player->setMeshModifier([deformer](int meshIndex, float* positions, float* normals, int vertexCount)
-    {
-        deformer->modify(meshIndex, positions, normals, vertexCount);
-    });
-
-    osg::ref_ptr<osg::MatrixTransform> skeletonRoot;
-    osg::ref_ptr<osg::Geode> jointShape;
-    if (showSkeleton)
-    {
-        skeletonRoot = new osg::MatrixTransform;
-        skeletonRoot->setName("MHR_SkeletonDebug");
-        characterRoot->addChild(skeletonRoot.get());
-        jointShape = new osg::Geode;
-        jointShape->addDrawable(new osg::ShapeDrawable(new osg::Sphere(osg::Vec3(), 0.012f)));
-        jointShape->getOrCreateStateSet()->setAttributeAndModes(
-            new osg::Material, osg::StateAttribute::PROTECTED | osg::StateAttribute::ON);
-    }
-
-    osgGA::TrackballManipulator* manipulator = new osgGA::TrackballManipulator;
-    manipulator->setHomePosition(osg::Vec3(1.1f, 1.1f, 4.3f), osg::Vec3(0.0f, 0.86f, 0.0f),
-                                 osg::Vec3(0.0f, 1.0f, 0.0f));
-    viewer.setCameraManipulator(manipulator);
-    viewer.addEventHandler(new ResetHomeHandler(manipulator, &viewer));
-    viewer.setSceneData(sceneRoot.get());
-    viewer.setUpViewOnSingleScreen(0);
-    viewer.realize();
-    if (manipulator) manipulator->home(0.0);
-
-    osgText::Text* infoText = NULL;
-    osgVerse::HeadUpDisplayCanvas hudCanvas;
-    if (!noHud)
-    {
-        int canvasW = hudWidth, canvasH = hudHeight;
-        OSG_NOTICE << "[HumanSculpt] HUD canvas " << canvasW << "x" << canvasH << std::endl;
-        osg::Camera* hudCamera = hudCanvas.create(canvasW, canvasH);
-        sceneRoot->addChild(hudCamera);
-        int fontSize = osg::maximum(16, canvasH / 44);
-        hudCanvas.createText("info", L"", fontSize, canvasW - 60, canvasH / 4, "root",
-                             osgVerse::HeadUpDisplayCanvas::FREE,
-                             osgVerse::HeadUpDisplayCanvas::BOTTOM | osgVerse::HeadUpDisplayCanvas::LEFT);
-        infoText = hudCanvas.texts["info"].get();
-        if (infoText)
-        {
-            infoText->setAlignment(osgText::Text::LEFT_TOP);
-            infoText->setPosition(osg::Vec3(24.0f, (float)canvasH - 24.0f, 0.0f));
-            infoText->setColor(osg::Vec4(0.95f, 0.96f, 0.98f, 1.0f));
-            infoText->setBackdropType(osgText::Text::OUTLINE);
-            infoText->setBackdropColor(osg::Vec4(0.0f, 0.0f, 0.0f, 1.0f));
-            infoText->setBackdropOffset(0.08f);
-            infoText->setDataVariance(osg::Object::DYNAMIC);
-        }
     }
 
     const bool legacyMorph = hasMorphArg;
@@ -1393,6 +1467,174 @@ int main(int argc, char** argv)
     bool showLandmarks = true;
     int selectedLandmark = 0;
 
+    if (hasExport && !exportPrefix.empty())
+    {
+        if (legacyMorph)
+        {
+            OSG_WARN << "[HumanSculpt] --export is not supported together with legacy --morph mode."
+                     << std::endl;
+            return 1;
+        }
+        std::vector<std::string> formats;
+        if (hasExportFormats && !exportFormatsArg.empty())
+        {
+            std::string token; std::stringstream ss(exportFormatsArg);
+            while (std::getline(ss, token, ','))
+                if (!token.empty()) formats.push_back(token);
+        }
+        else { formats.push_back("glb"); formats.push_back("obj"); formats.push_back("osgb"); formats.push_back("project"); }
+        osg::ref_ptr<humansculpt::MhrMorphDeformer> exporter = new humansculpt::MhrMorphDeformer(asset);
+        exporter->setBodyParameters(state.body);
+        exporter->setFaceState(state.face, state.sculpt);
+        std::vector<float> exprWeights;
+        humansculpt::computeProjectExpressionWeights(state, exprWeights);
+        exporter->setExpression(exprWeights);
+        exporter->recompute();
+        std::string exportError;
+        bool ok = humansculpt::exportCharacter(exportPrefix, formats, asset, *exporter,
+                                               state, &exportError);
+        if (ok)
+            OSG_NOTICE << "[HumanSculpt] Exported character to '" << exportPrefix
+                       << "' (" << formats.size() << " format(s))" << std::endl;
+        else OSG_WARN << "[HumanSculpt] Export failed: " << exportError << std::endl;
+        return ok ? 0 : 1;
+    }
+
+    osgViewer::Viewer viewer;
+    viewer.addEventHandler(new osgViewer::StatsHandler);
+    viewer.addEventHandler(new osgViewer::WindowSizeHandler);
+    viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getStateSet()));
+    osgVerse::configureViewerForAgent(arguments, &viewer);
+
+    osg::ref_ptr<osg::Group> sceneRoot = new osg::Group;
+    sceneRoot->setName("HumanSculpt_Scene");
+    osg::ref_ptr<osg::Group> characterRoot = new osg::Group;
+    characterRoot->setName("HumanSculpt_Character");
+#if !defined(OSG_GLES2_AVAILABLE) && !defined(OSG_GLES3_AVAILABLE) && !defined(OSG_GL3_AVAILABLE)
+    viewer.setLightingMode(osg::View::HEADLIGHT);
+    characterRoot->getOrCreateStateSet()->setMode(GL_LIGHTING, osg::StateAttribute::ON);
+    characterRoot->getOrCreateStateSet()->setMode(GL_NORMALIZE, osg::StateAttribute::ON);
+#else
+    characterRoot->getOrCreateStateSet()->setAttribute(osgVerse::createDefaultProgram("baseTexture"));
+    characterRoot->getOrCreateStateSet()->addUniform(new osg::Uniform("baseTexture", (int)0));
+#endif
+    sceneRoot->addChild(characterRoot.get());
+
+    osg::ref_ptr<osgVerse::PlayerAnimation> player;
+    osg::ref_ptr<osg::Geode> meshGeode;
+    std::vector<std::vector<uint32_t>> meshRenderVertices;
+    if (!humansculpt::createMhrPlayer(asset, sceneRoot.get(), player, meshGeode,
+                                      &meshRenderVertices, &error))
+    {
+        OSG_FATAL << "[HumanSculpt] " << error << std::endl;
+        return 1;
+    }
+    characterRoot->addChild(meshGeode.get());
+    characterRoot->addChild(humansculpt::createGroundGrid());
+
+    // CPU morph layer: evaluate identity/expression shapes and push deformed
+    // positions/normals into the OZZ submeshes before skinning each frame.
+    osg::ref_ptr<humansculpt::MhrMorphDeformer> deformer = new humansculpt::MhrMorphDeformer(asset);
+    for (size_t i = 0; i < meshRenderVertices.size(); ++i)
+        deformer->setMeshRenderVertices((int)i, meshRenderVertices[i]);
+    player->setMeshModifier([deformer](int meshIndex, float* positions, float* normals, int vertexCount)
+    {
+        deformer->modify(meshIndex, positions, normals, vertexCount);
+    });
+
+    // Optional retargeted Mixamo animation playback (M4). Clips are loaded on
+    // demand and retargeted onto the current MHR rest skeleton; body edits
+    // rebuild the active clip's root motion/bind-dependent keys.
+    const std::vector<std::string>& animClips = humansculpt::mhrAnimationClipNames();
+    std::string animDir = legacyMorph ? std::string()
+        : humansculpt::findMhrAnimationDir(hasAnimDir ? animDirArg : std::string());
+    int animCurrent = -1;
+    bool animPaused = false, animRootMotion = animRootMotionArg;
+    float animSpeed = 1.0f;
+    std::string animLoadedClip;
+    if (hasAnimSpeed && !animSpeedArg.empty())
+    {
+        float s = (float)atof(animSpeedArg.c_str());
+        if (s > 0.0f && std::isfinite(s)) animSpeed = s;
+    }
+    auto loadAnimationClip = [&](int index, float seekRatio, bool paused) -> bool
+    {
+        if (legacyMorph) return false;
+        if (index < 0 || index >= (int)animClips.size()) return false;
+        if (animDir.empty())
+        {
+            OSG_WARN << "[HumanSculpt] Mixamo animation directory not found; use --anim-dir."
+                     << std::endl; return false;
+        }
+        const std::string& clip = animClips[(size_t)index];
+        const std::string file = animDir + clip + ".fbx";
+        osgVerse::FbxRetargetReport report; std::string animError;
+        if (!humansculpt::loadMhrAnimation(*player, file, clip, animRootMotion, &report, &animError))
+        {
+            OSG_WARN << "[HumanSculpt] " << animError << std::endl; return false;
+        }
+        player->select(clip, 1.0f, true, true);
+        player->setPlaybackSpeed(clip, animSpeed);
+        player->seek(clip, std::max(0.0f, std::min(1.0f, seekRatio)));
+        player->setPlaying(!paused, false);
+        animCurrent = index; animPaused = paused; animLoadedClip = clip;
+        OSG_NOTICE << "[HumanSculpt] Animation '" << clip << "' loaded: " << report.mappedJoints
+                   << " joints mapped, " << report.sampleCount << " samples, "
+                   << std::fixed << std::setprecision(2) << report.duration << " s, "
+                   << (paused ? "paused" : "playing") << ", "
+                   << (animRootMotion ? "root motion" : "in-place")
+                   << " (source " << file << ")" << std::endl;
+        return true;
+    };
+
+    osg::ref_ptr<osg::MatrixTransform> skeletonRoot;
+    osg::ref_ptr<osg::Geode> jointShape;
+    if (showSkeleton)
+    {
+        skeletonRoot = new osg::MatrixTransform;
+        skeletonRoot->setName("MHR_SkeletonDebug");
+        characterRoot->addChild(skeletonRoot.get());
+        jointShape = new osg::Geode;
+        jointShape->addDrawable(new osg::ShapeDrawable(new osg::Sphere(osg::Vec3(), 0.012f)));
+        jointShape->getOrCreateStateSet()->setAttributeAndModes(
+            new osg::Material, osg::StateAttribute::PROTECTED | osg::StateAttribute::ON);
+    }
+
+    osgGA::TrackballManipulator* manipulator = new osgGA::TrackballManipulator;
+    manipulator->setHomePosition(osg::Vec3(1.1f, 1.1f, 4.3f), osg::Vec3(0.0f, 0.86f, 0.0f),
+                                 osg::Vec3(0.0f, 1.0f, 0.0f));
+    viewer.setCameraManipulator(manipulator);
+    viewer.addEventHandler(new ResetHomeHandler(manipulator, &viewer));
+    viewer.setSceneData(sceneRoot.get());
+    viewer.setUpViewOnSingleScreen(0);
+    viewer.realize();
+    if (manipulator) manipulator->home(0.0);
+
+    osgText::Text* infoText = NULL;
+    osgVerse::HeadUpDisplayCanvas hudCanvas;
+    if (!noHud)
+    {
+        int canvasW = hudWidth, canvasH = hudHeight;
+        OSG_NOTICE << "[HumanSculpt] HUD canvas " << canvasW << "x" << canvasH << std::endl;
+        osg::Camera* hudCamera = hudCanvas.create(canvasW, canvasH);
+        sceneRoot->addChild(hudCamera);
+        int fontSize = osg::maximum(16, canvasH / 44);
+        hudCanvas.createText("info", L"", fontSize, canvasW - 60, canvasH / 4, "root",
+                             osgVerse::HeadUpDisplayCanvas::FREE,
+                             osgVerse::HeadUpDisplayCanvas::BOTTOM | osgVerse::HeadUpDisplayCanvas::LEFT);
+        infoText = hudCanvas.texts["info"].get();
+        if (infoText)
+        {
+            infoText->setAlignment(osgText::Text::LEFT_TOP);
+            infoText->setPosition(osg::Vec3(24.0f, (float)canvasH - 24.0f, 0.0f));
+            infoText->setColor(osg::Vec4(0.95f, 0.96f, 0.98f, 1.0f));
+            infoText->setBackdropType(osgText::Text::OUTLINE);
+            infoText->setBackdropColor(osg::Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+            infoText->setBackdropOffset(0.08f);
+            infoText->setDataVariance(osg::Object::DYNAMIC);
+        }
+    }
+
     // Landmark marker overlay (unlit points, visible through the mesh).
     osg::ref_ptr<osg::Vec3Array> landmarkPoints = new osg::Vec3Array;
     osg::ref_ptr<osg::Vec4Array> landmarkColors = new osg::Vec4Array;
@@ -1445,6 +1687,22 @@ int main(int argc, char** argv)
         osg::Vec3 eye(center.x() + 0.22f, center.y() + 0.05f, center.z() + 0.52f);
         manipulator->setHomePosition(eye, center, osg::Vec3(0.0f, 1.0f, 0.0f));
         manipulator->home(0.0);
+    };
+    auto animationStatusLine = [&]() -> std::string
+    {
+        std::ostringstream as;
+        if (legacyMorph) return "";
+        if (animCurrent < 0 || animLoadedClip.empty())
+            return "Animation: none  (G: load/next clip, Space: play/pause, T: root motion)\n";
+        const std::string& clip = animLoadedClip;
+        float dur = player->getDuration(clip);
+        float ratio = player->getTimeRatio(clip);
+        if (ratio < 0.0f) ratio = 0.0f;
+        as << "Animation: " << clip << "  " << (animPaused ? "PAUSED" : "PLAYING") << "  "
+           << std::fixed << std::setprecision(2) << ratio * dur << "/" << dur << "s"
+           << "  speed " << animSpeed << "x  " << (animRootMotion ? "root-motion" : "in-place")
+           << "  (G: next clip, Space: play/pause, T: root motion)\n";
+        return as.str();
     };
     std::function<void()> refreshHud = [&]()
     {
@@ -1512,6 +1770,7 @@ int main(int argc, char** argv)
                << "   height " << (bb.yMax() - bb.yMin()) << " m\n"
                << "Bounds: " << formatBounds(bb) << "\n"
                << "Project: " << (projectPath.empty() ? std::string("none") : projectPath) << "\n"
+               << animationStatusLine()
                << "Keys: Up/Down select | Left/Right adjust (Shift x5) | 0 reset | 1-6 presets | N random\n"
                << "      Tab: Face mode | Ctrl+Z/Y undo/redo | R view | Esc quit";
         }
@@ -1563,6 +1822,7 @@ int main(int argc, char** argv)
                << deformer->getAverageUpdateMs() << " ms, updates " << deformer->getUpdateCount()
                << " | bounds " << formatBounds(bb) << "\n"
                << "Project: " << (projectPath.empty() ? std::string("none") : projectPath) << "\n"
+               << animationStatusLine()
                << "Keys: Up/Down slider | Left/Right adjust (Shift x5) | 1-6 face presets | V expression\n"
                << "      Drag marker: mouse | L next landmark | P pin | O symmetry | C clear sculpt\n"
                << "      A/D X  W/S Y  Q/E Z landmark (Shift x5) | F frame face | M markers | Tab body\n"
@@ -1605,6 +1865,12 @@ int main(int argc, char** argv)
         deformer->recompute();
         if (!player->updateBindPose(deformer->getRestJointBindings(), deformer->getInverseBindPoses()))
             OSG_WARN << "[HumanSculpt] updateBindPose() failed." << std::endl;
+        if (!legacyMorph && animCurrent >= 0 && animCurrent < (int)animClips.size())
+        {
+            float ratio = player->getTimeRatio(animLoadedClip);
+            if (ratio < 0.0f) ratio = 0.0f;
+            loadAnimationClip(animCurrent, ratio, animPaused);
+        }
         refreshHud();
         updateLandmarkOverlay();
         osg::BoundingBox bb = deformer->computeBounds();
@@ -1795,6 +2061,53 @@ int main(int argc, char** argv)
             bool shift = (mods & osgGA::GUIEventAdapter::MODKEY_SHIFT) != 0;
             if (ctrl && (key == 'z' || key == 'Z' || key == 26)) { undoState(); return true; }
             if (ctrl && (key == 'y' || key == 'Y' || key == 25)) { redoState(); return true; }
+            if (key == osgGA::GUIEventAdapter::KEY_Space || key == ' ')
+            {
+                if (animCurrent < 0)
+                {
+                    if (!loadAnimationClip(0, 0.0f, false) && infoText) refreshHud();
+                }
+                else if (animPaused)
+                {
+                    const std::string& clip = animClips[(size_t)animCurrent];
+                    float ratio = std::max(0.0f, std::min(1.0f, player->getTimeRatio(clip)));
+                    player->select(clip, 1.0f, true, true);
+                    player->setPlaybackSpeed(clip, animSpeed);
+                    player->seek(clip, ratio);
+                    player->setPlaying(true, false);
+                    animPaused = false; refreshHud();
+                }
+                else
+                {
+                    player->setPlaying(false, false);
+                    animPaused = true; refreshHud();
+                }
+                return true;
+            }
+            if (key == 'g' || key == 'G')
+            {
+                if (!animClips.empty())
+                {
+                    int next = (animCurrent < 0) ? 0 : (animCurrent + 1) % (int)animClips.size();
+                    if (loadAnimationClip(next, 0.0f, false) && infoText) refreshHud();
+                }
+                return true;
+            }
+            if (key == 't' || key == 'T')
+            {
+                if (!legacyMorph)
+                {
+                    if (animCurrent >= 0 && !animLoadedClip.empty())
+                    {
+                        float ratio = player->getTimeRatio(animLoadedClip);
+                        animRootMotion = !animRootMotion;
+                        loadAnimationClip(animCurrent, std::max(0.0f, ratio), animPaused);
+                    }
+                    else animRootMotion = !animRootMotion;
+                    if (infoText) refreshHud();
+                }
+                return true;
+            }
             if (key == osgGA::GUIEventAdapter::KEY_Tab)
             {
                 uiMode = (uiMode == 0) ? 1 : 0;
@@ -1990,16 +2303,54 @@ int main(int argc, char** argv)
         }));
         if (uiMode == 1) frameFaceCamera();
         applyState();
+        if (hasAnimation && !animationArg.empty())
+        {
+            int idx = -1;
+            for (size_t i = 0; i < animClips.size(); ++i)
+                if (animClips[i] == animationArg) { idx = (int)i; break; }
+            if (idx < 0)
+            {
+                OSG_WARN << "[HumanSculpt] Unknown animation '" << animationArg << "' (available:";
+                for (size_t i = 0; i < animClips.size(); ++i) OSG_WARN << " " << animClips[i];
+                OSG_WARN << ")." << std::endl;
+            }
+            else
+            {
+                bool paused = animPausedArg || hasAnimTime;
+                if (loadAnimationClip(idx, 0.0f, paused) && hasAnimTime && !animTimeArg.empty())
+                {
+                    float t = (float)atof(animTimeArg.c_str());
+                    const std::string& clip = animClips[(size_t)idx];
+                    float dur = player->getDuration(clip);
+                    float ratio = (dur > 1e-4f) ? std::max(0.0f, std::min(1.0f, t / dur)) : 0.0f;
+                    player->seek(clip, ratio);
+                    player->setPlaying(false, false);
+                    animPaused = true;
+                    OSG_NOTICE << "[HumanSculpt] Animation '" << clip << "' paused at "
+                               << std::fixed << std::setprecision(2) << std::min(t, dur)
+                               << " s (ratio " << ratio << ")." << std::endl;
+                }
+            }
+        }
     }
     if (infoText && !noHud) refreshHud();
     if (!legacyMorph) updateLandmarkOverlay();
 
+    osg::Timer_t lastHudTick = osg::Timer::instance()->tick();
     while (!viewer.done())
     {
         if (!legacyMorph) updateLandmarkOverlay();
         if (showSkeleton && skeletonRoot.valid())
             player->applyTransforms(*skeletonRoot, true, true, jointShape.get(), 0);
         viewer.frame();
+        if (animCurrent >= 0 && !animPaused && infoText)
+        {
+            osg::Timer_t now = osg::Timer::instance()->tick();
+            if (osg::Timer::instance()->delta_s(lastHudTick, now) > 0.1)
+            {
+                lastHudTick = now; refreshHud();
+            }
+        }
     }
 
     if (!legacyMorph && !projectPath.empty() && (!agentMode || explicitProject))

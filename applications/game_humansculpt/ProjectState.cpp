@@ -200,6 +200,13 @@ namespace humansculpt
         return true;
     }
 
+    void computeProjectExpressionWeights(const ProjectState& state, std::vector<float>& weights)
+    {
+        weights.assign(72, 0.0f);
+        const FaceExpressionDef* def = findFaceExpression(state.expressionPreset);
+        if (def) weights = def->weights;
+    }
+
     bool saveProjectState(const std::string& file, const ProjectState& state, std::string* error)
     {
         picojson::object root, bodyValues;

@@ -755,6 +755,9 @@ namespace ozz
                 for (size_t i = 0; i < frames.size(); ++i)
                 {
                     float t = frames[i].first * invD;
+                    // Snap float rounding at the clip bounds so the last keyframe does
+                    // not become a duplicate near-1.0 key (which breaks OZZ cache lookup)
+                    if (t > 1.0f - 1e-6f) t = 1.0f; else if (t < 1e-6f) t = 0.0f;
                     const osg::Vec3& v = frames[i].second;
                     SortingFloat3Key key; key.ratio = t; key.track = track;
                     key.key.values[0] = ozz::math::FloatToHalf(v[0]);
@@ -792,6 +795,9 @@ namespace ozz
                 for (size_t i = 0; i < frames.size(); ++i)
                 {
                     float t = frames[i].first * invD;
+                    // Snap float rounding at the clip bounds so the last keyframe does
+                    // not become a duplicate near-1.0 key (which breaks OZZ cache lookup)
+                    if (t > 1.0f - 1e-6f) t = 1.0f; else if (t < 1e-6f) t = 0.0f;
                     SortingQuaternionKey key; key.ratio = t; key.track = track;
                     compressQuat(frames[i].second, &(key.key));
 

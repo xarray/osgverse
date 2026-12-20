@@ -26,6 +26,8 @@ namespace humansculpt
                           std::string* error = NULL);
     bool saveProjectState(const std::string& file, const ProjectState& state,
                           std::string* error = NULL);
+    void computeProjectExpressionWeights(const ProjectState& state,
+                                         std::vector<float>& weights);
 }
 
 #endif

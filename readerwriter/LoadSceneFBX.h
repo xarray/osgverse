@@ -138,6 +138,53 @@ namespace osgVerse
                                              const std::string& key,
                                              FbxAnimationLoadReport* report = NULL,
                                              bool allowPartial = false);
+
+    /** Options for retargeting an FBX clip onto a differently named / differently
+        proportioned skeleton (for example Mixamo clips onto the MHR rig). */
+    struct FbxAnimationRetargetOptions
+    {
+        // target joint name -> source FBX node/bone name
+        std::map<std::string, std::string> boneMap;
+        std::string rootJoint;             // target joint receiving root translation ("root")
+        osg::Matrix sourceToTarget;        // source world -> target character space
+        bool includeHorizontalRootMotion;  // keep X/Z root motion (default false: in-place)
+        bool includeVerticalRootMotion;    // keep Y (up) root motion (default true)
+        float rootMotionScale;             // <= 0: automatic (target root height / source height)
+        double sampleRate;                 // resampling rate of the retargeted clip (Hz)
+        osg::Vec3 sourceAimAxis;           // source bone local aim axis (Mixamo bones point +Y)
+        // Optional rest-pose alignment chains: (target chain root joint, target child joint).
+        // Each chain root (and its descendants) is re-oriented so that its reference direction
+        // to the child matches the source bone's rest aim direction. This compensates for
+        // T-pose vs A-pose rest differences before the animation deltas are applied.
+        std::vector<std::pair<std::string, std::string>> alignmentChains;
+
+        FbxAnimationRetargetOptions()
+            : rootJoint("root"), sourceToTarget(osg::Matrix::identity()),
+              includeHorizontalRootMotion(false), includeVerticalRootMotion(true),
+              rootMotionScale(0.0f), sampleRate(30.0), sourceAimAxis(0.0f, 1.0f, 0.0f) {}
+    };
+
+    struct FbxRetargetReport
+    {
+        std::vector<std::string> unmatchedTargets;   // mapped targets with no source bone
+        std::vector<std::string> unanimatedSources;  // mapped source bones without anim props
+        int mappedJoints, sourceNodes, sampleCount;
+        double duration, rootMotionScale;
+        osg::Vec3 targetRootRest, targetRootEnd;     // target-space root translation
+        FbxRetargetReport() : mappedJoints(0), sourceNodes(0), sampleCount(0),
+            duration(0.0), rootMotionScale(1.0) {}
+    };
+
+    /** Load an FBX clip onto an existing index-based PlayerAnimation skeleton by
+        retargeting world-space rotation deltas. Every mapped target joint gets
+        R_world(t) = R_target_rest_world * C^-1 * (R_src_rest_world^-1 * R_src_world(t)) * C,
+        so rest-pose differences (T-pose vs A-pose, axes, proportions) are preserved.
+        Non-root joint translations stay at the target rest lengths; the root joint
+        receives the (optionally in-place) source root displacement scaled to the
+        target skeleton height. */
+    OSGVERSE_RW_EXPORT bool loadFbxAnimationRetargeted(
+        const std::string& file, PlayerAnimation& player, const std::string& key,
+        const FbxAnimationRetargetOptions& options, FbxRetargetReport* report = NULL);
 }
 
 #endif
