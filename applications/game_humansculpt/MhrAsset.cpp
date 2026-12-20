@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #if defined(_M_AVX2) || defined(__AVX2__)
 #include <immintrin.h>
@@ -74,10 +75,34 @@ namespace humansculpt
         inline float readF32(const unsigned char* p)
         { float v; std::memcpy(&v, p, 4); return v; }
 
-        osg::Matrix localRestMatrix(const osg::Quat& q, const osg::Vec3& t)
+        osg::Matrix localRestMatrix(const osg::Quat& q, const osg::Vec3& t,
+                                    const osg::Vec3& s = osg::Vec3(1.0f, 1.0f, 1.0f))
         {
             // Match PlayerAnimation::JointBinding::toMatrix(): scale * rotate * translate
-            return osg::Matrix::rotate(q) * osg::Matrix::translate(t);
+            return osg::Matrix::scale(s) * osg::Matrix::rotate(q) * osg::Matrix::translate(t);
+        }
+
+        inline float smoothStep(float a, float b, float x)
+        {
+            float denom = b - a;
+            float t = (std::fabs(denom) > 1e-12f) ? ((x - a) / denom) : 0.0f;
+            t = std::max(0.0f, std::min(1.0f, t));
+            return t * t * (3.0f - 2.0f * t);
+        }
+
+        inline float bell(float x, float center, float radius)
+        {
+            return smoothStep(radius, 0.0f, std::fabs(x - center));
+        }
+
+        float cubicRing(const float* ring, int count, float y)
+        {
+            float s = std::max(1.0f, std::min((y - 2.0f) / 3.0f, (float)count - 2.001f));
+            int k = (int)std::floor(s);
+            float t = s - (float)k;
+            float a = ring[k - 1], b = ring[k], c = ring[k + 1], d = ring[k + 2];
+            return b + 0.5f * t * (c - a + t * (2.0f * a - 5.0f * b + 4.0f * c - d
+                                                + t * (3.0f * (b - c) + d - a)));
         }
 
         void accumulateShape(float* dst, const int16_t* src, size_t count, float scale)
@@ -487,7 +512,7 @@ namespace humansculpt
 
     MhrMorphDeformer::MhrMorphDeformer(const MhrAsset& asset)
         : _asset(&asset), _lastUpdateMs(0.0), _totalMs(0.0), _updates(0), _generation(1),
-          _dirty(false)
+          _dirty(false), _bodyEnabled(false), _bodyDataReady(false)
     {
         _identity.assign(MhrAsset::IdentityShapes, 0.0f);
         _expression.assign(MhrAsset::ExpressionShapes, 0.0f);
@@ -539,13 +564,330 @@ namespace humansculpt
     void MhrMorphDeformer::setIdentityExpression(const std::vector<float>& identity,
                                                  const std::vector<float>& expression)
     {
+        if (_bodyEnabled) { _bodyEnabled = false; _dirty = true; }
         setIdentity(identity); setExpression(expression);
+    }
+
+    void MhrMorphDeformer::setBodyParameters(const BodyParameters& params)
+    {
+        bool changed = !_bodyEnabled || !_body.sameValues(params);
+        _bodyEnabled = true;
+        _body = params;
+        if (!changed) return;
+        std::vector<float> identity;
+        computeBodyIdentity(_body, identity);
+        setIdentity(identity);
+        _dirty = true;
     }
 
     void MhrMorphDeformer::reset()
     {
         setIdentityExpression(std::vector<float>(MhrAsset::IdentityShapes, 0.0f),
                               std::vector<float>(MhrAsset::ExpressionShapes, 0.0f));
+    }
+
+    int MhrMorphDeformer::findJoint(const char* name) const
+    {
+        std::map<std::string, int>::const_iterator it = _jointByName.find(name);
+        return (it == _jointByName.end()) ? -1 : it->second;
+    }
+
+    void MhrMorphDeformer::ensureBodyData()
+    {
+        if (_bodyDataReady) return;
+        const MhrAsset& a = *_asset;
+        _bodyDataReady = true;
+        const int nJoint = a.jointCount, vCount = a.vertexCount;
+        _baseJointBindings.resize((size_t)nJoint);
+        for (int i = 0; i < nJoint; ++i)
+        {
+            osgVerse::PlayerAnimation::JointBinding& j = _baseJointBindings[(size_t)i];
+            j.name = a.jointNames[(size_t)i]; j.parent = a.parents[(size_t)i];
+            j.translation = a.jointOffsets[(size_t)i]; j.rotation = a.jointPrerotations[(size_t)i];
+            j.scale = osg::Vec3(1.0f, 1.0f, 1.0f);
+            _jointByName[j.name] = i;
+        }
+        _baseWorlds.resize((size_t)nJoint);
+        _invBaseWorlds.resize((size_t)nJoint);
+        for (int i = 0; i < nJoint; ++i)
+        {
+            const osgVerse::PlayerAnimation::JointBinding& j = _baseJointBindings[(size_t)i];
+            osg::Matrix local = localRestMatrix(j.rotation, j.translation, j.scale);
+            int p = j.parent;
+            _baseWorlds[(size_t)i] = (p >= 0 && p < i) ? (local * _baseWorlds[(size_t)p]) : local;
+            _invBaseWorlds[(size_t)i] = osg::Matrix::inverse(_baseWorlds[(size_t)i]);
+        }
+        _restJointBindings = _baseJointBindings;
+        _restInverseBindPoses = _invBaseWorlds;
+
+        // Build the Humanoit-compatible region masks from our top-4 skinning data.
+        _baseCm.resize((size_t)vCount);
+        _regionArms.assign((size_t)vCount, 0.0f);
+        _regionLegs.assign((size_t)vCount, 0.0f);
+        _regionNeck.assign((size_t)vCount, 0.0f);
+        for (int i = 0; i < vCount; ++i)
+        {
+            const osg::Vec3 base = a.basePositions[(size_t)i] * 100.0f;
+            _baseCm[(size_t)i] = base;
+            float arm = 0.0f, leg = 0.0f;
+            for (int q = 0; q < 4; ++q)
+            {
+                int k = (int)a.skinIndices[(size_t)i * 4 + q];
+                float w = a.skinWeights[(size_t)i * 4 + q] / 65535.0f;
+                if (w == 0.0f) continue;
+                if (k >= 2 && k <= 33) leg += w;
+                if ((k >= 39 && k <= 73) || (k >= 75 && k <= 109)) arm += w;
+            }
+            _regionArms[(size_t)i] = arm;
+            _regionLegs[(size_t)i] = leg;
+            float x = std::fabs(base.x()), y = base.y();
+            _regionNeck[(size_t)i] = smoothStep(139.0f, 146.0f, y) *
+                                     smoothStep(155.0f, 150.0f, y) *
+                                     smoothStep(9.0f, 6.0f, x);
+        }
+    }
+
+    void MhrMorphDeformer::applyBodySculpt()
+    {
+        // Adapted from Humanoit src/body/shape.js (MIT license, see HUMANOIT_NOTICE.md).
+        static const float axisX[] = {
+            18, 18, 18, 17.9, 17.7, 17.5, 17.3, 17.1, 16.7, 16.4, 16.2, 16, 15.8, 15.5, 14.9, 14.1,
+            13.2, 12.6, 12.2, 11.9, 11.7, 11.5, 11.2, 11, 10.8, 10.6, 10.3, 10.4, 10.5, 10.5, 10.4, 10.1
+        };
+        static const float axisZ[] = {
+            -5.2f, -5.2f, -5.2f, -6.1f, -6.5f, -6.8f, -6.8f, -6.8f, -6.9f, -6.9f, -6.9f, -6.9f,
+            -6.7f, -6.5f, -6.1f, -5.1f, -4.0f, -3.2f, -2.4f, -1.7f, -1.1f, -0.8f, -0.1f, 0.3f,
+            0.8f, 1.3f, 1.6f, 1.3f, 0.7f, 0.4f, 0.4f, 0.6f
+        };
+        static const float longCalf[] = {
+            0, 0, 4.8f, 8.4f, 9.2f, 0.1f, -6.2f, -7.6f, -6.2f, -4.1f, -1.4f, 1.0f, 2.5f, 4.5f,
+            6.5f, 5.1f, -1.1f, -7.2f, -6.1f, -2.6f, 0.9f, 3.1f, 4.4f, 2.5f, 0.1f, 0, 0, 0, 0, 0, 0, 0, 0
+        };
+        const BodyParameters& b = _body;
+        const float F = b.get("frame") * 0.01f, M = b.get("muscle") * 0.01f;
+        const float shoulders = b.get("shoulders") * 0.01f, chest = b.get("chest") * 0.01f;
+        const float bust = b.get("bust") * 0.01f, waist = b.get("waist") * 0.01f;
+        const float hips = b.get("hips") * 0.01f, seat = b.get("seat") * 0.01f;
+        const float depth = b.get("depth") * 0.01f, thighs = b.get("thighs") * 0.01f;
+        const float knees = b.get("knees") * 0.01f, calves = b.get("calves") * 0.01f;
+        const float ankles = b.get("ankles") * 0.01f, footWidth = b.get("footWidth") * 0.01f;
+        const float arch = b.get("arch") * 0.01f, upperArms = b.get("upperArms") * 0.01f;
+        const float forearms = b.get("forearms") * 0.01f, wrists = b.get("wrists") * 0.01f;
+        const float neckWidth = b.get("neckWidth") * 0.01f;
+        const float thighLength = b.get("thighLength") * 0.01f, legLength = b.get("legLength") * 0.01f;
+        const float calfFit = smoothStep(0.05f, 0.68f, -thighLength) *
+                              smoothStep(0.05f, 0.79f, legLength);
+        const float chestValue = 0.166f * chest + 0.067f * M;
+        const float insetStrength = 0.48f * smoothStep(-0.17f, -0.73f, shoulders);
+        const float waistX = 0.235f * waist, hipShift = 2.89f * hips;
+        const float waistZ = 0.18f * waist, chestZ = 0.102f * chest, depthZ = 0.187f * depth;
+        const float bustZ = 4.28f * (bust - 0.22f * F), backZ = -3.65f * seat;
+        const float bustY = 0.48f * bust + 0.44f * M;
+        const float thighW = 0.24f * thighs + 0.111f * M;
+        const float kneeW = 0.158f * knees, calfW = 0.264f * calves + 0.119f * M;
+        const float ankleW = 0.161f * ankles, footW = 0.166f * footWidth - 0.031f * arch;
+        const float archY = 1.18f * arch;
+        const float bicepsM = 0.261f * upperArms + 0.17f * M;
+        const float shoulderMuscle = 0.077f * M + 0.039f * shoulders;
+        const float forearmW = 0.209f * forearms + 0.119f * M;
+        const float wristW = 0.156f * wrists;
+        const float neckW = 0.186f * neckWidth + 0.051f * M;
+
+        const size_t vCount = (size_t)_asset->vertexCount;
+        for (size_t i = 0; i < vCount; ++i)
+        {
+            const osg::Vec3& base = _baseCm[i];
+            const float x = std::fabs(base.x()), y = base.y(), z = base.z();
+            const float sign = base.x() < 0.0f ? -1.0f : 1.0f;
+            const osg::Vec3 cm = _uniquePositions[i] * 100.0f;
+            float X = cm.x() * sign, Y = cm.y(), Z = cm.z();
+            const float arm = _regionArms[i], leg = _regionLegs[i], torso = 1.0f - arm;
+            float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+            if (y > 68.0f && y < 149.0f && torso > 0.001f)
+            {
+                const float waistMask = bell(y, 112.0f, 18.5f);
+                const float rib = bell(y, 129.0f, 17.0f);
+                const float pelvis = bell(y, 90.0f, 20.0f);
+                const float bustMask = bell(y, 128.7f, 10.4f) * bell(x, 8.2f, 9.4f) * smoothStep(6.4f, 12.2f, z);
+                const float hipMask = pelvis * smoothStep(5.0f, 16.5f, x);
+                const float backMask = bell(y, 91.0f, 16.0f) * smoothStep(-2.0f, -10.0f, z);
+                const float crossMask = smoothStep(74.0f, 94.0f, y) * smoothStep(149.0f, 135.0f, y);
+                const float underarm = bell(x, 19.6f, 7.8f) * bell(y, 130.4f, 9.2f) * bell(z, -2.2f, 13.4f);
+                const float inset = insetStrength * underarm * std::max(0.0f, chestValue);
+                dx += torso * (X * (waistX * waistMask + (chestValue - inset) * rib) + hipMask * hipShift);
+                dz += torso * ((Z - 1.5f) * (waistZ * waistMask + chestZ * rib + depthZ * crossMask)
+                               + bustZ * bustMask + backZ * backMask + 0.84f * M * rib * smoothStep(6.0f, 12.0f, z));
+                dy += torso * bustMask * bustY;
+            }
+            if (y < 94.0f && leg > 0.001f)
+            {
+                const float thighMask = bell(y, 69.0f, 23.0f);
+                const float kneeMask = bell(y, 49.0f, 12.0f);
+                const float calfMask = bell(y, 32.8f, 17.7f);
+                const float ankleMask = bell(y, 11.0f, 13.0f);
+                const float cx = cubicRing(axisX, 32, y), cz = cubicRing(axisZ, 32, y);
+                const float w = thighW * thighMask + kneeW * kneeMask + calfW * calfMask
+                              + ankleW * ankleMask * smoothStep(3.0f, 8.0f, y);
+                dx += leg * (X - cx) * (w + 0.01f * calfFit * cubicRing(longCalf, 33, y));
+                dz += leg * (Z - cz) * w;
+                if (y < 14.0f)
+                {
+                    const float fx = 18.8f + 0.069f * (z + 5.0f);
+                    dx += leg * (X - fx) * footW * smoothStep(12.0f, 4.0f, y);
+                    dy += leg * archY * bell(z, 1.0f, 7.75f) * smoothStep(22.0f, 15.0f, x)
+                        * smoothStep(8.0f, 1.0f, y);
+                }
+            }
+            if (arm > 0.001f && x > 10.0f)
+            {
+                const float upper = (X - 17.6f) * 0.67f - (Y - 141.94f) * 0.741f + (Z + 3.22f) * 0.054f;
+                const float lower = (X - 34.8f) * 0.712f - (Y - 122.92f) * 0.43f + (Z + 1.85f) * 0.558f;
+                const float biceps = arm * (bell(upper, 13.9f, 15.2f) * bicepsM
+                                            + shoulderMuscle * bell(x, 20.0f, 9.0f));
+                const float forearm = arm * (bell(lower, 10.0f, 14.0f) * forearmW
+                                             + wristW * bell(x, 53.0f, 6.0f));
+                dx += biceps * (X - 17.6f - 0.67f * upper) + forearm * (X - 34.8f - 0.712f * lower);
+                dy += biceps * (Y - 141.94f + 0.741f * upper) + forearm * (Y - 122.92f + 0.43f * lower);
+                dz += biceps * (Z + 3.22f - 0.054f * upper) + forearm * (Z + 1.85f - 0.558f * lower);
+            }
+            if (y > 138.0f && x < 12.0f)
+            {
+                const float neck = _regionNeck[i] * neckW;
+                dx += X * neck;
+                dz += (Z - 0.68f) * neck;
+            }
+            _uniquePositions[i] = osg::Vec3(sign * (X + dx), Y + dy, Z + dz) * 0.01f;
+        }
+    }
+
+    void MhrMorphDeformer::applyBodySkeletonAndHeight()
+    {
+        ensureBodyData();
+        const MhrAsset& a = *_asset;
+        const BodyParameters& b = _body;
+        const int nJoint = a.jointCount;
+        const size_t vCount = (size_t)a.vertexCount;
+        const float F = b.get("frame") * 0.01f, M = b.get("muscle") * 0.01f;
+        const float torsoLen = b.get("torsoLength") * 0.01f, neckLen = b.get("neckLength") * 0.01f;
+        const float shoulders = b.get("shoulders") * 0.01f, armLen = b.get("armLength") * 0.01f;
+        const float legLen = b.get("legLength") * 0.01f, thighLen = b.get("thighLength") * 0.01f;
+        const float footLen = b.get("footLength") * 0.01f, handSize = b.get("handSize") * 0.01f;
+        const float headSize = b.get("headSize") * 0.01f;
+
+        const float torsoFactor = 1.0f + 0.16f * torsoLen - 0.025f * legLen + 0.02f * F;
+        const float neckFactor = 1.0f + 0.20f * neckLen - 0.03f * M;
+        const float shoulderFactor = 1.0f + 0.16f * shoulders + 0.06f * F + 0.02f * M;
+        const float armUpperFactor = 1.0f + 0.18f * armLen + 0.02f * F;
+        const float armLowerFactor = 1.0f + 0.18f * armLen + 0.01f * F;
+        const float thighFactor = 1.0f + 0.20f * legLen + 0.12f * thighLen;
+        const float shinFactor = 1.0f + 0.20f * legLen - 0.12f * thighLen;
+        const float footFactor = 1.0f + 0.22f * footLen + 0.03f * F;
+        const float headScale = 1.0f + 0.123f * headSize;
+        const float handScale = 1.0f + 0.18f * handSize + 0.022f * F;
+
+        std::vector<osgVerse::PlayerAnimation::JointBinding> shaped = _baseJointBindings;
+        for (int i = 0; i < nJoint; ++i)
+        {
+            osgVerse::PlayerAnimation::JointBinding& j = shaped[(size_t)i];
+            const char* parentName = (j.parent >= 0 && j.parent < nJoint)
+                                   ? shaped[(size_t)j.parent].name.c_str() : "";
+            std::string pn(parentName);
+            if (j.name == "c_spine1" || j.name == "c_spine2" || j.name == "c_spine3")
+                j.translation *= torsoFactor;
+            else if (j.name == "c_neck")
+                j.translation *= neckFactor;
+            else if (pn == "c_neck" && j.name != "c_head")
+                j.translation *= neckFactor;
+            else if (j.name == "l_uparm" || j.name == "r_uparm")
+                j.translation *= shoulderFactor;
+            else if (pn == "l_uparm" || pn == "r_uparm")
+                j.translation *= armUpperFactor;
+            else if (pn == "l_lowarm" || pn == "r_lowarm")
+                j.translation *= armLowerFactor;
+            else if (pn == "l_upleg" || pn == "r_upleg")
+                j.translation *= thighFactor;
+            else if (pn == "l_lowleg" || pn == "r_lowleg")
+                j.translation *= shinFactor;
+            else if (j.name == "l_subtalar" || j.name == "r_subtalar" ||
+                     j.name == "l_transversetarsal" || j.name == "r_transversetarsal" ||
+                     j.name == "l_ball" || j.name == "r_ball")
+                j.translation *= footFactor;
+        }
+        int headJoint = findJoint("c_head");
+        if (headJoint >= 0) shaped[(size_t)headJoint].scale *= headScale;
+        int lWrist = findJoint("l_wrist"), rWrist = findJoint("r_wrist");
+        if (lWrist >= 0) shaped[(size_t)lWrist].scale *= handScale;
+        if (rWrist >= 0) shaped[(size_t)rWrist].scale *= handScale;
+
+        // New rest world matrices for the shaped skeleton (before height scaling).
+        std::vector<osg::Matrix> newWorlds((size_t)nJoint);
+        for (int i = 0; i < nJoint; ++i)
+        {
+            const osgVerse::PlayerAnimation::JointBinding& j = shaped[(size_t)i];
+            osg::Matrix local = localRestMatrix(j.rotation, j.translation, j.scale);
+            int p = j.parent;
+            newWorlds[(size_t)i] = (p >= 0 && p < i) ? (local * newWorlds[(size_t)p]) : local;
+        }
+        std::vector<osg::Matrix> deltas((size_t)nJoint);
+        for (int i = 0; i < nJoint; ++i)
+            deltas[(size_t)i] = _invBaseWorlds[(size_t)i] * newWorlds[(size_t)i];
+
+        // Deform the bind mesh with the rest-skeleton delta (top-4 LBS).
+        for (size_t i = 0; i < vCount; ++i)
+        {
+            osg::Vec3 p = _uniquePositions[i], out(0.0f, 0.0f, 0.0f);
+            float wsum = 0.0f;
+            for (int k = 0; k < 4; ++k)
+            {
+                int jid = (int)a.skinIndices[i * 4 + k];
+                float w = a.skinWeights[i * 4 + k] / 65535.0f;
+                if (w <= 0.0f || jid < 0 || jid >= nJoint) continue;
+                out += (p * deltas[(size_t)jid]) * w;
+                wsum += w;
+            }
+            _uniquePositions[i] = (wsum > 1e-6f) ? (out / wsum) : p;
+        }
+
+        // Fit the requested height and keep the lowest point on the floor.
+        float minY = std::numeric_limits<float>::max(), maxY = -std::numeric_limits<float>::max();
+        for (size_t i = 0; i < vCount; ++i)
+        {
+            minY = std::min(minY, _uniquePositions[i].y());
+            if (a.basePositions[i].y() > 1.55f)
+                maxY = std::max(maxY, _uniquePositions[i].y());
+        }
+        if (maxY <= minY)
+        {
+            for (size_t i = 0; i < vCount; ++i) maxY = std::max(maxY, _uniquePositions[i].y());
+        }
+        float targetHeight = b.get("height") * 0.01f;
+        float scale = (maxY > minY + 1e-5f) ? (targetHeight / (maxY - minY)) : 1.0f;
+        float floorDy = -minY * scale;
+        for (size_t i = 0; i < vCount; ++i)
+        {
+            osg::Vec3& p = _uniquePositions[i];
+            p = osg::Vec3(p.x() * scale, p.y() * scale + floorDy, p.z() * scale);
+        }
+
+        // Bake the same uniform scale/floor offset into the rest skeleton and
+        // produce matching inverse bind poses for OZZ skinning.
+        _restJointBindings = shaped;
+        for (int i = 0; i < nJoint; ++i)
+        {
+            osgVerse::PlayerAnimation::JointBinding& j = _restJointBindings[(size_t)i];
+            j.translation *= scale;
+            if (j.parent < 0) j.translation.y() += floorDy;
+        }
+        std::vector<osg::Matrix> finalWorlds((size_t)nJoint);
+        _restInverseBindPoses.resize((size_t)nJoint);
+        for (int i = 0; i < nJoint; ++i)
+        {
+            const osgVerse::PlayerAnimation::JointBinding& j = _restJointBindings[(size_t)i];
+            osg::Matrix local = localRestMatrix(j.rotation, j.translation, j.scale);
+            int p = j.parent;
+            finalWorlds[(size_t)i] = (p >= 0 && p < i) ? (local * finalWorlds[(size_t)p]) : local;
+            _restInverseBindPoses[(size_t)i] = osg::Matrix::inverse(finalWorlds[(size_t)i]);
+        }
     }
 
     void MhrMorphDeformer::computeNormals()
@@ -617,6 +959,12 @@ namespace humansculpt
             _uniquePositions[i] = osg::Vec3(base.x() + _scratch[i * 3],
                                             base.y() + _scratch[i * 3 + 1],
                                             base.z() + _scratch[i * 3 + 2]);
+        }
+        if (_bodyEnabled)
+        {
+            ensureBodyData();
+            applyBodySculpt();
+            applyBodySkeletonAndHeight();
         }
         computeNormals();
         const size_t rCount = (size_t)a.renderVertexCount;

@@ -115,6 +115,11 @@ namespace osgVerse
         */
         bool initialize(const std::vector<JointBinding>& joints,
                         const std::vector<MeshBinding>& meshes);
+        /** Update rest joint transforms and inverse bind poses in place without
+            rebuilding meshes/geometry. The joint count and mesh topology must
+            match the existing bindings; used for procedural body proportion edits. */
+        bool updateBindPose(const std::vector<JointBinding>& joints,
+                            const std::vector<osg::Matrix>& inverseBindPoses);
 
         /** Initialize the player skeleton and mesh from OSG scene graph
         *   - skeletonRoot: node_name = joint_name/parent_idx, matrix = rest_pose

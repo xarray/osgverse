@@ -1305,6 +1305,43 @@ bool PlayerAnimation::exportMeshBindings()
     return true;
 }
 
+bool PlayerAnimation::updateBindPose(const std::vector<JointBinding>& joints,
+                                     const std::vector<osg::Matrix>& inverseBindPoses)
+{
+    OzzAnimation* ozz = static_cast<OzzAnimation*>(_internal.get());
+    const int numJoints = ozz->_skeleton.num_joints();
+    if (numJoints < 1 || (int)joints.size() != numJoints ||
+        (int)inverseBindPoses.size() < numJoints) return false;
+
+    _jointBindings = joints;
+    ozz::animation::CreateSkeletonVisitor csv;
+    csv.build(ozz->_skeleton, joints);
+    if (ozz->_skeleton.num_joints() != numJoints) return false;
+
+    for (size_t i = 0; i < ozz->_meshes.size(); ++i)
+    {
+        OzzMesh& mesh = ozz->_meshes[i];
+        if ((int)mesh.inverse_bind_poses.size() != numJoints)
+            mesh.inverse_bind_poses.resize(numJoints, ozz::math::Float4x4::identity());
+        for (int j = 0; j < numJoints; ++j)
+        {
+            const osg::Matrix& mat = inverseBindPoses[j];
+            ozz::math::Float4x4& pose = mesh.inverse_bind_poses[j];
+            pose.cols[0] = ozz::math::simd_float4::Load(
+                mat(0, 0), mat(0, 1), mat(0, 2), mat(0, 3));
+            pose.cols[1] = ozz::math::simd_float4::Load(
+                mat(1, 0), mat(1, 1), mat(1, 2), mat(1, 3));
+            pose.cols[2] = ozz::math::simd_float4::Load(
+                mat(2, 0), mat(2, 1), mat(2, 2), mat(2, 3));
+            pose.cols[3] = ozz::math::simd_float4::Load(
+                mat(3, 0), mat(3, 1), mat(3, 2), mat(3, 3));
+        }
+    }
+    for (size_t i = 0; i < _meshBindings.size(); ++i)
+        _meshBindings[i].inverseBindPoses = inverseBindPoses;
+    return initializeInternal();
+}
+
 bool PlayerAnimation::initialize(const std::vector<JointBinding>& joints,
                                  const std::vector<MeshBinding>& meshes)
 {

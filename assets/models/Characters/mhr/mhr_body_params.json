@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "description": "High-level body presets for Game_HumanSculpt. Slider mapping formulas are adapted from Humanoit (MIT, see applications/game_humansculpt/HUMANOIT_NOTICE.md). Values are in the UI's slider units (height in cm, offsets in percent/units).",
+  "presets": {
+    "neutral": {},
+    "slim": {
+      "height": 170, "frame": -20, "fullness": -45, "muscle": -15,
+      "shoulders": -20, "bust": -15, "waist": -25, "hips": -15,
+      "seat": -15, "thighs": -25, "calves": -15, "upperArms": -15,
+      "forearms": -10
+    },
+    "athletic": {
+      "height": 178, "frame": 25, "fullness": 20, "muscle": 65,
+      "shoulders": 35, "chest": 25, "bust": -5, "waist": -15,
+      "seat": 15, "upperArms": 40, "forearms": 25, "thighs": 35,
+      "calves": 25
+    },
+    "curvy": {
+      "height": 170, "frame": 10, "fullness": 35, "bust": 55,
+      "waist": -20, "hips": 45, "seat": 45, "thighs": 35,
+      "calves": 15, "upperArms": 10
+    },
+    "heavy": {
+      "height": 174, "frame": 25, "fullness": 75, "muscle": 10,
+      "chest": 25, "bust": 20, "waist": 45, "hips": 35,
+      "seat": 35, "thighs": 45, "calves": 30, "upperArms": 30,
+      "forearms": 20
+    },
+    "anime": {
+      "height": 162, "frame": -30, "fullness": -15, "muscle": -15,
+      "shoulders": -35, "waist": -25, "hips": -10, "legLength": 25,
+      "thighs": -15, "armLength": -10, "handSize": -15,
+      "neckLength": -20, "neckWidth": -30, "headSize": 55
+    }
+  }
+}

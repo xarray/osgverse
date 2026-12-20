@@ -10,7 +10,9 @@
 #include <osg/Vec3>
 #include <osg/Vec4>
 #include <animation/PlayerAnimation.h>
+#include "BodyParameters.h"
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -77,6 +79,22 @@ namespace humansculpt
         explicit MhrMorphDeformer(const MhrAsset& asset);
 
         void setMeshRenderVertices(int meshIndex, const std::vector<uint32_t>& renderVertices);
+
+        /** Enable the M2 body parameter layer: maps high-level sliders to
+            identity coefficients, applies local anatomical sculpt and skeleton
+            bone-length / height adjustments, and keeps the bind pose consistent. */
+        void setBodyParameters(const BodyParameters& params);
+        const BodyParameters& getBodyParameters() const { return _body; }
+        bool isBodyEnabled() const { return _bodyEnabled; }
+
+        /** Rest skeleton and inverse bind poses produced by the latest body
+            evaluation. Feed them to PlayerAnimation::updateBindPose() after
+            recompute() so OZZ skinning uses the matching bind pose. */
+        const std::vector<osgVerse::PlayerAnimation::JointBinding>& getRestJointBindings() const
+        { return _restJointBindings; }
+        const std::vector<osg::Matrix>& getInverseBindPoses() const
+        { return _restInverseBindPoses; }
+
         void setIdentity(const std::vector<float>& coeffs);
         void setExpression(const std::vector<float>& coeffs);
         void setIdentityExpression(const std::vector<float>& identity,
@@ -106,6 +124,10 @@ namespace humansculpt
     protected:
         virtual ~MhrMorphDeformer() {}
         void computeNormals();
+        void ensureBodyData();
+        void applyBodySculpt();
+        void applyBodySkeletonAndHeight();
+        int findJoint(const char* name) const;
 
         const MhrAsset* _asset;
         std::vector<float> _identity, _expression, _scratch;
@@ -116,6 +138,14 @@ namespace humansculpt
         double _lastUpdateMs, _totalMs;
         unsigned int _updates, _generation;
         bool _dirty;
+
+        bool _bodyEnabled, _bodyDataReady;
+        BodyParameters _body;
+        std::vector<osg::Vec3> _baseCm;
+        std::vector<float> _regionArms, _regionLegs, _regionNeck;
+        std::vector<osgVerse::PlayerAnimation::JointBinding> _baseJointBindings, _restJointBindings;
+        std::vector<osg::Matrix> _baseWorlds, _invBaseWorlds, _restInverseBindPoses;
+        std::map<std::string, int> _jointByName;
     };
 
     /** Build a subtle ground grid (Y-up, 0.25 m spacing) for the viewport. */

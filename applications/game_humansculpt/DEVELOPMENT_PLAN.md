@@ -67,27 +67,39 @@
     触发，无变化帧由代际跟踪跳过）。
   - 待后续：top-4 与原始 top-7 权重在极端动作下的差异，需结合 M4 动作验证。
 
-### M2 — 身体参数化与预设（1–2 周）
+### M2 — 身体参数化与预设（已完成）
 
 目标：把 MHR 45 维 identity 系数抽象为可用的高层雕刻参数。
 
-- 参考 Humanoit `src/body/parameters.js` / `shape.js` / `regions.js`：
-  - 身体滑块：Height、Frame、Fullness、Muscle、Shoulders、Chest、Waist、
-    Hips、Seat、Torso depth/length、Leg/Arm proportions、Thigh/Calf/Forearm/
-    Wrist、Foot、Neck、Head 等；
-  - 每个滑块映射为 identity 系数变化（启动先做可调的线性/分段映射表，
-    映射参数存于 `assets/.../mhr_sliders.json` 或项目文件）；
-  - 在 identity 形变后叠加局部解剖修正（基于顶点位置/蒙皮区域 mask 的
-    确定性位移，如胸腰臀、四肢粗细），不能破坏骨架绑定。
-- 区域 mask：基于 MHR 蒙皮权重和坐标划分（躯干、四肢、手、脚、头、脸），
-  为局部雕刻/平滑提供支持。
-- 预设与程序化生成：
-  - 若干 body preset（中性、苗条、健壮、动漫比例等）保存滑块值；
-  - 支持种子随机生成：在参数范围内采样，可复现（seed → 滑块 → 系数）；
-  - 滑块调节时固定身高（或整体缩放补偿）避免脚部漂移。
-- 交互：先做简单 HUD/键盘切换 + 可选 ImGui 面板（或 Drawer2D/HUD），后续再做
-  完整面板；保存/加载项目 JSON；Undo/Redo 记录参数快照。
-- 验收：所有 45 维 identity 可被滑块/预设覆盖；参数拖动实时；重启后项目恢复。
+- 已完成：
+  - `BodyParameters`：29 个高层滑块（Height、Frame、Fullness、Muscle、
+    Shoulders、Chest、Bust、Waist、Hips、Seat、Torso depth/length、
+    Leg/Thigh length、Thighs/Knees/Calves/Ankles/Foot length/foot width/arch、
+    Arm length、Upper arms/Forearms/Wrists/Hand size、Neck length/width、
+    Head size）按 Humanoit `parameters.js` 映射到 identity 系数；另加 26 个
+    detail 滑块直接覆盖剩余 identity 维度，`--verify-body` 实测 45/45 维可达。
+  - 区域 mask + 局部解剖雕刻：从 top-4 蒙皮权重重建 arms/legs/neck mask，
+    移植 Humanoit `shape.js`/`regions.js` 的躯干/胸腰臀/四肢/脚部/颈部修正；
+    保留 MIT 归属说明 `HUMANOIT_NOTICE.md`。
+  - 骨架比例：torso/neck/shoulder/upper-arm/forearm/thigh/shin/foot 长度、
+    head size（c_head 缩放）、hand size（wrist 缩放）写入 rest 骨架；通过
+    `MhrMorphDeformer` 计算 rest-skeleton delta 对唯一顶点做 LBS，再调用新增的
+    `PlayerAnimation::updateBindPose()` 更新 OZZ 骨架与 inverse bind poses，
+    保持绑定自洽（验证 bind deviation ~3e-16）。
+  - 身高/落地：Height 滑块把最终网格拟合到 145–210 cm 并把最低点对齐 Y=0。
+  - 预设与程序化生成：`neutral/slim/athletic/curvy/heavy/anime`（可由
+    `assets/models/Characters/mhr/mhr_body_params.json` 覆盖），
+    `--body-preset random --body-seed N` / `N` 键可复现随机体型。
+  - 交互与持久化：HUD 显示预设、当前滑块/数值/刻度、变形耗时/身高/包围盒/
+    项目路径；Up/Down 选滑块、Left/Right 调整（Shift x5）、0 重置、1–6 预设、
+    N 随机、Ctrl+Z/Y 撤销重做；`--project` JSON 保存/加载，交互模式默认保存到
+    `<exe>/../humansculpt/project.json`，重启自动恢复；agent 模式不写默认项目。
+  - 验证结果（`--verify-body`）：所有预设 PASS；55 个滑块 84 个极值用例全部
+    finite/单位法线/有可见效果/bind 误差 <1e-3；典型编辑重算平均约 3.6 ms
+    （本机 P-core，E-core 约 2 倍）；`--agent` 截图确认 neutral/slim/athletic/
+    curvy/heavy/anime 与极端骨架缩放网格完整、关节对齐、无撕裂。
+  - 说明：当前比例修改只改变 rest 骨架/绑定，不包含 MHR 204 参数
+    `parameter_transform`/pose correctives；后续 M4 可接入完整关节参数。
 
 ### M3 — 脸部语义参数与捏脸（2–4 周）
 
