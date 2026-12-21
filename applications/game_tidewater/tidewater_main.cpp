@@ -390,6 +390,7 @@ static osg::ref_ptr<osg::Uniform> g_flashCone;
 static osg::ref_ptr<osg::Uniform> g_nightCloudShift;
 // Wave 16 (night7): night-only low-elevation horizon glow factor (0 = off), read by sky.frag.
 static osg::ref_ptr<osg::Uniform> g_nightHorizonGlow;
+static osg::ref_ptr<osg::Uniform> g_nightHorizonFill;
 // M1: the cloud LOD. x = tan(fovY/2), yz = internal render size in pixels. SkyProClouds.js:651-652
 // derives pixelConeAngle = 2*tanY/viewport.y and stepConeAngle = 2*tanY/viewport.w from the live
 // viewport; the old shader hard-coded 0.0010 (a 1080p guess), so the cloud LOD was wrong at every
@@ -1005,6 +1006,9 @@ static void twApplyAtmosphere()
     // Wave 16 (night7): night-only low-elevation horizon glow (sky.frag, TW_NHGLOW).
     if (g_nightHorizonGlow.valid())
         g_nightHorizonGlow->set(tw_tune::g_v.nightHorizonGlow * smoothstepf(0.15f, 0.60f, night));
+    // Wave 18 (night8): night-only low-elevation cloud-deck fill in sky.frag (TW_NHFILL).
+    if (g_nightHorizonFill.valid())
+        g_nightHorizonFill->set(tw_tune::g_v.nightHorizonFill * smoothstepf(0.15f, 0.60f, night));
     // M1 Environment SH9 (clear-sky half; atmosphere.inc integrates the same sky-view LUT the dome
     // draws). twSkyAmbient() adds the cloud deck's share and evaluates the polynomial; see the
     // calibration comment in shaderlib.inc for the reference Environment SH9 readbacks.
@@ -1290,7 +1294,10 @@ static osg::Node* createTerrain()
                 // steep for the scatter's slope test, and everything beyond the last row of trees
                 // -- the reference's own terrain shader paints the canopy instead of the soil, and
                 // that is the difference between a rainforest and a hillside with a tree belt.
-                if (forestW > 0.0f)
+                // forest8 diagnostic only: TW_NOCARPET=1 skips the forest floor paint (A/B).
+                const char* ncp = std::getenv("TW_NOCARPET");
+                const bool noCarpet = ncp && ncp[0] == '1';
+                if (forestW > 0.0f && !noCarpet)
                 {
                     // P18: the reference's own canopy palette (Terrain.js:482,
                     // S(0.05,0.08,0.025) .. mix(S(0.14,0.21,0.06), S(0.22,0.27,0.09))), converted
@@ -1929,6 +1936,7 @@ static osg::Node* createSky()
         applyCommonUniforms(ss);
         if (g_nightCloudShift.valid()) ss->addUniform(g_nightCloudShift.get());
         if (g_nightHorizonGlow.valid()) ss->addUniform(g_nightHorizonGlow.get());
+        if (g_nightHorizonFill.valid()) ss->addUniform(g_nightHorizonFill.get());
         // Draw the backdrop last and let it pass only where nothing else has: depth test on,
         // depth write off. Drawing it first (negative render bin) let it repaint the foreground
         // because its depth-test-off mode affected the following bins.
@@ -3862,6 +3870,8 @@ int main(int argc, char** argv)
     g_nightCloudShift->setDataVariance(osg::Object::DYNAMIC);
     g_nightHorizonGlow = new osg::Uniform("twNightHorizonGlow", 0.0f);
     g_nightHorizonGlow->setDataVariance(osg::Object::DYNAMIC);
+    g_nightHorizonFill = new osg::Uniform("twNightHorizonFill", 0.0f);
+    g_nightHorizonFill->setDataVariance(osg::Object::DYNAMIC);
     g_wetDim = new osg::Uniform("twWetDim", 1.0f);
     g_wetDim->setDataVariance(osg::Object::DYNAMIC);
     // M2 N1: night sky / moon / stars and the local light array (created before any material is
@@ -4223,7 +4233,15 @@ int main(int argc, char** argv)
     // that subset and nothing else (no sky dome, no ocean).
     osg::ref_ptr<osg::Group> casters = new osg::Group;
     casters->setName("Tidewater_Casters");
-    if (want("terrain")) casters->addChild(createTerrain());
+    osg::ref_ptr<osg::Group> noCastTerrain = new osg::Group;
+    noCastTerrain->setName("Tidewater_TerrainReceiverOnly");
+    if (want("terrain"))
+    {
+        // forest8 diagnostic only: TW_NOTERRCASTER=1 keeps the terrain drawn but out of the CSM
+        // caster group (isolates terrain self-shadow from the other casters for an A/B).
+        if (std::getenv("TW_NOTERRCASTER")) noCastTerrain->addChild(createTerrain());
+        else casters->addChild(createTerrain());
+    }
     // Palms / broadleaf are currently receiver-only. The shadow pass is a depth-only override
     // program (shadow_map.inc:createDepthOnlyProgram) with no alpha test, so a cut-out foliage
     // card rendered there casts a solid quad: putting the palms in this group turned every crown
@@ -4274,6 +4292,11 @@ int main(int argc, char** argv)
     }
     root->addChild(casters);
     opaque->addChild(casters.get());
+    if (noCastTerrain->getNumChildren() > 0)
+    {
+        root->addChild(noCastTerrain.get());
+        opaque->addChild(noCastTerrain.get());
+    }
 
     // Grass, ferns and the broadleaf canopy receive light but must not cast: grass blades, fern
     // fronds and 18k camera-facing impostor quads in the depth-only pass (which has no alpha test)
@@ -4282,7 +4305,7 @@ int main(int argc, char** argv)
     // twVeg::buildFerns / twVeg::build.
     osg::ref_ptr<osg::Group> nonCasters = new osg::Group;
     nonCasters->setName("Tidewater_NoCasters");
-    if (want("grass"))
+    if (want("grass") && !std::getenv("TW_NOGRASS"))
     {
         // The reference GrassField follows the camera (8 m cells refilled around it); the port
         // keeps one static mesh and sows it around the start camera so every review view has its
@@ -5560,6 +5583,10 @@ int main(int argc, char** argv)
         {
             twPlayer::g_in.beginFrame(frame);
             twPlayer::update(frameDt, viewer.getCamera(), level);
+            // forest8: the low-sun legacy shadow-bias gate is off on the boat cameras (deck mode 2 /
+            // helm mode 3, which includes the boatHelm / boatFish bench views): boatHelm 28.36 /
+            // boatFish 58.52 stay at the W17 reference bias, while land views keep the gate.
+            twShadowSetBoatView(twPlayer::g_s.mode == 2 || twPlayer::g_s.mode == 3);
         }
         g_time->set(time);
         // TW_OCEAN_OFF: ocean-only clock. The FFT wave field + the ocean shader's SeaDetail/foam

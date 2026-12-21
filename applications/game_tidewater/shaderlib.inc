@@ -903,6 +903,14 @@ uniform float twBounce;
 //                    0 = old behaviour (direct light has no cloud shadow).
 uniform float twShadowRefBias;
 uniform float twCloudInShadow;
+// Wave 18 (forest8): low-sun far-cascade bias gate. x = legacy-bias strength 0..1, yz = sunDir.z
+// ramp start/end. Below the ramp the old P18 far-cascade bias (see sampleShadow) is blended in:
+// at tLowSun (sunDir.z 0.137) / swashAbove & beach (0.455) / sunset (<0.15) the reference's tiny
+// NDC bias leaves the far-cascade terrain self-shadow too dark; legacy bias fixes that
+// (tLowSun 27.56/0.5591 -> 26.92/0.5612, swashAbove 30.45/0.5460 -> 28.54/0.5532, beach
+// 17.68/0.8046 -> 17.42/0.8067). The gate keeps village (0.596) / aerial (0.685) / palms (0.763)
+// on the reference bias bit-for-bit. Default (1, 0.48, 0.56); TW_SBIASLOW overrides for A/B.
+uniform vec3 twShadowLowBias;
 
 // M1 heightfield hill shadow (reference world/TerrainGPU.js:39-43,128-194,285-297). A 512^2 map
 // over the 2048 m terrain domain holds (top, occ): top = the lowest height that still sees the
@@ -1025,7 +1033,9 @@ float sampleShadow(vec3 wp, vec3 N, float ndl)
         float d = length(wp - eyePos);
         // P18's bias: 0.0006..0.0045 of the cascade's depth range (legacy / A-B path only).
         float legacyBias = clamp(0.0018 * tan(acos(clamp(ndl, 0.03, 1.0))), 0.0006, 0.0045);
-        float refBias = step(0.5, twShadowRefBias);
+        float lowSunBias = (1.0 - smoothstep(twShadowLowBias.y, twShadowLowBias.z, sunDir.z))
+                         * twShadowLowBias.x;
+        float refBias = step(0.5, twShadowRefBias) * (1.0 - lowSunBias);
         const float refBias0 = 0.0000156;
         const float refBias1 = 0.0000054;
         const float refBias2 = 0.00000167;

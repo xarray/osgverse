@@ -6,6 +6,7 @@ out vec4 fragColor;
 
 uniform sampler2D twCloudMap;   // baked cumulus field, 48 km, RGBA (kept for the 2-D fallback)
 uniform float twNightHorizonGlow; // Wave 16 night7: night-only low-elevation glow weight (TW_NHGLOW)
+uniform float twNightHorizonFill; // Wave 18 night8: night-only low-elevation cloud-deck fill (TW_NHFILL)
 
 // Fair-weather tropical sky: deep blue zenith fading to a pale, slightly warm horizon, a scattered
 // field of small cumulus with flat bases and sun-lit crowns, and a thin high cirrus veil.
@@ -288,6 +289,37 @@ void main()
         vec3 hcol = twSkyDome(hd) + twStars(hd) * 0.92 + twMoonDisk(hd);
         float band = (1.0 - smoothstep(0.016, 0.033, d.z)) * smoothstep(-0.006, 0.004, d.z);
         color = mix(color, hcol, clamp(band * twNightHorizonGlow, 0.0, 1.0));
+    }
+
+    // Wave 18 (night8): night-only low-elevation cloud-deck fill. twCloudMarch refuses to run
+    // below d.z = 0.012 (and the deck that fills the whole low sky above ~1.1 deg thins out at the
+    // grazing shell), so the last ~1 deg above the mathematical horizon drops to the moonlit base
+    // sky alone -- which is ~10x darker than the deck fill (measured: night-beach rows 226-233 at
+    // 960x540 = 2560 rows 521-548 read (5,12,25)-(20,35,59) where the reference keeps its horizon
+    // sky (68,107,159) down to row 548, and TW_CC=0 turns the bright low sky black). Carry the
+    // deck's own radiance, sampled at the clamped elevation just above the cutoff, down to the
+    // horizon so the sea/sky seam has the reference's bright blue band. Night-gated through the
+    // uniform (TW_NHFILL * smoothstep(0.15, 0.60, twNight) in twApplyAtmosphere), so day and
+    // sunset never take this branch.
+    {
+        // Wave 18 (night8): night-only low-elevation cloud-deck fill. twCloudMarch refuses to run
+        // below d.z = 0.012 ... Carry the deck's own radiance, sampled at the clamped elevation
+        // just above the cutoff, down to the horizon. Weight-first: the extra 64-step deck march
+        // only runs for rows that actually get a non-zero blend (low horizon from a near-sea-level
+        // camera); aerial (eye 95 m) and all pixels above the band skip it entirely, so night views
+        // pay nothing outside the band.
+        float band = (1.0 - smoothstep(0.012, 0.040, d.z)) * smoothstep(-0.008, 0.002, d.z)
+                   * (1.0 - smoothstep(15.0, 30.0, eyePos.z));
+        float nhf = clamp(band * twNightHorizonFill, 0.0, 1.0);
+        if (nhf > 0.001)
+        {
+            vec3 df = normalize(vec3(dCloud.x, dCloud.y, max(dCloud.z, 0.040)));
+            vec4 cf = vec4(0.0, 0.0, 0.0, 0.0);
+            if (twCloudCover > 0.001) cf = twCloudMarch(df, 64, 0.5);
+            vec3 cbase = twSkyDome(df) + twStars(df) * 0.92;
+            vec3 fill = cbase * (1.0 - cf.a) + cf.rgb;
+            color = mix(color, fill, nhf);
+        }
     }
 
     if (any(isnan(color)) || any(isinf(color)))

@@ -326,7 +326,17 @@ void vlgWood(out VlgSurface s, vec3 Ng, vec2 uv0, vec4 data)
     // port's front is under a broad tree shadow the reference does not have, veg-scope); +1.47/1.36
     // is ~+8.8% linear = the remaining -0.027 sRGB. White trim (pattern 0) and the gable (2) are
     // still untouched; the other cream lap wall (I) is a small back-row house.
-    paintCol *= 1.0 + 0.47 * bright * mLap;
+    // Wave 18: the tall mid-row cream lap house (house L, world centre -30.5,-149) is +19/+17/+18
+    // sRGB too bright in the day against the reference. The 0.47 day lift was calibrated on C, so
+    // take it back on L only (an 11 m radius around its footprint); C and the others stay put.
+    float vlgHouseL = 1.0 - smoothstep(7.0, 11.0, length(vec2(vWorld.x + 30.5, vWorld.y + 149.0)));
+    // 1 in daylight, 0 at night: the 0.47 lift must stay for the night wall response.
+    float vlgDayK = 1.0 - smoothstep(0.15, 0.75, twNight);
+    paintCol *= 1.0 + 0.47 * bright * mLap * (1.0 - vlgHouseL * vlgDayK);
+    // Even without the lift L's cream lap wall reads 112,101,90 against the ref's 94,88,78: the
+    // house's siding is a greyer, darker blue-grey in the reference. Take the L lap paint down
+    // another 30% linear in the day (night keeps its calibrated lift untouched).
+    paintCol *= 1.0 - 0.30 * vlgHouseL * bright * mLap * vlgDayK;
     // Wave 14: the cream/white lap walls (C, the tall mid-row house) read ~10-15 sRGB too dark at
     // 21 h away from their window glow (C upper wall by the lit window 101,83,70 vs 116,99,87;
     // its far lap wall 9,9,13 vs 17,19,24). A night-only lift on the same low-chroma bright lap

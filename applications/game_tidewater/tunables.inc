@@ -164,6 +164,12 @@ struct Values
     // Wave 16 (night7): night-only low-elevation horizon glow in sky.frag (0 = off). The night
     // sky darkens below ~2 deg elevation while the reference stays at the horizon-sky colour.
     float nightHorizonGlow   = 0.0f;  // TW_NHGLOW (0..1), faded in over twNight 0.15..0.60
+    // Wave 18 (night8): night-only low-elevation cloud-deck fill in sky.frag. The cumulus march
+    // stops below d.z <= 0.012 (cloudBase/thickness shell is never entered), so without this the
+    // night horizon sky falls back to the ~10x darker moonlit base and the sea/sky seam reads as a
+    // dark band (night-beach 2560 rows 521-548). 1 = carry the deck's own fill down to the
+    // horizon; 0 = old behaviour (TW_NHFILL=0 for the same-exe A/B). Faded over twNight 0.15..0.60.
+    float nightHorizonFill   = 1.0f;  // TW_NHFILL (0..1)
     // ---- 相机 Camera
     float fov         = 62.0f;    // deg
     bool  freeCam     = false;
@@ -1076,6 +1082,7 @@ static void readEnv()
     if (const char* e = std::getenv("TW_NCPH")) std::sscanf(e, "%f,%f", &g_v.nightCloudShiftX, &g_v.nightCloudShiftY);
     if (const char* e = std::getenv("TW_NCSHIFT")) std::sscanf(e, "%f,%f", &g_v.nightCloudYawDeg, &g_v.nightCloudPitchDeg);
     if (const char* e = std::getenv("TW_NHGLOW")) g_v.nightHorizonGlow = (float)std::atof(e);
+    if (const char* e = std::getenv("TW_NHFILL")) g_v.nightHorizonFill = (float)std::atof(e);
     if (const char* e = std::getenv("TW_SHADOWS"))   g_v.shadows = (std::atoi(e) != 0);
     if (const char* e = std::getenv("TW_SBIAS"))     g_v.shadowRefBias = (float)std::atof(e);
     if (const char* e = std::getenv("TW_CLOUDSH"))   g_v.cloudInShadow = (float)std::atof(e);

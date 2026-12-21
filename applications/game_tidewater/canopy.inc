@@ -183,16 +183,39 @@ static void collect()
     g_tiles.clear();
     const std::vector<twVegData::Rec>& trees = twVegData::recs[twVegData::TREE];
     const std::vector<twVegData::Rec>& shrubs = twVegData::recs[twVegData::SHRUB];
-    for (size_t i = 0; i < trees.size(); ++i)
+    // forest8 diagnostic only: layer isolation for same-exe A/B (never set in normal runs).
+    const char* ctr = std::getenv("TW_CANOTR");
+    const char* csh = std::getenv("TW_CANOSH");
+    const bool noTrees = ctr && ctr[0] == '1';
+    const bool noShrubs = csh && csh[0] == '1';
+    // forest8 A/B: shrub density / scale (shrubs are the layer that over-darkens the low-sun
+    // hillsides and the aerial forest; see tmp/m2/forest8.md).
+    const char* skEnv = std::getenv("TW_SHRUBKEEP");
+    const char* ssEnv = std::getenv("TW_SHRUBSCALE");
+    // Wave 18 (forest8): keep 40 % of the canopy shrubs by default. Same-exe sweep (low-sun bias
+    // gate on): keep 1.0 tLowSun 26.92/0.5612, 0.7 -> 26.93/0.5619, 0.5 -> 26.94/0.5626,
+    // 0.4 -> 0.5629+, 0 (off) -> 26.97/0.5637; aerial 25.74/0.4443 -> 25.67/0.4456 (0.5),
+    // palms 30.40/0.6565 -> 30.45/0.6563 (0.5), village 29.65 -> 29.66, swashAbove 28.54 ->
+    // 28.55/0.5533, beach 17.42 -> 17.43. The port's shrubs over-darken the low-sun hillsides and
+    // the aerial forest; thinning them is a net win everywhere except +0.05 on palms.
+    const float shrubKeep = skEnv ? (float)std::atof(skEnv) : 0.4f;
+    const float shrubScale = ssEnv ? (float)std::atof(ssEnv) : 1.0f;
+    for (size_t i = 0; i < trees.size() && !noTrees; ++i)
     {
         const twVegData::Rec& r = trees[i];
         Inst in = { r.x, r.y, r.z, r.s, r.sy, r.yaw, r.H, r.seed, 0 };
         g_inst.push_back(in);
     }
-    for (size_t i = 0; i < shrubs.size(); ++i)
+    for (size_t i = 0; i < shrubs.size() && !noShrubs; ++i)
     {
         const twVegData::Rec& r = shrubs[i];
-        Inst in = { r.x, r.y, r.z, r.s, r.sy, r.yaw, r.H, r.seed, 1 };
+        if (shrubKeep < 1.0f)
+        {
+            const unsigned int h = (unsigned int)((i + 1u) * 2654435761u);
+            if ((float)(h & 0xffffu) / 65536.0f > shrubKeep) continue;
+        }
+        Inst in = { r.x, r.y, r.z, r.s * shrubScale, r.sy, r.yaw, r.H * shrubScale,
+                    r.seed, 1 };
         g_inst.push_back(in);
     }
     for (size_t i = 0; i < g_inst.size(); ++i)
@@ -686,8 +709,12 @@ static osg::Node* build(const std::string& assetDir)
 
     osg::ref_ptr<osg::Group> group = new osg::Group;
     group->setName("Tidewater_Canopy");
-    group->addChild(buildImpostors());
-    group->addChild(g_near.group.get());
+    // forest8 diagnostic only: TW_CANOHIDE="near" / "far" / "all" drops the layer for an A/B.
+    const char* hide = std::getenv("TW_CANOHIDE");
+    const bool hideNear = hide && (std::strstr(hide, "near") || std::strstr(hide, "all"));
+    const bool hideFar = hide && (std::strstr(hide, "far") || std::strstr(hide, "all"));
+    if (!hideFar) group->addChild(buildImpostors());
+    if (!hideNear) group->addChild(g_near.group.get());
     OSG_NOTICE << "[Tidewater] Canopy: " << g_inst.size() << " plants, "
                << g_tiles.size() << " near tiles of " << TILE << " m" << std::endl;
     return group.release();

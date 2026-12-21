@@ -21,6 +21,7 @@
 
 uniform mat4 osg_ModelViewProjectionMatrix;
 uniform int twShadowAlphaMode;
+uniform float twPalmShadowDist;
 
 in vec3 osg_Vertex;
 in vec3 osg_Normal;
@@ -57,7 +58,7 @@ void main()
         float dEye = length(eyePos - p);
         // the visible material dithers near palms out over 112-128 m, broadleaf over 85-105 /
         // 100-120 m; a faded plant must not keep casting a shadow (cascade 2 reaches 420 m)
-        if ((matId < 1.5 && dEye > 132.0)
+        if ((matId < 1.5 && dEye > twPalmShadowDist)
             || (matId > 2.5 && matId < 3.5 && dEye > 122.0)
             || (matId > 5.5 && matId < 11.5 && dEye > 107.0))
         {
