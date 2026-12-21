@@ -866,7 +866,18 @@ float twCloudShadow(vec3 wp)
     }
     float T = exp(-tau) * 0.8 + exp(-tau * 0.25) * 0.2;
 )GLSL"
-    + R"GLSL(    return mix(1.0, T, 0.85);
+    + R"GLSL(    // Wave 19 (forest9): low-sun cloud-shadow gate. At tLowSun (sunDir.z 0.137) the march length
+    // through the deck is (shell thickness)/max(sunDir.z, 0.08) ~ 11 km, so tau saturates and the
+    // whole frame is multiplied by the 0.15 floor: tLowSun came out 5.8/7.8/6.4 RGB too dark
+    // (TW_CLOUDSH=0 same exe: 26.94/0.5629 -> 24.74/0.5659, full delta -5.8,-7.8,-6.4 ->
+    // +10.5,+6.4,-0.8, histL1 0.2836 -> 0.1492). The reference's cloud shadow is a top-down baked
+    // 256^2 map (SkyProClouds.js:529-552) and does not collapse at grazing sun. Fade the cloud
+    // modulation out over sunDir.z 0.14..0.42: tLowSun (0.137) gets the measured clear result,
+    // sunset (-0.04) / sunsetWest (0.031) have cloud shadow off already or measured identical
+    // (31.33/0.7121) with TW_CLOUDSH=0, and every sunlit view (>= 0.455: swashAbove, beach, under,
+    // boat, village, aerial, palms...) is bit-for-bit untouched.
+    float lowK = 1.0 - smoothstep(0.14, 0.42, sunDir.z);
+    return mix(mix(1.0, T, 0.85), 1.0, lowK);
 }
 
 // ---------------------------------------------------------------- cascaded shadow map
@@ -2052,17 +2063,18 @@ vec3 vegImpostorColor(float seed, float cr, float leaf, float bright, bool isGro
 
 // Fragment sources arrive with their own "#version 330" line; the library has to be spliced in
 // after it, because GLSL requires #version to be the very first token.
-static std::string injectCommonGLSL(const std::string& source, int vegMode = 0)
+static std::string injectCommonGLSL(const std::string& source, int vegMode = 0,
+                                    const std::string& extraDefs = std::string())
 {
     const std::string version = "#version 330";
     size_t pos = source.find(version);
     std::string extra;
     if (vegMode > 0) extra = std::string(GLSL_VEG) + (vegMode > 1 ? GLSL_VEG_FRAG : "");
-    if (pos == std::string::npos) return std::string(GLSL_COMMON) + extra + source;
+    if (pos == std::string::npos) return std::string(GLSL_COMMON) + extra + extraDefs + source;
     // Also swallow the trailing newline that follows #version.
     size_t after = pos + version.size();
     while (after < source.size() && (source[after] == '\n' || source[after] == '\r')) ++after;
-    return source.substr(0, pos) + version + "\n" + GLSL_COMMON + "\n" + extra + "\n"
+    return source.substr(0, pos) + version + "\n" + GLSL_COMMON + "\n" + extra + "\n" + extraDefs
          + source.substr(after);
 }
 

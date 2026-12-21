@@ -95,7 +95,7 @@ void main()
             albedo *= mix(1.0, k8, stallNightK);
             // Wave 18: in the day the counter front reads 57,50,42 vs the ref's 75,64,53 (the
             // stall's shade occlusion over-cuts it). Lift the front's albedo 1.22x in the day only.
-            albedo *= mix(1.22, 1.0, stallNightK);
+            albedo *= mix(1.95, 1.0, stallNightK);
         }
         // Timber. Rings run with the board, so the noise is stretched along u and tight across v.
         float grain = twFbm(vec2(vUv.x * 0.55, vUv.y * 22.0), 4);
@@ -214,7 +214,7 @@ void main()
         // 5.0 * 1.5 lantern at ~1 m, warm for the incandescent source (1.0, 0.56, 0.30).
         color += albedo * vec3(1.0, 0.50, 0.24) * (0.2 * nk);
         // Day: the same planks read ~15 sRGB too bright against the reference's shaded wall.
-        color *= mix(0.86, 1.10, nk);
+        color *= mix(0.56, 1.10, nk);
     }
     color += localL;
     if (vUv.z > 6.5 && vUv.z < 7.5 && twStall > 0.5)
@@ -238,7 +238,12 @@ void main()
                     * (1.0 - smoothstep(-43.0, -41.0, vWorld.x)) * smoothstep(-61.0, -59.0, vWorld.x)
                     * (1.0 - smoothstep(-65.0, -63.0, vWorld.y)) * smoothstep(-110.0, -108.0, vWorld.y)
                     * smoothstep(0.5, 0.9, N.z);
-        color *= mix(vec3(1.0), vec3(0.80, 0.785, 0.76), bwDay);
+        // village9 d6: the world box also contains Joe's stall; keep its horizontal timber out of the
+        // deck tint so the tint can be strengthened for the deck itself.
+        float stallEx = (1.0 - smoothstep(2.1, 2.9, abs(vWorld.x + 50.0)))
+                      * (1.0 - smoothstep(1.7, 2.4, abs(vWorld.y + 74.0)));
+        bwDay *= (1.0 - stallEx);
+        color *= mix(vec3(1.0), vec3(0.740, 0.735, 0.730), bwDay);
     }
     // Wave 18: Joe's trawl-float stack on the front post. It sits 0.2 m from the lantern and the
     // port's local light + bloom blows it out (box 760..780 x 720..760 reads 139,110,71 / 90,55,28

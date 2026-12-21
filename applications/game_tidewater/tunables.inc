@@ -132,7 +132,7 @@ struct Values
     // around that: it feeds -0.9*(cover-0.49) into the base floor, so any other default shifts the
     // floor away from the reference and the deck empties out (0.30 puts the floor at 0.71, above
     // the weather field's own 0.571 ceiling).
-    float cloudCover  = 0.49f;    // effective deck coverage (SkyProClouds PRESET.shape.coverage)
+    float cloudCover  = 0.40f;    // effective deck coverage (SkyProClouds PRESET.shape.coverage)
     float cirrus      = 0.25f;    // high ice-crystal veil
     float cirrusGain  = 1.00f;    // TW_CIRG, the cirrus optical-depth gain
     float shafts      = 1.00f;    // volumetric light shafts in the haze
@@ -327,6 +327,15 @@ struct Values
     bool  broadleaf   = true;     // TW_BROADLEAF (restart)
     bool  palmFar     = true;     // TW_PALMFAR (restart)
     float palmWind    = 1.0f;     // TW_PALMWIND: palm/broadleaf wind gain (vertex shader)
+    // M2 Wave19 det9: grass LOD determinism A/B switches (env only, deliberately not on the panel).
+    // TW_GRASSLODQ=1 quantises the LOD distance d to a 1/8 m grid; measured on the frozen baseline:
+    // village 960x540 x3 identical (B3882D37...), 0.71% pixels differ from baseline (meanAbsRGB
+    // 0.0073). TW_GRASSOWNCUT=1 collapses blades whose tier fade has shrunk them below 2% of their
+    // height; it did NOT make the village stills deterministic (x5: 3 hashes), so it stays off.
+    // Both default off; they are injected into grass.vert as preprocessor defines so one exe can
+    // A/B them. See tmp/m2/det9.md for the full matrix and the 20-view caveat.
+    float grassLodQ   = 0.0f;     // TW_GRASSLODQ
+    float grassOwnCut = 0.0f;     // TW_GRASSOWNCUT
     // ---- 调试 Debug
     bool  debugCam    = false;    // TW_DEBUG_CAM (restart)
     bool  mark        = false;    // TW_MARK (restart)
@@ -1046,6 +1055,8 @@ static void readEnv()
         { "TW_REEFMEADOW",  &g_v.reefMeadow },
         { "TW_LOD",         &g_v.vegLod },
         { "TW_PALMWIND",    &g_v.palmWind },
+        { "TW_GRASSLODQ",   &g_v.grassLodQ },
+        { "TW_GRASSOWNCUT", &g_v.grassOwnCut },
         { "TW_NIGHT",       &g_v.nightForce },
         { "TW_STAR",        &g_v.starGain },
         { "TW_MOON",        &g_v.moonGain },

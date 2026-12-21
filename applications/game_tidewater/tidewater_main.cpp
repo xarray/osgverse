@@ -671,11 +671,20 @@ static osg::Program* createProgram(const std::string& vsName, const std::string&
         OSG_WARN << "[Tidewater] Failed to load shaders: " << vsName << " / " << fsName << std::endl;
         return NULL;
     }
+    // Wave19 det9: grass LOD determinism A/B switches (TW_GRASSLODQ / TW_GRASSOWNCUT). readEnv has
+    // already run, so the same exe can A/B them at startup; with both off the shader is unchanged.
+    // Both stayed default-off: neither removed the village 960x540 residual (see tmp/m2/det9.md).
+    std::string vsDefs;
+    if (vsFile == "grass.vert")
+    {
+        if (tw_tune::g_v.grassLodQ > 0.5f) vsDefs += "#define TW_GRASSLODQ 1\n";
+        if (tw_tune::g_v.grassOwnCut > 0.5f) vsDefs += "#define TW_GRASSOWNCUT 1\n";
+    }
     // Splice the shared library in after #version. The debug shaders are hand-written GLSL with
     // nothing to share, and they would collide with the library's uniform block.
     if (dbgEnv == NULL || dbgEnv[0] == '0' || dbgEnv[0] == '5')
     {
-        vs->setShaderSource(injectCommonGLSL(vs->getShaderSource(), vegMode > 0 ? 1 : 0));
+        vs->setShaderSource(injectCommonGLSL(vs->getShaderSource(), vegMode > 0 ? 1 : 0, vsDefs));
         fs->setShaderSource(injectCommonGLSL(fs->getShaderSource(), vegMode));
     }
     if (const char* dmp = std::getenv("TW_DUMP"))
@@ -1030,6 +1039,14 @@ static void twApplyAtmosphere()
     // arguments in the wrong order, so twNight was ~1 at noon and ~0.16 at midnight: the meter's
     // night clamp and the vegetation/emissive (1 - twNight) terms were inverted all day.
     if (g_night.valid()) g_night->set(night);
+    if (tw_tune::u_cloudCover.valid())
+    {
+        // Wave19 misc9: the 0.40 deck-cover calibration is daylight only. Same-exe A/B: night-beach
+        // 31.79/0.6698 at 0.49 vs 33.85/0.6864 at 0.40 -> blend back to the old 0.49 at night
+        // (sunset has twNight ~0.11, below the 0.15 ramp, so it keeps the daylight 0.40).
+        const float nk = smoothstepf(0.15f, 0.60f, night);
+        tw_tune::u_cloudCover->set(tw_tune::g_v.cloudCover + (0.49f - tw_tune::g_v.cloudCover) * nk);
+    }
     if (g_wetDim.valid())
         g_wetDim->set(1.0f - 0.55f * smoothstepf(17.6f, 18.0f, tw_tune::g_v.timeOfDay));
     {
@@ -4137,7 +4154,13 @@ int main(int argc, char** argv)
     // The reference's photoscanned prop atlas and its hand-painted sign atlas (round16).
     twLoadRawRGBA(ASSET_DIR + "props/props_atlas_a.raw", 2048, 2048, g_tex.propAtlas, true);
     twLoadRawRGBA(ASSET_DIR + "props/signs_2048x1024.raw", 2048, 1024, g_tex.signAtlas, false);
-    twLoadTitleOverlay(ASSET_DIR + "overlays/title_2400x1350.raw");
+    // Wave19 det9: the static 2400x1350 title overlay is retired (the M2 loader/start screen uses
+    // the keyart instead) and the raw is no longer shipped. The old unconditional load therefore
+    // printed "title overlay missing" on every run. Only try it when the legacy asset is
+    // explicitly requested; without the texture post_process.inc already defaults titleAmount to 0,
+    // so the default start screen and every --shot are byte-identical.
+    if (const char* to = std::getenv("TW_TITLE_OVERLAY"))
+        if (to[0] == '1') twLoadTitleOverlay(ASSET_DIR + "overlays/title_2400x1350.raw");
     twLoadFoamPattern(twAssetPath("ocean/foam_1024.raw"));
     // M1-E: the reference village's 14 baked PBR maps (assets/village/vlg_*.raw). Loaded once here
     // like every other material map; village.inc binds them on the village StateSet and falls back

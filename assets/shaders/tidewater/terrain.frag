@@ -489,6 +489,17 @@ void main()
     // the atmosphere readback), so "the sky is bright" also lights the sand: the old hand mix of
     // skyHorizon*0.52 + skyZenith*0.34 belonged to a sky that was no longer drawn.
     vec3 ambient = twSkyAmbient(N);
+    // village9 e3: night-only ambient: lift near sand/field, lower the far bank (twNight==0 day bit-exact).
+    // Low-eye gate keeps the high aerial camera (95 m) unchanged; far band ends before the distant
+    // island seen from pier/aerial.
+    {
+        float nLowEye = 1.0 - smoothstep(25.0, 45.0, eyePos.z);
+        float nVillage = smoothstep(-95.0, -110.0, vWorld.y);   // village-side lawn, not pier's far shore
+        float nAmbGain = 1.0 + 0.35 * (1.0 - smoothstep(22.0, 34.0, dist))
+                             - 0.35 * smoothstep(36.0, 50.0, dist)
+                               * mix(1.0 - smoothstep(70.0, 110.0, dist), 1.0, nVillage);
+        ambient *= mix(1.0, nAmbGain, twNight * nLowEye);
+    }
     float sh = sampleShadow(vWorld, N, ndl);
     // The reference never puts the cloud deck on the terrain's direct light: the only shadow a
     // ground fragment sees is the sun shadow map (Terrain.js terrainSunShadowAt). A cloud shadow

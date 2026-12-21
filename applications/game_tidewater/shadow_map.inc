@@ -356,8 +356,16 @@ static osg::StateSet* createShadowAlphaStateSet(int mode, osg::Texture2D* leafCl
                                          osg::StateAttribute::PROTECTED);
     ss->addUniform(new osg::Uniform("twShadowAlphaMode", mode));
     // forest8 A/B (same-exe layer isolation): palm-shadow depth reach (m) and leaflet thin factor.
-    // Defaults reproduce the shipped behaviour exactly (132 m / 1.0).
-    float psDist = 132.0f, psThin = 1.0f;
+    // Wave 19 (forest9): the reach default is 75 m, not 132 m. Measured same-exe (2560x1267,
+    // TW_PALMSHDIST sweep): the headland grove in swashAbove is 75-130 m from the eye and its
+    // alpha-cutout leaf shadows read as a dark sheet over the sand (ref has only the compact
+    // near-crown shadows); cutting the palm twins beyond 75 m gives swashAbove 28.56/0.5533 ->
+    // 27.07/0.5582, crop(1700,0,860,700) RMSE 45.74 -> 40.55, dark<70 8.8% -> 4.9% (ref 7.1%),
+    // while palms 30.46/0.6561 (was 30.45/0.6562), village 29.64/0.4775, aerial/beach/sunset/
+    // boat unchanged. 75 also beat 100 (27.82/0.5567), 85 (crop 42.56) and matched 65 (crop 40.59).
+    // The near palms (< 75 m) keep their full leaf shadow.
+    // twPalmShadowThin default 1.0 = unchanged mask.
+    float psDist = 75.0f, psThin = 1.0f;
     if (const char* e = std::getenv("TW_PALMSHDIST")) psDist = (float)std::atof(e);
     if (const char* e = std::getenv("TW_PALMSHTHIN")) psThin = (float)std::atof(e);
     ss->addUniform(new osg::Uniform("twPalmShadowDist", psDist));
