@@ -93,6 +93,7 @@ FILE(GLOB_RECURSE BIM_READER_SOURCES CONFIGURE_DEPENDS
     "${BIM_READER_DIR}/src/tdb/*.cpp"
     "${BIM_READER_DIR}/src/pla/*.cpp"
     "${BIM_READER_DIR}/src/svf/*.cpp"
+    "${BIM_READER_DIR}/src/f2d/*.cpp"
     "${BIM_READER_DIR}/src/fragments/*.cpp"
     "${BIM_READER_DIR}/src/skp/*.cpp"
     "${BIM_READER_DIR}/src/write/*.cpp")

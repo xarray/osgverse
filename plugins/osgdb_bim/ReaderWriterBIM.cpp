@@ -1150,6 +1150,7 @@ public:
         supportsExtension("dwg", "AutoCAD drawing format");
         supportsExtension("dxf", "AutoCAD interchange format");
         supportsExtension("svf", "Autodesk SVF (LMV) scene package");
+        supportsExtension("f2d", "Autodesk Forge 2D (F2D) drawing package");
         supportsExtension("dgn", "MicroStation DGN (V8 compound file / legacy V7 ISFF)");
         supportsExtension("sldprt", "SolidWorks part (container/properties; optional cadmpeg STEP geometry)");
         supportsExtension("sldasm", "SolidWorks assembly (container/properties; B-rep not decoded)");
@@ -1210,7 +1211,7 @@ public:
     }
 
     virtual const char* className() const
-    { return "[osgVerse] BIM (IFC/NWC/NWD/NWF/RVT/DWG/DXF/DGN/SVF/Tekla/Archicad/"
+    { return "[osgVerse] BIM (IFC/NWC/NWD/NWF/RVT/DWG/DXF/DGN/SVF/F2D/Tekla/Archicad/"
              "SolidWorks/CATIA/STEP/IGES/Fragments/SketchUp) reader & writer"; }
 
     std::string getRealFileName(const std::string& path, std::string& ext) const
@@ -1575,7 +1576,7 @@ protected:
     {
         return ext == "ifc" || ext == "ifczip" || ext == "nwc" || ext == "nwd" ||
                ext == "nwf" || ext == "rvt" || ext == "rfa" || ext == "dwg" ||
-               ext == "dxf" || ext == "svf" || ext == "verse_bim" ||
+               ext == "dxf" || ext == "svf" || ext == "f2d" || ext == "verse_bim" ||
                ext == "dgn" || ext == "sldprt" || ext == "sldasm" || ext == "slddrw" ||
                ext == "catpart" || ext == "catproduct" || ext == "catdrawing" ||
                ext == "step" || ext == "stp" || ext == "p21" ||
