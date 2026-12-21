@@ -17,7 +17,6 @@
 | `oracle/tools_gen_fish.mjs` | 参考侧鱼 bake 的可追踪 oracle 副本（读 `reference/src`，写 `build/ref/`） |
 | `opensource/package.ps1` | 把复刻部分（app 源码/着色器/tools/docs/README/媒体，不含 `reference/`、运行资产、引擎、二进制）打包到 `dist/tidewater-osg`，用于 GitHub 开源仓库 |
 | `ref_capture/` | 参考静帧抓取（headless Chrome + WebGPU）与 ref/port 对比工具；见其 [README](ref_capture/README.md) |
-| `promo/` | 宣传片后期管线（Python 3 + Pillow + numpy + ffmpeg）：`timeline.py` 时间线/字幕、`make_overlays.py` 叠加层、`make_audio.py` 环境音混音、`build_promo.py` 调色/推拉/xfade/混流；成片与原始素材在 [`docs/fidelity/media/promo/`](../docs/fidelity/media/promo/README.md) |
 | `../run_tidewater.ps1` | 旧的交互启动脚本（仍在，可能被执行策略挡；见下） |
 
 `applications/game_tidewater/tools/` 下另有 8 个 `*_check.cpp`（`gen/veg/cloud/reef/fish/canopy/boat/village` 的生成器回归工具），

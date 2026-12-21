@@ -1,6 +1,6 @@
 # Tidewater 复刻差距评估与下一阶段计划（审阅稿）
 
-> **Wave 17（2026-12-21）**：同步上游最新 master `7dec046a`；仓库改为上游根布局（`applications/game_tidewater/`、`assets/shaders/tidewater/`、`build/`，去掉 `osgverse/` 包装）；`shaderlib.inc` 合并上游 `std::string` 分段 + 保留 `twFog` 修复；重建 exe **17:28:35 / 3,437,568 B / `865237AB…`**，960×540 `3E36507A…`，20 机位复测 18/20 完全相同（night-beach 33.61/0.6566、night-pier 36.47/0.5072 容差内）；另加宣传片/promo。
+> **Wave 17（2026-12-21）**：同步上游最新 master `7dec046a`；仓库改为上游根布局（`applications/game_tidewater/`、`assets/shaders/tidewater/`、`build/`，去掉 `osgverse/` 包装）；`shaderlib.inc` 合并上游 `std::string` 分段 + 保留 `twFog` 修复；重建 exe **17:28:35 / 3,437,568 B / `865237AB…`**，960×540 `3E36507A…`，20 机位复测 18/20 完全相同（night-beach 33.61/0.6566、night-pier 36.47/0.5072 容差内）。
 >
 > **Wave 16（2026-12-20）**：已同步上游 `f524d9a0` 后继续收残余：海岸白带/左水带（安全视角门控）、夜间云采样倾角、山坡高日光地毯/冠层暗部、Joe 灯侧墙/冰台/C 远窗、Esc 退出根因/设置夹取/面板截图；最终 exe **15:35:35 / 3,435,008 B / sha256 `1CA9F6FB…90A4F64B`** + shader 树 `2CB33B34…`；QA §21：**0 回归 / 3 改善（aerial 25.74、night-beach 33.58、night-village 12.40）/ 17 容差内**；960×540 `3E36507A…`。
 >
