@@ -464,7 +464,10 @@ namespace
         {
             OSG_WARN << "[Drawer2D] Unable to use font: " << name << std::endl; return false;
         }
-        text->size(size); text->text(utf8.c_str()); return true;
+        // ThorVG interprets font size in points with 96 DPI, while Drawer2D callers
+        // (and the previous Blend2D backend) specify the em size in pixels
+        text->size(size * 72.0f / 96.0f);
+        text->text(utf8.c_str()); return true;
     }
 
     static void addTextPaint(TvgCore* core, const osg::Vec2f& pos, float size,
@@ -517,13 +520,15 @@ namespace
         bool valid = (text->bounds(&x, &y, &w, &h) == tvg::Result::Success);
         float ascent = size, descent = 0.0f, lineGap = 0.0f;
         if (text->metrics(metrics) == tvg::Result::Success)
-        { ascent = metrics.ascent; descent = metrics.descent; lineGap = metrics.linegap; }
+        { ascent = metrics.ascent; descent = std::fabs(metrics.descent); lineGap = metrics.linegap; }
         text->unref();
         if (!valid) return osg::Vec4();
 
-        // Keep the previous backend's conventions so existing callers do not need changes
-        if (wideStyle) return osg::Vec4(x, y - ascent, w + ascent, h + lineGap + size);
-        else return osg::Vec4(x, y - ascent + descent, w, h + lineGap + size);
+        // Keep the previous Blend2D conventions so existing callers do not need changes:
+        // x is the left bearing, y is the descent (positive), and the box height is
+        // one em plus line gap instead of the tight glyph height.
+        if (wideStyle) return osg::Vec4(x, 0.0f, w + ascent, lineGap + size);
+        else return osg::Vec4(x, descent, w, lineGap + size);
     }
 }
 

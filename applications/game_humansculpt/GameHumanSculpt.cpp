@@ -1679,6 +1679,12 @@ int main(int argc, char** argv)
     }
 
     osgViewer::Viewer viewer;
+    // Single-threaded rendering: the ImGui panel runs in the camera's POST_DRAW
+    // callback and edits the mesh/deformer/skeleton, while PlayerAnimation updates
+    // the vertex arrays in the update traversal. OSG's default DrawThreadPerContext
+    // would run those on different threads, racing on the sketch/VBO data and
+    // tearing the two OZZ submeshes apart for a frame after every edit.
+    viewer.setThreadingModel(osgViewer::Viewer::SingleThreaded);
     viewer.addEventHandler(new osgViewer::StatsHandler);
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getStateSet()));
@@ -2129,7 +2135,7 @@ int main(int argc, char** argv)
         if (def) w = def->weights;
         return w;
     };
-    auto applyState = [&]()
+    auto applyStateNow = [&]()
     {
         deformer->setBodyParameters(state.body);
         deformer->setFaceState(state.face, state.sculpt);
@@ -2157,7 +2163,12 @@ int main(int argc, char** argv)
                    << (bb.yMax() - bb.yMin()) << " m update=" << deformer->getLastUpdateMs()
                    << " ms bounds=" << formatBounds(bb) << std::endl;
     };
-    auto commitState = [&](const humansculpt::ProjectState& next)
+    auto applyState = [&]() { applyStateNow(); };
+    // Changes made by the ImGui panel arrive in the camera POST_DRAW callback,
+    // i.e. mid-render traversal. Update only the plain state there and apply the
+    // deformer/skeleton/HUD update at the top of the next frame instead.
+    bool uiApplyPending = false;
+    auto pushUndoFor = [&](const humansculpt::ProjectState& next)
     {
         if (!state.sameDocument(next))
         {
@@ -2165,8 +2176,18 @@ int main(int argc, char** argv)
             if (undoStack.size() > 100) undoStack.erase(undoStack.begin());
             redoStack.clear();
         }
+    };
+    auto commitState = [&](const humansculpt::ProjectState& next)
+    {
+        pushUndoFor(next);
         state = next;
-        applyState();
+        applyStateNow();
+    };
+    auto commitStateDeferred = [&](const humansculpt::ProjectState& next)
+    {
+        pushUndoFor(next);
+        state = next;
+        uiApplyPending = true;
     };
     auto undoState = [&]()
     {
@@ -2331,16 +2352,30 @@ int main(int argc, char** argv)
         ctx.renderMode = &renderMode; ctx.projectPath = &projectPath;
         ctx.exportPrefix = &uiExportPrefix; ctx.exportFormats = uiExportFormats;
         ctx.showLandmarks = &showLandmarks; ctx.selectedLandmark = &selectedLandmark;
-        ctx.commitState = [&](const humansculpt::ProjectState& next) { commitState(next); };
+        // ImGui callbacks run in the camera POST_DRAW pass: only record the state
+        // change here and let the main loop apply it before the next viewer.frame().
+        ctx.commitState = [&](const humansculpt::ProjectState& next) { commitStateDeferred(next); };
         ctx.pushUndo = [&]()
         {
             undoStack.push_back(state);
             if (undoStack.size() > 100) undoStack.erase(undoStack.begin());
             redoStack.clear();
         };
-        ctx.applyState = [&]() { applyState(); };
-        ctx.undo = [&]() { undoState(); };
-        ctx.redo = [&]() { redoState(); };
+        ctx.applyState = [&]() { uiApplyPending = true; };
+        ctx.undo = [&]()
+        {
+            if (undoStack.empty()) return;
+            redoStack.push_back(state);
+            state = undoStack.back(); undoStack.pop_back();
+            uiApplyPending = true;
+        };
+        ctx.redo = [&]()
+        {
+            if (redoStack.empty()) return;
+            undoStack.push_back(state);
+            state = redoStack.back(); redoStack.pop_back();
+            uiApplyPending = true;
+        };
         ctx.canUndo = [&]() { return !undoStack.empty(); };
         ctx.canRedo = [&]() { return !redoStack.empty(); };
         ctx.randomBody = [&]()
@@ -2350,7 +2385,7 @@ int main(int argc, char** argv)
             humansculpt::ProjectState next = state;
             randomizeBody(next.body, newSeed);
             next.body.selected = state.body.selected; next.body.seed = newSeed;
-            commitState(next);
+            commitStateDeferred(next);
         };
         ctx.loadClip = [&](int index, float ratio, bool paused)
         { return loadAnimationClip(index, ratio, paused); };
@@ -2762,6 +2797,11 @@ int main(int argc, char** argv)
     osg::Timer_t lastHudTick = osg::Timer::instance()->tick();
     while (!viewer.done())
     {
+        if (uiApplyPending)
+        {
+            uiApplyPending = false;
+            applyStateNow();
+        }
         if (!legacyMorph) updateLandmarkOverlay();
         if (materialsLoaded)
         {
@@ -2781,7 +2821,20 @@ int main(int argc, char** argv)
         }
     }
 
-    if (imgui.valid()) imgui->shutdown();
+    // Tear down while the viewer/GL context is still alive: make sure no
+    // rendering thread can still run the ImGui POST_DRAW panel or read the
+    // meshes, detach the per-frame modifier (it captures local state that dies
+    // before the scene graph), then release the scene before locals go away.
+    viewer.stopThreading();
+    if (player.valid())
+        player->setMeshModifier(osgVerse::PlayerAnimation::MeshModifierFunc());
+    if (imgui.valid())
+    {
+        osg::GraphicsContext* gc = viewer.getCamera() ? viewer.getCamera()->getGraphicsContext() : NULL;
+        if (gc) gc->makeCurrent();
+        imgui->shutdown();
+    }
+    viewer.setSceneData(NULL);
     if (!legacyMorph && !projectPath.empty() && (!agentMode || explicitProject))
     {
         std::error_code ec;

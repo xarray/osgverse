@@ -2213,6 +2213,21 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
   compatibility 走 `[GPU]` 3 draws；`--cpu` 走 `[CPU]` 62 draws；缺失 GPU shader 时显示
   `[CPU] [GPU shaders not found]` 并正常渲染。
 
+## 修复 Drawer2D（ThorVG）文本缩放与包围盒偏差（2026-12-18）
+
+- 背景：`Drawer2D` 从 Blend2D 切到 ThorVG 后，文本按 `textSize` 绘制时出现偏大、顶部被画布裁切的问题。
+- 根因 1（字号单位）：ThorVG 的 `Text::size()` 按 96 DPI 的 point 解释（`FontLoader::DPI = 96/72`），
+  直接传像素字号会放大 4/3；现统一在 `setupText()` 中换算 `size * 72/96`，与 Blend2D 的像素 em 语义一致。
+- 根因 2（包围盒约定）：旧 Blend2D 的 `getUtf8TextBoundingBox` 返回
+  `(左bearing, descent(正值), 宽度, lineGap + size)`，而 ThorVG 版返回了 `y - ascent + descent`
+  且高度叠加了 tight glyph height + size，调用方按 `bbox[1] / 2` 定位基线时会把文本推到画布外。
+  现恢复旧约定：`getUtf8TextBoundingBox` 返回 `(x, |descent|, w, lineGap + size)`，
+  `getTextBoundingBox` 返回 `(x, 0, w + ascent, lineGap + size)`；`drawText/drawUtf8Text` 仍以 pos 为基线，
+  通过 `translate(pos.x, pos.y - ascent)` 对齐 ThorVG 的 top-left 原点。
+- 验证：用 `assets/misc/LXGWFasmartGothic.ttf` 按调用方算法（`canvasW = maxWidth + size`,
+  `canvasH = size*1.5 + size*1.1*(lines-1)`, `x=(W-width)/2-bbox[0]`, `y=size+bbox[1]/2`）绘制
+  `Hello World` / `Ag` / `你好世界` / 多行文本，修改前像素包围盒顶边为 y=0（被裁切），修改后全部落在画布内且水平居中。
+
 ## Contributing
 
 When contributing:
