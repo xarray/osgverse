@@ -42,6 +42,30 @@ static int g_treeVariants = 3;
 static osg::ref_ptr<osg::Texture2D> g_impA, g_impB;
 static bool g_ready = false;
 
+// Wave 15 (forest6): crown colour / low-sun / hill-shadow A/B knobs. The defaults below are the
+// tuned deck values; every one of them can be overridden through the environment for same-exe
+// A/B runs (TW_CTINT="r,g,b", TW_CGAIN="near,far", TW_CLOW="gain,z0,z1", TW_CHILL="0..1").
+// Shipped crown tint = (0.946, 0.78, 1.15): the high-sun olive trim. Same-exe sweep (2560):
+// aerial 26.91/0.4380 -> 26.66/0.4405, village 30.01/0.4757 -> 29.90/0.4772, swashAbove
+// 30.60/0.5444 -> 30.46/0.5462, palms 30.88/0.6553 -> 30.84/0.6555; tLowSun 27.32/0.5592 ->
+// 27.56/0.5611, so canopy.frag/canopy_imp.frag gate the trim off at low sun (sunDir.z ramp) and
+// at night (twNight), leaving the Wave 14 tint there.
+static osg::Vec3 g_crownTint(0.946f, 0.78f, 1.15f);
+static float g_nearGain = 2.2f, g_farGain = 2.2f;
+static float g_lowSunGain = 0.0f, g_lowSunZ0 = 0.12f, g_lowSunZ1 = 0.42f;
+static float g_canopyNoHill = 0.0f;
+static float g_impAoFloor = 0.26f, g_impAmbFloor = 0.45f;
+static float g_impSkyK = 0.55f, g_impBounceK = 1.0f;
+static float g_shadowDisable = 0.0f;   // TW_CSHD: 0..1, canopies ignore the cascade shadow
+// Wave 16 (forest7): high-sun closed-canopy shade + low-sun grazing fill A/B knobs.
+// canopyHiSun = (shade strength, sunDir.z ramp start/end, world-noise mix); gated to high sun
+// and off at night. canopyWarmFill = (ambient gain, band start/end, additive albedo gain).
+// Tuned same-exe with the carpet gate above (TW_CHSUN="0.55,0.62,0.68,0.8"): aerial SSIM
+// 0.4415 -> 0.4443 at the same RMSE 25.74, palms 30.36 -> 30.49 (still < 30.75). 0 disables.
+static float g_hiSunShade = 0.55f, g_hiSunZ0 = 0.62f, g_hiSunZ1 = 0.68f, g_hiSunNoise = 0.8f;
+static float g_warmAmb = 0.0f, g_warmZ0 = 0.09f, g_warmZ1 = 0.13f, g_warmAdd = 0.0f;
+static float g_warmGamma = 0.0f;
+
 static bool loadVariants(const std::string& path)
 {
     FILE* fp = fopen(path.c_str(), "rb");
@@ -193,8 +217,17 @@ static osg::StateSet* nearState()
     applyShadowUniforms(ss.get());
     ss->addUniform(new osg::Uniform("leafCluster", (int)TU_LEAF_CLUSTER));
     ss->addUniform(new osg::Uniform("canopyNear", osg::Vec2(TREE_NEAR, SHRUB_NEAR)));
-    ss->addUniform(new osg::Uniform("canopyGain", 2.2f));
-    ss->addUniform(new osg::Uniform("shadowDisable", 0.0f));
+    ss->addUniform(new osg::Uniform("canopyGain", g_nearGain));
+    ss->addUniform(new osg::Uniform("canopyTint", g_crownTint));
+    ss->addUniform(new osg::Uniform("canopyLowSun", osg::Vec4(g_lowSunGain, g_lowSunZ0,
+                                                               g_lowSunZ1, 0.0f)));
+    ss->addUniform(new osg::Uniform("canopyNoHill", g_canopyNoHill));
+    ss->addUniform(new osg::Uniform("canopyHiSun", osg::Vec4(g_hiSunShade, g_hiSunZ0, g_hiSunZ1,
+                                                             g_hiSunNoise)));
+    ss->addUniform(new osg::Uniform("canopyWarmFill", osg::Vec4(g_warmAmb, g_warmZ0, g_warmZ1,
+                                                                g_warmAdd)));
+    ss->addUniform(new osg::Uniform("canopyWarmGamma", g_warmGamma));
+    ss->addUniform(new osg::Uniform("shadowDisable", g_shadowDisable));
     if (twVeg::g_leafAtlas.valid())
         ss->setTextureAttributeAndModes(TU_LEAF_CLUSTER, twVeg::g_leafAtlas.get(),
                                         osg::StateAttribute::ON);
@@ -221,11 +254,22 @@ static osg::StateSet* impState()
     ss->addUniform(new osg::Uniform("vegOctN", (float)g_octN));
     ss->addUniform(new osg::Uniform("vegCells", (float)((int)g_variants.size() * g_octN)));
     ss->addUniform(new osg::Uniform("vegShrubVariantBase", (float)g_treeVariants));
-    ss->addUniform(new osg::Uniform("canopyGain", 2.2f));
+    ss->addUniform(new osg::Uniform("canopyGain", g_farGain));
+    ss->addUniform(new osg::Uniform("canopyTint", g_crownTint));
+    ss->addUniform(new osg::Uniform("canopyLowSun", osg::Vec4(g_lowSunGain, g_lowSunZ0,
+                                                               g_lowSunZ1, 0.0f)));
+    ss->addUniform(new osg::Uniform("canopyNoHill", g_canopyNoHill));
+    ss->addUniform(new osg::Uniform("canopyHiSun", osg::Vec4(g_hiSunShade, g_hiSunZ0, g_hiSunZ1,
+                                                             g_hiSunNoise)));
+    ss->addUniform(new osg::Uniform("canopyWarmFill", osg::Vec4(g_warmAmb, g_warmZ0, g_warmZ1,
+                                                                g_warmAdd)));
+    ss->addUniform(new osg::Uniform("canopyWarmGamma", g_warmGamma));
+    ss->addUniform(new osg::Uniform("canopyImpA", osg::Vec4(g_impAoFloor, g_impAmbFloor,
+                                                             g_impSkyK, g_impBounceK)));
     // P18 tested shadowDisable=1 here (the reference's impostor quads never enter a shadow pass,
     // while this build's whole-island crown proxy puts every far crown inside its own shadow):
     // the village hillside got *worse* (6.15 -> 6.45), so the P17 behaviour is kept.
-    ss->addUniform(new osg::Uniform("shadowDisable", 0.0f));
+    ss->addUniform(new osg::Uniform("shadowDisable", g_shadowDisable));
     if (g_impA.valid())
         ss->setTextureAttributeAndModes(TU_CANOPY_IMP_A, g_impA.get(), osg::StateAttribute::ON);
     if (g_impB.valid())
@@ -337,9 +381,12 @@ struct NearSet
 
 static NearSet g_near;
 
+static void updateProxyVisibility(const osg::Vec3& eye);
+
 static void update(const osg::Vec3& eye)
 {
     if (!g_ready) return;
+    updateProxyVisibility(eye);
     const float reach = std::max(TREE_NEAR, SHRUB_NEAR) * 1.06f + TILE * 0.75f;
     const float drop = reach + TILE;
     const long long ix0 = (long long)std::floor((eye.x() - reach) / TILE);
@@ -403,11 +450,45 @@ static void update(const osg::Vec3& eye)
 // (RMSE +0.10, SSIM +0.0049). TW_CANOPYPROXY=1 restores the proxy for A/B; =0 is still off.
 static osg::ref_ptr<osg::Group> g_proxy;
 static osg::Node* shadowProxyNode() { return g_proxy.get(); }
+// Wave 15 (forest6): optional distance band for the shadow proxy (0 = unlimited). The tiles stay
+// in the group; updateProxyVisibility() toggles their node mask from the main eye each frame, so
+// the same selection applies to the shadow cascades and the colour pass. Gives a selective
+// "near/mid crowns still cast, the 150-300 m billboards do not" middle ground between the old
+// all-on (over-shadows the far forest) and all-off (far canopy reads bright green in aerial).
+struct ProxyTile
+{
+    osg::ref_ptr<osg::Geode> geode;
+    osg::Vec3 center;
+};
+static std::vector<ProxyTile> g_proxyTiles;
+static float g_proxyMinDist = 0.0f, g_proxyMaxDist = 0.0f;
+
+static void updateProxyVisibility(const osg::Vec3& eye)
+{
+    if (!g_proxy.valid() || g_proxyTiles.empty()) return;
+    for (size_t i = 0; i < g_proxyTiles.size(); ++i)
+    {
+        const float d = (g_proxyTiles[i].center - eye).length();
+        const bool on = (g_proxyMinDist <= 0.0f || d >= g_proxyMinDist)
+                     && (g_proxyMaxDist <= 0.0f || d <= g_proxyMaxDist);
+        g_proxyTiles[i].geode->setNodeMask(on ? 0xffffffffu : 0u);
+    }
+}
 
 static osg::Group* buildShadowProxy()
 {
     const char* cp = std::getenv("TW_CANOPYPROXY");
-    if (!cp || cp[0] != '1') return NULL;
+    if (!cp || !cp[0] || cp[0] == '0') return NULL;
+    // "1" (or any single number <= 1) keeps the old whole-island proxy; "130" enables only crowns
+    // within 130 m of the eye; "130,400" enables a distance band (min,max).
+    g_proxyMinDist = 0.0f; g_proxyMaxDist = 0.0f;
+    {
+        float a = 0.0f, b = 0.0f;
+        const int nf = std::sscanf(cp, "%f,%f", &a, &b);
+        if (nf == 1 && a > 1.0f) g_proxyMaxDist = a;
+        else if (nf >= 2) { g_proxyMinDist = a; g_proxyMaxDist = b; }
+    }
+    g_proxyTiles.clear();
     twGen::canopy::buildLobeTable(g_lobeTable);
     struct Accum
     {
@@ -480,6 +561,8 @@ static osg::Group* buildShadowProxy()
     {
         Accum& a = it->second;
         if (!a.v.valid() || a.v->empty()) continue;
+        const long long key = it->first;
+        const long long ix = key / 8192 - 4096, iy = key % 8192 - 4096;
         osg::ref_ptr<osg::Geometry> geom = new osg::Geometry;
         geom->setUseDisplayList(false);
         geom->setUseVertexBufferObjects(true);
@@ -492,10 +575,16 @@ static osg::Group* buildShadowProxy()
         geode->setName("Tidewater_CanopyShadowProxyTile");
         geode->addDrawable(geom.get());
         group->addChild(geode.get());
+        ProxyTile pt;
+        pt.geode = geode;
+        pt.center = osg::Vec3(((float)ix + 0.5f) * TILE, ((float)iy + 0.5f) * TILE,
+                              (bb.zMin() + bb.zMax()) * 0.5f);
+        g_proxyTiles.push_back(pt);
         tris += a.i->size() / 3;
     }
     OSG_NOTICE << "[Tidewater] Canopy shadow proxy: " << g_inst.size() << " plants in "
                << tiles.size() << " tiles, " << tris << " tris (per-lobe crown ellipsoids)"
+               << (g_proxyMaxDist > 0.0f ? ", max distance band active" : ", whole island")
                << std::endl;
     return group.release();
 }
@@ -550,6 +639,28 @@ static osg::Geode* buildImpostors()
 // ---------------------------------------------------------------- assemble
 static osg::Node* build(const std::string& assetDir)
 {
+    // Wave 15 (forest6) A/B overrides (same-exe sweeps); defaults are the shipped deck values.
+    {
+        if (const char* e = std::getenv("TW_CTINT"))
+            std::sscanf(e, "%f,%f,%f", &g_crownTint.x(), &g_crownTint.y(), &g_crownTint.z());
+        if (const char* e = std::getenv("TW_CGAIN"))
+            std::sscanf(e, "%f,%f", &g_nearGain, &g_farGain);
+        if (const char* e = std::getenv("TW_CLOW"))
+            std::sscanf(e, "%f,%f,%f", &g_lowSunGain, &g_lowSunZ0, &g_lowSunZ1);
+        if (const char* e = std::getenv("TW_CHILL"))
+            g_canopyNoHill = (float)std::atof(e);
+        if (const char* e = std::getenv("TW_CIMP"))
+            std::sscanf(e, "%f,%f,%f,%f", &g_impAoFloor, &g_impAmbFloor, &g_impSkyK,
+                        &g_impBounceK);
+        if (const char* e = std::getenv("TW_CSHD"))
+            g_shadowDisable = (float)std::atof(e);
+        if (const char* e = std::getenv("TW_CHSUN"))
+            std::sscanf(e, "%f,%f,%f,%f", &g_hiSunShade, &g_hiSunZ0, &g_hiSunZ1, &g_hiSunNoise);
+        if (const char* e = std::getenv("TW_CWARM"))
+            std::sscanf(e, "%f,%f,%f,%f", &g_warmAmb, &g_warmZ0, &g_warmZ1, &g_warmAdd);
+        if (const char* e = std::getenv("TW_CWGAM"))
+            g_warmGamma = (float)std::atof(e);
+    }
     if (!loadVariants(assetDir + "vegetation/canopy_near.bin")) return NULL;
     const int w = (int)g_variants.size() * g_octN * g_framePx, h = g_octN * g_framePx;
     g_impA = loadAtlas(assetDir + "vegetation/canopy_imp_a.raw", w, h);

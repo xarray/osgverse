@@ -1,6 +1,8 @@
 # Tidewater 复刻文档与证据索引（fidelity）
 
-> **PR 说明**：本 PR 分支包含 docs/fidelity/（报告/并排图/效果图/演示视频）、	ools/、RUN.md 与 pplications/tidewater_demo/；未包含 efshots/（约 20 MiB 参考截图，可用 	ools/ref_capture/capture_ref.mjs 从上游参考项目重新抓取）与 	mp/ 临时证据。运行资产（约 125 MiB）按 ssets/MANIFEST.md 生成，不随 PR 分发。
+> **布局说明（2026-12-21，Wave 17）**：仓库已改为上游 osgVerse 根布局（`applications/game_tidewater/`、`assets/shaders/tidewater/`、`tools/`）；本索引与 §0–§22 报告中出现的 `osgverse/…`、`tidewater_demo`、`build/verse` 等为当时历史路径，阅读时对应到新根路径即可。
+
+> **说明（2026-12-17，Wave 15）**：PR #36 已合并进上游 `xarray/osgverse` `master`（`f524d9a0` 起；Tidewater 位于 `applications/game_tidewater/`，着色器在 `assets/shaders/tidewater/`，含 Linux/GLES 修复、reef 越界修复与 `download_assets.py` 自动资产下载）。本目录只入库 Markdown 报告；参考截图 `refshots/` 与 `tmp/` 不入库（`refshots/` 可用 `tools/ref_capture/capture_ref.mjs` 从上游参考项目重抓）；运行资产（约 125 MiB）由 `download_assets.py` 生成或按 `assets/MANIFEST.md` 生成。Wave15 报告见 `m2/` 与 `README.md` §20。
 
 本目录把 Tidewater 复刻过程中的**审计报告**与 **M0 执行报告**收进仓库，作为可检索的历史记录。
 所有报告日期均为 **2026-12-14**（Asia/Shanghai）；写入版本对应 M0 提交 `80ef8e9f`。
@@ -10,8 +12,8 @@
 > `tmp/` 在 `.gitignore` 中，不入库，可按下文命令重抓/重拍。参考侧 JPEG 基线入库在 [`refshots/`](../../refshots/)，
 > 对拍工具入库在 [`tools/ref_capture/`](../../tools/ref_capture/)。
 >
-> **当前状态入口**：项目真实状态见 [`osgverse/applications/tidewater_demo/README.md`](../../osgverse/applications/tidewater_demo/README.md)；
-> 资产清单见 [`assets/MANIFEST.md`](../../osgverse/applications/tidewater_demo/assets/MANIFEST.md)；
+> **当前状态入口**：项目真实状态见 [`applications/game_tidewater/README.md`](../../applications/game_tidewater/README.md)；
+> 资产清单见 [`assets/MANIFEST.md`](../../applications/game_tidewater/assets/MANIFEST.md)；
 > M0 进度与旧结论更正见 [`RUN.md`](../../RUN.md)；后续范围/任务见 [`TIDEWATER_FIDELITY_PLAN.md`](../../TIDEWATER_FIDELITY_PLAN.md)。
 > 工具用法见 [`tools/README.md`](../../tools/README.md) 与 [`tools/ref_capture/README.md`](../../tools/ref_capture/README.md)。
 
@@ -493,3 +495,42 @@ Wave7 的 tLowSun 34.97/0.5042（Δ −22/−25/−21）、sunset 12.20/0.8235�
 - 断言 37/37（debris 748、Broadleaf 107/188、Palm 233/75、local lights 105、colliders 120/74、veg 65,383、props 64,861 tris）；fish_check PASS；board 352 行、drive 424 行；960 `C6E34049…` ×7 次一致；`TW_CARPET=0`/`TW_CANOPYPROXY=1`/`TW_FOV=85`/`TW_MOUSESENS=2`/`TW_INVERTX/Y=1` 冒烟 OK；`TW_FULLSCREEN`/F11/Alt+Enter/面板分辨率实测；OOM 仅 walker 路径（静态/`--shot` 默认 0 条，披露）；视频/效果图已按 Wave 14 重录。
 - **gitee 中文 README+图片**：`XiaoXiaowj/osgverse` 默认分支 `tidewater`（完整工作树 + 中文 README/效果图，18 张 Gitee raw 图 + 视频，`tools/opensource/gitee_readme.mjs` 绝对地址转换）；`tidewater-osg` = 上游 PR 分支（PR #36 已更新）；`tools/build.ps1`/`shot.ps1`/`run_tidewater.ps1` 自动识别 overlay/upstream 布局。
 - 残留：夜天/山脊/云（night-village SSIM 全拖累）；aerial RMSE 26.91（≤26.7 未达）；海岸白带右段/卷唇/水带左端/底缘 foam/湿膜 40m；walker OOM 日志；半频 1 帧滞后；设置无持久化、非默认船手感未单独 A/B；sunsetWest/palms SSIM 余量薄；M3/NPC 不做；面板 10/161。
+
+## 20. Wave 15（同步上游 f524d9a0 + 夜空/海岸/山林/村落收尾 + 设置持久化/F1 中文/walker OOM 修复；2026-12-17 17:47，QA §20）
+
+**最终交付 exe：`build/verse/bin/osgVerse_Game_TideWater.exe` 3,430,400 B @ 2026-12-17 17:47:31 / sha256 `0A4714CF92CD374348185354DF2519743F0399697E1338147E8F85AC8E12496B` + shader tree 85 files `2C74FE76C7A7F27FE1031AD4EA9FB46BF8F0A09A1ABFC4324D79309CB3CA8926`（`ocean.frag` `18E847EB…`，drift=0）**；960×480 `29347F2C8B0C5052941645E017E96EFC74CD85D83F0F4DE22FEF4EF7323A9E6E`（×5）、960×540 `D0E9D947398A58F29C026AF96501CA9BE5955A974A3CC41B01238BD08553A019`（×5）；旧 960 hash `799757AE…` 作废（TW_RES 修复前是 2400×1240）。QA 全程无 build、exe sha 不变。
+
+- 同步：`f524d9a0` 后新布局 `osgverse/applications/game_tidewater/`、新 exe 名 `osgVerse_Game_TideWater.exe`、props loader 101064 v/65053 t（+384/+192）；`tools/shot.ps1` 补 `TW_RES`；5 份 agent 报告（coast6/night6/forest6/village6/ux6）进 docs。
+- QA：**20 机位 0 回归 / 5 改善 / 15 容差内**：beach 17.91/0.8048（−0.30；≤17.8 差 0.11）、pier 27.11/0.5098、village 29.90/0.4770、aerial 26.40/0.4412（−0.51，达标）、palms 30.78/0.6557、swashAbove 30.45/0.5461、tLowSun 27.56/0.5591（+0.24 容差内）、sunset 12.00/0.8372（+0.24 容差内）、boatHelm 28.36、boatFish 58.52、night-beach 34.19/0.6611、night-pier 36.45/0.5087（≤36.4 差 0.05）、night-village 13.03/0.8481、night-aerial 9.03/0.8738。
+- fps：`--shot` 2560×1267 avg 20/20 ≥60（min 63.70）、EMA 19/20 ≥70（night-aerial 67.74）；交互全屏 2560×1440 avg 20/20 ≥60（min 68.94）、EMA 20/20 ≥70（min 70.19）、steady min 69.17；1600×900 抽查 night-aerial 95.47/105.30、tLowSun 96.26/104.55。
+- 断言 37/37；fish_check PASS / bin BYTE IDENTICAL；board 351 行、drive 423 行与 Wave14 逐字节相同（step ashore 稳定、Jump overboard 0、f271 jump→swim）；面板 10 页/167 控件（panel-list 与 ux6 一致，27 PNG）；F1 中文/start/HUD/prompt shell 图齐；全屏 F11/Alt+Enter 往返与面板 1600×900→1920×1080 通过；设置 29 键保存/重启加载/损坏容错/env/CLI 优先/`--shot` 不读写通过；walker OOM=0（全日志 0 行）；`download_assets.py` 离线 `--source reference` 可用（121 文件，90 与现有逐字节同；bootstrap 非逐字节复现）。
+- 残留：leftBay 回退→左水带 +22–32R、卷唇 tube 未做、白带右段 1500–2100 +12–23R、tLowSun/sunset 容差内 +0.24、night-pier RMSE 余量 0.05、beach ≤17.8 差 0.11、`hud-none.shell.png` 无（overlay inactive）、`TW_PANELSHOT_EXIT` shot 伪 FAIL、audio_drive 个别 voice 字段差。证据 `tmp/m2/qa/wave15/`。
+
+## 21. Wave 16（海岸白带右段/左水带 + 夜空云倾角 + 山林高日光冠层 + 村落夜灯/Joe 摊 + Esc/设置夹取/面板截图/HUD dump 修复；2026-12-20 15:35，QA §21）
+
+**最终交付 exe：`build/verse/bin/osgVerse_Game_TideWater.exe` 3,435,008 B @ 2026-12-20 15:35:35 / sha256 `1CA9F6FB74A78030C4AD0651C2AA0E34FD2B3B9976E2D6FF4F50615490A4F64B` + shader tree 85 files `2CB33B344487485B95135B9E3755DC9428B517E700F41D5FF140700B1E7348F3`（`ocean.frag` `DCB76A1A…`，drift=0；`tmp/final16/{exe,shaders}` 备份逐字节同）。QA 全程未 build、未改 app 源码。**
+
+- 改动 5 条线：coast7（`ocean.frag` 白带右段 dip tint + 左水带 bay 掩码）；night7（夜间云采样倾角 −5°/−1° 默认；`TW_NHGLOW=0` 默认关）；forest7（地形地毯/冠层高日光门控）；village7（`wood.frag`/`village.frag`/`local_lights.inc`/`props_scene.inc` 夜灯+Joe 摊）；ux7（Esc `setKeyEventSetsDone(0)`、settings clamp+999×999 拒收、`TW_PANELSHOT_EXIT`、`TW_SHELL_FORCE_DUMP`）。5 份报告 `m2/{coast7,night7,forest7,village7,ux7}.md`。
+- QA：**20 机位 0 回归 / 3 改善 / 17 容差内**：beach 17.68/0.8046（−0.23）、pier 27.11/0.5098、village 29.90/0.4770、aerial 25.74/0.4443（−0.66，达标）、palms 30.49/0.6567、sunGlitter 36.97/0.4674、tLowSun 27.56/0.5591、sunFlare 53.20/0.8266、waterline 45.68/0.6273、swashAbove 30.45/0.5460、swashFilm 14.26/0.7931、sunset 12.00/0.8370、sunsetWest 31.31/0.7119、boatHelm 28.36、boatFish 58.52、under 35.60、night-beach 33.58/0.6569（−0.61 改善）、night-pier 36.54/0.5076、night-village 12.40/0.8501（−0.63 改善）、night-aerial 9.03/0.8737。期望 33.61/36.47/12.48 出自 night7 的 15:20:08 `ACB6A753` exe；冻结实测如上（night-village BMP == 15:24 village7 / 15:35 forest7 重拍，逐字节同）。
+- 960：**960×540 `3E36507AEC61B6DE6AE08B45D40566A590C811184B33FABF9D1C5E93F64CE650` ×5**（默认 ×3 + `TW_RENDERWARM=0` + `TW_PERF=0` 全同）；**960×480 `7E527917FC569E34DCA70A2FDE5863F62EFDBA0191B6BE18BCB1EE384E226AF0` ×3** 全同；`--shot` 不读不写设置（hash=默认）。**village 960×540 既有树冠非确定性**：×5 → 4 个哈希（`84DD76FA…`×2）、154–260 px / max 58（树冠区），非 Wave16 引入，非阻断。
+- fps：`--shot` 2560×1267 avg 20/20≥60（min 62.62）、EMA 19/20≥70（night-aerial 65.75；W15 67.74 同型）；交互全屏 2560×1440 首个全量 pass avg 20/20≥60（min 66.93）、**EMA 19/20≥70（night-aerial 67.99；W15 的 20/20 min 70.19 未保持）**、steady min 67.66；重测 night-aerial/tLowSun 更低且不稳（EMA 48.5–68.0 / 63.6–77.4，boatHelm steady 96.07 反升；同 exe shot 口径仅低 1–2%，疑环境/GPU 竞争或热漂移，如实披露，不阻塞）；1600×900 night-aerial 95.68/101.14、tLowSun 67.38/72.52。
+- 断言 37/37；fish_check PASS / bin BYTE IDENTICAL（0/717093 float diff）；board 351 行、drive 423 行与 W15 逐字节相同（`34D219DA…`/`39A04545…`；0 Jump overboard、step ashore 稳定、f271 jump→swim）；面板 10 页/167 控件/27 PNG（panel-list 与 W15 一致）；`TW_PANELSHOT_EXIT` 不再误报 FAIL；设置 999×999 拒收→2400×1350、10 条 clamp、env clamp（TW_FOV 500→90 / TW_MOUSESENS 99→2.5）、29 键 save/load/env/CLI/`--shot` 隔离；Esc 合成+真实不再退出（T 仍生效；面板 H→Esc→H→Tab→Esc→T→H 序列重放通过）；`TW_SHELL_FORCE_DUMP=1` 出 `hud-none-force.shell.png`；F11/Alt+Enter 往返与 1600×900→1920×1080 通过；walker OOM=0（全 97 日志 0）。
+- 残留：交互全屏 EMA 19/20≥70（night-aerial 67.99；重测更低不稳，疑环境）；village 29.90（≤29.85 差 0.05）、tLowSun 27.56（≤27.5）、swashAbove 30.45（≤30.4）、night-pier 36.54（≤36.4）、night-aerial 9.03（≤8.9）；night-village/beach SSIM 0.8501/0.6569 未达 0.86/0.663；village 960 树冠抖动；`hud-none` 需 force；`audio_drive` voice/active 抖动（事件序一致）。证据 `tmp/m2/qa/wave16/`。
+
+## 22. 宣传片（OSG C++ 实时画面实录；2026-12-21，未改 exe/源码）
+
+**成片**：`docs/fidelity/media/promo/tidewater_promo_1080p60.mp4`（64.4 s · 1920×1080 · 60 fps · H.264 High yuv420p ~8.8 Mbps + AAC 48 kHz 立体声，~72 MB；海报 `promo/poster.jpg`）。全部画面取自 **Wave 16 最终 exe**（3,435,008 B @ 2026-12-20 15:35:35）的 `--shot` + `TW_SEQ`（dt=1/60）BMP 序列帧与 1920×1080 shell 截图，无预渲染视频；音轨由 `assets/audio/` 既有声音资产混音合成。
+
+**结构（16 段，交叉淡入 0.4–0.6 s）**：启动页片头（标语「用 C++17 + OpenSceneGraph + osgVerse 原生实时渲染」）→ 01 第一人称漫步 → 02 俯瞰海湾 → 03 驾船出海（WakeSim 尾迹）→ 04 跃入浅海（栈桥下水面分割 + 下潜）→ 05 珊瑚礁与鱼群 → 06 黄金时刻 → 07 落日沙滩 → 08 夜色村落 → 09 村落与栈道 → 10 海岸棕榈林 → 11 全中文控制表 → 实时设置面板（海洋/模拟两页）→ 12 HUD 与拍照模式 → **13 OSG C++ 原生实现**（四张技术卡：`C++17` 69 个源文件 · 66,506 行代码；`OSG 3.6.5` 场景图/几何体/渲染状态；`osgVerse` 渲染管线与着色器库；`GLSL` 着色器内嵌 C++；并注明所有画面由该 C++/OSG 程序实时渲染逐帧录制）→ 片尾（TIDEWATER + 18 种鱼 / 127,185 顶点 / 105 盏灯火 / 65,383 株植被 + 「所有画面均由 C++17 + OSG 程序实时渲染录制 · 1920×1080 @ 60 fps」）。
+
+**素材**（`docs/fidelity/media/promo/`）：`clips/` 11 段 1080p60 原始片段（01_beach_walk、02_aerial_bay、03_boat_wake、04_dive_underwater、05_reef_wide、06_underwater_coral 备用、07_sunset_beach、08_night_village、09_village_day、10_palms、11_tlow_sun）；`ui/` 7 张 1080p 截图（start / f1_controls / hud / photo / panel_ocean / panel_sim / panel_camera）；`README.md` 列出每段录制参数与环境变量。避坑：`TW_EYE` 直接进入水下鱼群生成段仍触发既有 fish 段 `invalid primitiveset` 崩溃路径，水下镜头改用 `TW_SHOT=reef`、`TW_DBGVIEW=underwater` 与 walker 下潜脚本完成；`04_dive_underwater` 后段为空的沙质海床，成片只取前 2.6 s（水面分割 + 下潜）。
+
+**复现**：`python tools/promo/make_overlays.py && python tools/promo/make_audio.py && python tools/promo/build_promo.py`（Python 3 + Pillow + numpy + ffmpeg；中间产物在 `tmp/promo/build/`，时间线唯一来源 `tools/promo/timeline.py`）。录制期本机工作区无法直接执行 exe（退出码 5），运行时二进制镜像到 `%TEMP%\twrun` 后以 `--shot` 输出 BMP 到仓库 `tmp/promo/`，仅属本机沙箱限制，不涉及仓库源码改动。
+
+## 23. 上游同步 + 根布局重构（2026-12-21，Wave 17）
+
+- 拉取上游 `xarray/osgverse` master `7dec046a`（相对 `f524d9a0`：182 文件）。Tidewater 侧唯一重叠是 `applications/game_tidewater/shaderlib.inc`（超长 GLSL 字符串改为 `std::string` 分段）；已合并并保留 Wave 15 的 `twFog` 修复。其它 Tidewater 文件无上游改动。
+- 仓库由 overlay（`osgverse/` 包装）改为**上游根布局**（`applications/`、`assets/`、`pipeline/`、`plugins/`、`tools/`、`helpers/` …）；`cmake -S . -B build`，exe `build/bin/osgVerse_Game_TideWater.exe`。
+- 重建：**exe 17:28:35 / 3,437,568 B / sha256 `865237AB…B4422474`**；shader 树 `2CB33B34…`（未变）；**960×540 `3E36507A…`**（与 Wave 16 相同；960×480 `7E527917…`）；20 机位 2560×1267 重测（`tmp/final17/matrix/`）：**18/20 与 §21 完全相同**，night-beach 33.61/0.6566（§21 33.58/0.6569）、night-pier 36.47/0.5072（§21 36.54/0.5076），差 ≤0.07、容差内（跑间噪声）；其余全同。fps 未重测（沿用 §21.3：交互全屏 avg 20/20≥60、EMA 19/20≥70，night-aerial 67.99；重测受环境/热漂移影响）。
+- PR：base `7dec046a`，head `tidewater-wave17`，只含相对上游的代码/工具/报告增量（36 文件，不含根 README/媒体/promo）。gitee `tidewater` 为重构后的 fork 根布局（单分支）。
+- 宣传片见 §22。证据：`tmp/final17/matrix/`、`tmp/final17/s960-a.*`。

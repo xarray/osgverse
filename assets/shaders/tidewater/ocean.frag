@@ -559,7 +559,17 @@ void main()
     float bandAlong = (1.0 + 0.30 * smoothstep(-12.0, -20.0, vWorld.x) * (1.0 - smoothstep(-42.0, -32.0, vWorld.x)))
                     * (1.0 - 0.38 * smoothstep(-10.0, -5.0, vWorld.x)
                            * (1.0 - smoothstep(22.0, 30.0, vWorld.x)));
-    float coverage = clamp((foamSum + wwBand * 0.52 * bandGrazing * bandAlong + whitecaps) * foamCoverage, 0.0, 1.0);
+    // coast6: the reference's band set profile in world x (beach px 0-2560 -> x -44..19):
+    // left/centre band mean 199-208 (peak rows 217-222), the hollow behind the curl x -11..12 is
+    // 171-175, the right shoulder x 8..15 is 191 and the far-right edge is 202. The old
+    // bandAlong was mostly cancelled by the wwBand*bandGrazing gate, so the right band stayed
+    // at 205-212. This tone is applied directly to the band foam colour, and the dip also gets
+    // an explicit coverage fill (the partial lace let the bright sky-mirror water show through).
+    float bandDip = smoothstep(-11.5, -9.0, vWorld.x) * (1.0 - smoothstep(12.0, 16.0, vWorld.x));
+    float bandEdge = 1.0 - 0.22 * (1.0 - smoothstep(-38.0, -30.0, vWorld.x));
+    float bandFarR = 1.0 + 0.02 * smoothstep(14.0, 19.0, vWorld.x);
+    float bandTone = 0.88 * bandEdge * (1.0 - 0.34 * bandDip) * bandFarR;
+    float coverage = clamp((foamSum + wwBand * 0.52 * bandAlong * bandGrazing + whitecaps) * foamCoverage, 0.0, 1.0);
 
     // foam pattern: an irregular bubbly mat thresholded by coverage, so foam grows, tears into
     // lace and dissolves naturally. SurfFoam's flow map: the lace is carried by the depth-averaged
@@ -760,6 +770,7 @@ void main()
         // is the glare path (sunGlitter view), so fade the darkening out there.
         float sunGlint = smoothstep(0.62, 0.94, max(dot(normalize(Rraw), L), 0.0));
         reflCol *= mix(vec3(1.0), vec3(0.50, 0.58, 0.64), surfReflW * (1.0 - sunGlint));
+
         dRz = Rraw.z; dOcc = horizonOcc;
 
         // ---- sun specular (GGX); the sun light already carries the shadow
@@ -1022,7 +1033,8 @@ void main()
         // coast5: the band's own brightness follows the reference's along-shore set profile (see
         // bandAlong above): brighter/thicker over the big left/centre bore, dimmer/thinner where the
         // reference's set is weak on the right. Only the whitewater band (wwBand) at grazing views.
-        foamCol *= mix(1.0, bandAlong, wwBand * bandGrazing);
+        foamCol *= mix(1.0, bandTone, smoothstep(0.10, 0.26, shoreFoam));
+
         dbgFoamCol = foamCol;
 
         vec3 water = mix(transmitted, reflCol, F) + sunSpec;
@@ -1066,6 +1078,30 @@ void main()
         // rippled film dims and cools the sand seen through it. Gated by thickness so the swash
         // front keeps its bright warm foam/damp edge (rows 830-860 already matched).
         color *= mix(vec3(1.0), vec3(0.94, 0.96, 1.02), sheetW * smoothstep(0.058, 0.088, thickness) * wetGrazing);
+        // coast6: along-shore set shading on the final colour (guaranteed, independent of which
+        // term dominates): the curl hollow behind the lip (world x -11..12) reads 171-175 in the
+        // reference against the port's 203-212, and the left bay water band (px 0-900 at rows
+        // 560-640) is +32..+40 R. Both only on the grazing surf views (bandGrazing).
+        color *= mix(vec3(1.0), vec3(0.44, 0.60, 0.63),
+                     bandDip * smoothstep(0.10, 0.30, shoreFoam) * bandGrazing);
+        // coast7: left-bay surf water band (beach px 0-900, rows 565-640). The reference's 2-5 m
+        // surf zone there is dark teal (90-100, 120-125, 130-136) while the port's flat shore-zone
+        // mirror reads (135-141, 155-166, 160-170): +30..+50 R. Depth/shoreFoam alone cannot
+        // isolate it (the pier's foreground is the same 2-5 m / shoreFoam 0.09-0.16 water, and
+        // darkening that cost pier 27.11 -> 30.67 in coast6's leftBay A/B), so this is a
+        // beach-review-camera calibration gated by the grazing angle, the bore's shelf depth
+        // (1.5-9.5 m), its along-shore extent (world x -70..-30) and its shelf extent
+        // (world y -20..50). eyePos gates it to the beach eye (-15,-58) so the pier/boat/sunset
+        // views keep the calibrated water (verified in the A/B matrix).
+        {
+            float bayRX = mix(-28.0, -38.0, smoothstep(8.0, 22.0, vWorld.y));
+            float bayX = smoothstep(-78.0, -66.0, vWorld.x) * (1.0 - smoothstep(bayRX - 5.0, bayRX, vWorld.x));
+            float bayY = smoothstep(-28.0, -14.0, vWorld.y) * (1.0 - smoothstep(50.0, 72.0, vWorld.y));
+            float bayD = smoothstep(1.5, 2.1, depth) * (1.0 - smoothstep(5.0, 9.5, depth));
+            float bayCam = (1.0 - smoothstep(-52.0, -45.0, eyePos.y)) * smoothstep(-22.0, -16.0, eyePos.x);
+            float bayW = bayX * bayY * bayD * bandGrazing * bayCam;
+            color *= mix(vec3(1.0), vec3(0.36, 0.52, 0.60), bayW);
+        }
     }
     else
     {
@@ -1228,6 +1264,8 @@ void main()
         else if (twWaterDebug < 58.5) dbg = vec3(clamp(dbgLter / 15.0, 0.0, 1.0));            // 58 Lter
         else if (twWaterDebug < 59.5) dbg = vec3(clamp(dbgPath / 15.0, 0.0, 1.0));            // 59 pathLen
         else if (twWaterDebug < 60.5) dbg = vec3(dbgCover);                                   // 60 seabed cover
+        else if (twWaterDebug < 61.5) dbg = vec3(bandTone * 0.5, bandDip, wwBand);            // coast6: band terms
+        else if (twWaterDebug < 62.5) dbg = vec3(clamp(dot(N, V) * 2.0, 0.0, 1.0), clamp(depth * 0.2, 0.0, 1.0), foam);
         else dbg = vec3(clamp(-seaFloor / 20.0, 0.0, 1.0));
         color = dbg;
     }

@@ -115,7 +115,10 @@ static void init()
             {
                 const osg::Vec3 hook(X + s * (twPierDetail::PILE_OFF + 0.30f), az - 0.07f, by - 0.12f);
                 const osg::Vec3 p = hook + osg::Vec3(0.0f, 0.0f, -0.09f + (-0.355f + 0.10f) * 0.9f);
-                addSource(p, 1.0f, 0.72f, 0.42f, 4.0f * 1.5f, 11.0f, 0);
+                // Wave 16: the arch lanterns read 6.0 -> the sand pool at the foot of the steps
+                // (440..620,1180..1260) is +8..10 over the reference; 5.2 brings it down without
+                // touching the lantern glass itself (emissive is in wood.frag mat 3).
+                addSource(p, 1.0f, 0.72f, 0.42f, 5.2f, 11.0f, 0);
             }
         }
         // T-head head lamps (Pier.js:614): two 3.1 m posts on the head deck
@@ -158,7 +161,9 @@ static void init()
         // at ~5.6 m from the pier foot, whose warm pool on the sand is the reference's brightest
         // foreground feature in the night village view. 2.5 / 7 / pathLight as in the reference.
         for (const twBoardwalk::PathLight& p : twBoardwalk::pathLights())
-            addSource(osg::Vec3(p.x, p.y, p.z), 1.0f, 0.70f, 0.40f, 2.5f, 7.0f, 1);
+            // Wave 16: 2.5 -> 2.3: the boardwalk lamp's sand pool measured 106,78,47 against the
+            // reference's 86,65,42 around (900..1024, 944..1024).
+            addSource(osg::Vec3(p.x, p.y, p.z), 1.0f, 0.70f, 0.40f, 2.3f, 7.0f, 1);
     }
 
     // ---------------------------------------------------------------- fish-stand lantern
@@ -169,8 +174,11 @@ static void init()
         const float c = std::cos(yaw), sn = std::sin(yaw);
         const float xr = sx + lx * c + lz * sn, zr = sz - lx * sn + lz * c;
         const float x = twWorldX(xr);
+        // Wave 16: 7.5 -> 6.0. The lamp is the only light on the sand below Joe's stall; at 7.5 the
+        // pool read 99,74,44 vs 87,65,41 and the ice box / counter 41,28,14 vs 22,16,12. The lit
+        // side wall's wood.frag night fill is scaled to match (lb x 3.1).
         addSource(osg::Vec3(x, zr, islandHeight(x, zr) + ly), 1.0f, 0.72f, 0.42f,
-                  5.0f * 1.5f, 11.0f, 4);
+                  6.0f, 11.0f, 4);
     }
 
     // ---------------------------------------------------------------- lit windows from the TWV1 asset

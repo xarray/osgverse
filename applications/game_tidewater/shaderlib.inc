@@ -1199,9 +1199,20 @@ vec3 twFog(vec3 color, vec3 wp, float density)
     //   fSun = eL / (eL + luminance(skyIrradiance))   (the reference's shafts multiplier is 1)
     //   h    = smoothstep(0, 900 m, distance)         (HZ_NEAR = 900)
     vec3 vh = normalize(vec3(vd.x, vd.y, max(vd.z, 0.02)));
-    // M2 N1: the haze in front of distant geometry takes the night sky fill as well (the reference's
-    // AirHaze samples the sky ambient); at day twNight is 0 and this is twSkyDome().
-    vec3 haze = twSkyAmbientDir(vh);
+    // Wave 15 (night6): the reference's haze radiance is AirHaze.js:361-366
+    //   fog = atmosphereSkyLuminance(vh);  #if HZ_MOON  fog += skyMoonSky(vh);
+    // i.e. the sky view LUT plus the moonlit sky ONLY. It never adds skyIrradiance * night (that
+    // term belongs to the cloud *ambient* in SkyProClouds.js:209 / scSky, not to the aerial
+    // perspective): at 21 h it washed every distant hill to ~(30,51,83) against the reference's
+    // near-black silhouettes (night-village sky-band SSIM 0.40 -> 0.90, night-aerial RMSE
+    // 13.6 -> 9.6 with TW_HAZE=0). twSkyDome() is exactly LUT + twMoonSky (+ 0.08 stars), and it
+    // equals twSkyAmbientDir() by day because twNight is 0 there.
+    // The fill is faded out only in deep night: at the 18.05 h sunset benchmark twNight is 0.0455
+    // and removing it there moved sunset 11.76/0.8379 -> 12.00/0.8370 (the twilight light is still
+    // sun-dominated, so the old small fill stays bit-for-bit); from twNight 0.6 up the reference's
+    // pure haze is used.
+    vec3 haze = twSkyDome(vh) + skyIrradiance * twNight
+              * (1.0 - smoothstep(0.15, 0.60, twNight));
     const float twPI = 3.14159265358979;
     float g = 0.62, g2 = g * g;
     float cosT = dot(vd, sunDir);

@@ -83,7 +83,18 @@ void main()
     // as radiance -- up to 0.6*sunColor of white light on a dark prop, independent of its albedo.
     // M1 also gives twGroundBounce a view factor, so vertical faces now get half of it.
     color += albedo * twGroundBounce(N) * twCloudShadow(vWorld);
-    color += twLocalLights(vWorld, N, V, albedo, rough);
+    vec3 localL = twLocalLights(vWorld, N, V, albedo, rough);
+    if (vUv.z > K_PROP + 0.5 && vUv.z < K_SIGN + 0.5)
+    {
+        // Wave 15: Joe's painted sign hangs just under the eave, above/behind the lantern. The
+        // reference's board reads 17,12,9 at 21 h (the lantern's warm specular grazing the
+        // painted green ground is shadowed by the roof in the reference); the port's shadowless
+        // local light lit it to 52,44,30. Keep the sign dominant in daylight, kill most of the
+        // night local specular/diffuse so it reads as the dark board with dim lettering.
+        localL *= mix(1.0, 0.10, smoothstep(0.15, 0.75, twNight));
+        color *= mix(0.94, 0.80, smoothstep(0.15, 0.75, twNight));
+    }
+    color += localL;
 
     color = twFog(color, vWorld, fogDensity);
     fragColor = vec4(color, 1.0);

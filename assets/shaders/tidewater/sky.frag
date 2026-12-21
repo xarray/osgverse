@@ -1,9 +1,11 @@
 #version 330
 
 in vec3 vDir;
+in vec3 vCloudDir;   // night-only tilted cloud sampling direction (sky.vert, Wave 16 night7)
 out vec4 fragColor;
 
 uniform sampler2D twCloudMap;   // baked cumulus field, 48 km, RGBA (kept for the 2-D fallback)
+uniform float twNightHorizonGlow; // Wave 16 night7: night-only low-elevation glow weight (TW_NHGLOW)
 
 // Fair-weather tropical sky: deep blue zenith fading to a pale, slightly warm horizon, a scattered
 // field of small cumulus with flat bases and sun-lit crowns, and a thin high cirrus veil.
@@ -172,6 +174,13 @@ vec4 twCirrusVeil(vec3 d, float amount)
 void main()
 {
     vec3 d = normalize(vDir);
+    // Wave 16 (night7): the reference's night cloud layer is offset on screen relative to the
+    // calibrated daytime field (same direction in every night view). Only at night (twNight >
+    // 0.10; the shift uniform itself fades in over 0.15..0.60) the cumulus march samples the
+    // tilted direction vCloudDir; the dome, stars, moon, cirrus and the real sun disc stay on d,
+    // so day/sunset and the sky gradient are exactly the old code.
+    vec3 dCloud = d;
+    if (twNight > 0.10) dCloud = normalize(vCloudDir);
 
     // ---------------------------------------------------------------- from under the surface
     if (underwater > 0.5)
@@ -239,7 +248,7 @@ void main()
         // 64 steps instead of 48: the log march's step at the deck is ~1.5 % of the distance, and
         // the residual per-pixel hash dither was visible as a sand-like grain on the crowns. The
         // extra 16 samples cut that grain by about a third for ~30 % more cloud cost (REPORT17).
-        vec4 cl = twCloudMarch(d, 64, dither);
+        vec4 cl = twCloudMarch(dCloud, 64, dither);
         color = color * (1.0 - cl.a) + cl.rgb;
         cloudT = 1.0 - cl.a;
     }
@@ -268,6 +277,18 @@ void main()
     // the haze colour so a gap never shows as a dark line.
     float horizon = smoothstep(-0.010, 0.018, d.z);
     color = mix(fogColor * 1.02, color, horizon);
+
+    // Wave 16 (night7): the night sky drops ~10x below ~2 deg elevation (the port's sea horizon
+    // reads ~40 px too high at 21 h while the reference keeps its horizon-sky colour down to the
+    // true horizon). Sample the already-calibrated sky a few degrees up and carry it down as a
+    // low-elevation glow; weight comes from TW_NHGLOW (0 = off), faded by twNight in main.
+    if (twNightHorizonGlow > 0.001)
+    {
+        vec3 hd = normalize(vec3(d.x, d.y, 0.062));
+        vec3 hcol = twSkyDome(hd) + twStars(hd) * 0.92 + twMoonDisk(hd);
+        float band = (1.0 - smoothstep(0.016, 0.033, d.z)) * smoothstep(-0.006, 0.004, d.z);
+        color = mix(color, hcol, clamp(band * twNightHorizonGlow, 0.0, 1.0));
+    }
 
     if (any(isnan(color)) || any(isinf(color)))
     {

@@ -977,30 +977,30 @@ static void paintStart(Graphics& g, int w, int h)
 struct HelpRow { const char* keys[4]; int nkeys; const char* text; };
 
 static const HelpRow kHelpMove[] = {
-    { { "W", "A", "S", "D" }, 4, "Move" },
-    { { "Mouse" }, 1, "Look (click to grab)" },
-    { { "Shift" }, 1, "Sprint, boat boost" },
-    { { "Space" }, 1, "Jump, swim up" },
-    { { "C" }, 1, "Crouch, dive" },
-    { { "F" }, 1, "Free camera" },
+    { { "W", "A", "S", "D" }, 4, "行走 / 游泳" },
+    { { "Mouse" }, 1, "视角（点击抓取）" },
+    { { "Shift" }, 1, "奔跑 / 船加速" },
+    { { "Space" }, 1, "跳跃 / 上浮" },
+    { { "C" }, 1, "下蹲 / 下潜" },
+    { { "F" }, 1, "自由相机" },
 };
 static const HelpRow kHelpInteract[] = {
-    { { "E" }, 1, "Interact (board/helm/ashore)" },
-    { { "V" }, 1, "Boat camera (1st / 3rd)" },
-    { { "L" }, 1, "Flashlight" },
-    { { "T" }, 1, "Pause time" },
-    { { "M" }, 1, "Mute" },
-    { { "+/-" }, 1, "Time flow speed" },
-    { { "0" }, 1, "Reset time flow" },
+    { { "E" }, 1, "上船 / 掌舵 / 上岸" },
+    { { "V" }, 1, "船只视角（一 / 三人称）" },
+    { { "L" }, 1, "手电筒" },
+    { { "T" }, 1, "暂停时间" },
+    { { "M" }, 1, "静音" },
+    { { "+/-" }, 1, "时间流速" },
+    { { "0" }, 1, "重置时间流速" },
 };
 static const HelpRow kHelpUi[] = {
     { { "H" }, 1, "设置面板" },
-    { { "Tab" }, 1, "切换设置页（面板打开时）" },
-    { { "P" }, 1, "Photo mode (hide interface)" },
-    { { "F1", "?" }, 2, "This sheet" },
-    { { "F11", "Alt+Enter" }, 2, "Toggle fullscreen" },
-    { { "Esc" }, 1, "Close panel / sheet / photo" },
-    { { "Esc" }, 1, "Release mouse (in game)" },
+    { { "Tab", "Shift+Tab" }, 2, "切换设置页" },
+    { { "P" }, 1, "拍照（隐藏界面）" },
+    { { "F1", "?" }, 2, "本控制表" },
+    { { "F11", "Alt+Enter" }, 2, "切换全屏" },
+    { { "Esc" }, 1, "关闭面板 / 控制表 / 拍照" },
+    { { "Esc" }, 1, "释放鼠标（游戏中）" },
 };
 
 static void paintHelp(Graphics& g, int w, int h)
@@ -1027,10 +1027,10 @@ static void paintHelp(Graphics& g, int w, int h)
     line(g, cx0 + 22.0f * u, cy0 + 1.6f * u, cx0 + cw - 22.0f * u, cy0 + 1.6f * u, col(26, 255, 255, 255), 1.0f);
 
     // header
-    drawTextUtf8(g, g_f.helpTitle, "Controls", cx0 + 32.0f * u, cy0 + 18.0f * u, cw - 120.0f * u,
+    drawTextUtf8(g, g_f.helpTitle, "控制表", cx0 + 32.0f * u, cy0 + 18.0f * u, cw - 120.0f * u,
                  36.0f * u, INK);
     drawTextUtf8(g, g_f.helpSub,
-                 "Click the view to grab the mouse. Esc releases it; with the panel open, Esc closes the panel first.",
+                 "点击画面抓取鼠标；Esc 依次关闭控制表 / 拍照 / 面板，再释放鼠标。Tab 与 Shift+Tab 切换设置页。",
                  cx0 + 32.0f * u, cy0 + 55.0f * u, cw - 120.0f * u, 20.0f * u, INK3);
     {
         const float bx = cx0 + cw - 32.0f * u - 30.0f * u, by = cy0 + 22.0f * u;
@@ -1049,9 +1049,9 @@ static void paintHelp(Graphics& g, int w, int h)
     const float gap = 26.0f * u;
     const float colW = (cw - 64.0f * u - 2.0f * gap) / 3.0f;
     const struct { const char* title; const HelpRow* rows; int n; } cols[3] = {
-        { "MOVE", kHelpMove, (int)(sizeof(kHelpMove) / sizeof(kHelpMove[0])) },
-        { "INTERACT", kHelpInteract, (int)(sizeof(kHelpInteract) / sizeof(kHelpInteract[0])) },
-        { "INTERFACE", kHelpUi, (int)(sizeof(kHelpUi) / sizeof(kHelpUi[0])) },
+        { "移动", kHelpMove, (int)(sizeof(kHelpMove) / sizeof(kHelpMove[0])) },
+        { "交互", kHelpInteract, (int)(sizeof(kHelpInteract) / sizeof(kHelpInteract[0])) },
+        { "界面", kHelpUi, (int)(sizeof(kHelpUi) / sizeof(kHelpUi[0])) },
     };
     const float top = cy0 + 96.0f * u;
     const float rowH = 38.0f * u;
@@ -1078,9 +1078,9 @@ static void paintHelp(Graphics& g, int w, int h)
         const float fy = cy0 + ch - 56.0f * u;
         line(g, cx0 + 32.0f * u, fy, cx0 + cw - 32.0f * u, fy, col(44, 80, 112, 126), 1.0f);
         drawTextUtf8(g, g_f.helpSmall,
-                     "TIDEWATER  ·  walk the beach, swim the shallows, take the boat out and explore the bay.",
+                     "TIDEWATER  ·  沿沙滩漫步，浅滩游弋，驾船出海探索海湾。",
                      cx0 + 32.0f * u, fy + 10.0f * u, cw - 200.0f * u, 22.0f * u, INK3);
-        drawTextUtf8(g, g_f.helpSmall, "F1 / Esc closes", cx0 + cw - 32.0f * u - 140.0f * u,
+        drawTextUtf8(g, g_f.helpSmall, "F1 / Esc 关闭", cx0 + cw - 32.0f * u - 140.0f * u,
                      fy + 10.0f * u, 140.0f * u, 22.0f * u, col(205, 175, 193, 202), StringAlignmentFar);
     }
 }
@@ -1710,9 +1710,20 @@ static void shutdown()
 static void dumpShot(const char* shotPrefix, int index)
 {
     if (!shotPrefix || !*shotPrefix) return;
-    if (!g_s.enabled || !g_s.buf.bits || g_s.bufW <= 0 || g_s.bufH <= 0 || !g_s.tgtVisible)
+    // Wave 16 (ux7): with HUD=0 (both panel HUD toggles off) the overlay is inactive -- tgtVisible
+    // is false and g_s.buf was never allocated -- so the old guard logged "dump skipped" and the QA
+    // "hud-none" evidence had no .shell.png. TW_SHELL_FORCE_DUMP=1 composites the scene still with
+    // an EMPTY (fully transparent) overlay layer, which is exactly what the screen shows in that
+    // state. It touches no GL pixel and is a no-op unless the env var is set.
+    const bool hiddenState = !g_s.startVisible && !g_s.helpVisible && !g_s.photo && hudMode() == 0;
+    const bool forceDump = std::getenv("TW_SHELL_FORCE_DUMP") != 0 && g_s.enabled && hiddenState;
+    const bool active = g_s.enabled && g_s.buf.bits && g_s.bufW > 0 && g_s.bufH > 0 && g_s.tgtVisible;
+    if (!active && !forceDump)
     {
-        OSG_NOTICE << "[Tidewater] shell: dump skipped (overlay not active)" << std::endl;
+        OSG_NOTICE << "[Tidewater] shell: dump skipped (overlay not active)";
+        if (g_s.enabled && hiddenState)
+            OSG_NOTICE << " -- HUD off; set TW_SHELL_FORCE_DUMP=1 for the empty-overlay composite";
+        OSG_NOTICE << std::endl;
         return;
     }
     char scenePath[1024];
@@ -1726,7 +1737,10 @@ static void dumpShot(const char* shotPrefix, int index)
         return;
     }
     const int sw = (int)scene.GetWidth(), sh = (int)scene.GetHeight();
-    const int bw = g_s.bufW, bh = g_s.bufH, ox = g_s.offX, oy = g_s.offY;
+    // forceDump: a 1x1 transparent overlay (drawn as a no-op over the scene) instead of the
+    // unallocated HUD buffer.
+    const int bw = active ? g_s.bufW : 1, bh = active ? g_s.bufH : 1;
+    const int ox = active ? g_s.offX : 0, oy = active ? g_s.offY : 0;
 
     // Paint the overlay a second time into an ARGB bitmap (the DIB was premultiplied for the
     // layered window; GDI+ wants plain ARGB for a clean source-over composite).
@@ -1734,7 +1748,7 @@ static void dumpShot(const char* shotPrefix, int index)
     {
         Graphics og(&ov);
         og.Clear(col(0, 0, 0, 0));
-        paintAll(og, bw, bh);
+        if (active) paintAll(og, bw, bh);
         og.Flush(FlushIntentionSync);
     }
     Bitmap out(sw, sh, PixelFormat32bppARGB);
@@ -1763,7 +1777,8 @@ static void dumpShot(const char* shotPrefix, int index)
                << " (scene " << sw << "x" << sh << " + overlay " << bw << "x" << bh << " at "
                << ox << "," << oy << "; start=" << (g_s.startVisible ? 1 : 0)
                << " help=" << (g_s.helpVisible ? 1 : 0) << " photo=" << (g_s.photo ? 1 : 0)
-               << " hud=" << (g_s.hud ? 1 : 0) << ")" << std::endl;
+               << " hud=" << (g_s.hud ? 1 : 0) << " forced=" << (forceDump ? 1 : 0) << ")"
+               << std::endl;
 }
 
 } // namespace tw_shell

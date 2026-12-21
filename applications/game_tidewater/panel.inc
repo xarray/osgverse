@@ -1472,6 +1472,54 @@ static void switchTab(int t)
     invalidate();
 }
 
+// Wave 15 (ux6): TW_PANELACT can address any control on any page, not only what happens to be on
+// screen. Switch to the item's page and scroll its row into the visible area before the action is
+// applied (the caller then paints / screenshots the page that actually contains the control).
+static void panelRevealItem(int idx)
+{
+    if (!g_win || idx < 0 || idx >= (int)g_items.size()) return;
+    int tab = 0;
+    while (tab + 1 < (int)g_tabFirst.size() && idx >= g_tabFirst[tab + 1]) ++tab;
+    const int tabBefore = g_tab, scrollBefore = g_scroll;
+    if (g_tab != tab) switchTab(tab);
+    // Same walk as layout(): top of the item's row in content coordinates (scroll = 0).
+    int y = HDR() + TABROW() + PAGEHDR() + (int)(6 * g_scale);
+    bool open = true, first = true;
+    int rowTop = y, rh = rowHeight(g_items[idx].kind);
+    for (int i = g_tabFirst[tab]; i <= idx; ++i)
+    {
+        const Item& it = g_items[i];
+        if (it.kind == K_FOLDER)
+        {
+            if (!first) y += (int)(8 * g_scale);
+            first = false;
+            open = it.open;
+            if (i == idx) { rowTop = y; rh = rowHeight(K_FOLDER); break; }
+            y += rowHeight(K_FOLDER);
+        }
+        else if (open)
+        {
+            if (i == idx) { rowTop = y; rh = rowHeight(it.kind); break; }
+            y += rowHeight(it.kind);
+        }
+    }
+    RECT rc;
+    GetClientRect(g_win, &rc);
+    const int viewTop = HDR() + TABROW() + PAGEHDR() + (int)(6 * g_scale);
+    const int viewH = rc.bottom - viewTop - FOOT() - (int)(6 * g_scale);
+    if (g_scroll > rowTop - viewTop - (int)(6 * g_scale))
+        g_scroll = rowTop - viewTop - (int)(6 * g_scale);
+    if (g_scroll < rowTop + rh - (viewTop + viewH) + (int)(8 * g_scale))
+        g_scroll = rowTop + rh - (viewTop + viewH) + (int)(8 * g_scale);
+    if (g_scroll < 0) g_scroll = 0;
+    resizeToPage();
+    layout();
+    if (g_tab != tabBefore || g_scroll != scrollBefore)
+        OSG_NOTICE << "[Tidewater] panel reveal: item " << idx << " -> page " << kTabLabel[g_tab]
+                   << " scroll " << g_scroll << std::endl;
+    invalidate();
+}
+
 static void activate(int idx, int x, int part)
 {
     if (idx < 0 || idx >= (int)g_items.size()) return;

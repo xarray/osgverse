@@ -19,7 +19,7 @@ void main()
     vec3 albedo = vColor.rgb;
     vec3 V = normalize(eyePos - vWorld);
 
-    if (vUv.z > 4.5)
+    if (vUv.z > 4.5 && vUv.z < 5.5)
     {
         // Netting (material 5): a thin sheet. It is a shadow caster, and a surface 4 mm thick that
         // both casts and receives the same shadow map breaks into a triangular acne pattern, which
@@ -62,8 +62,38 @@ void main()
     // arch post is dark weathered wood; the port's flat grey post matches the day frame but under
     // the arch lantern reads 1.8x too bright (night-village (0,1245) 207,185,148 vs 118,92,58).
     // Shade it as timber and darken at night only, so the daylight post stays byte-identical.
-    if (vUv.z < 0.5 || (vUv.z > 3.5 && vUv.z < 4.5))
+    if (vUv.z < 0.5 || (vUv.z > 3.5 && vUv.z < 4.5) || vUv.z > 5.5)
     {
+        // Wave 15: mat 6 = Joe's back wall (lantern-lit side), mat 7 = the stall's ice box / counter
+        // top / rear shelf. Both stay in the timber branch; only their night response differs
+        // below: 6 gets the lantern's bounce, 7 is dimmed (the reference's crushed ice reads
+        // 22,16,12 at 21 h, not the 50,36,21 the port's lamp-lit deck box gave).
+        float stallNightK = smoothstep(0.15, 0.75, twNight);
+        vec3 rawAlb = albedo;
+        // Wave 16: the stall's ice bed is the bluish-grey albedo; the counter top, shelf and fish-box
+        // walls are the dark deck timber. The reference keeps the crushed ice readable (42,35,27 at
+        // 21 h) while the counter top drops to 9,6,4, so split the two instead of one night factor.
+        float iceK = smoothstep(0.015, 0.07, rawAlb.b - rawAlb.r);
+        if (vUv.z > 6.5 && vUv.z < 7.5)
+            albedo *= mix(mix(1.15, 0.015, stallNightK), mix(1.15, 0.75, stallNightK), iceK);
+        if (vUv.z > 7.5)
+        {
+            // Wave 16: the stall's front counter boards (mat 8). In the reference the counter front
+            // sits in the shade of the counter overhang and the net basket: nearly black at its
+            // left end (2..16 sRGB), rising to 65/84 on the right and 80..120 on the lower boards.
+            // The port's unshadowed point lights made the whole face one flat warm panel
+            // (69,50,28 vs 55,41,25). Shadow it toward the stall's +x (screen-left) end and under
+            // the overhang, scaled to the stall's world frame (centre -49.9,-74.6, ground 2.2136).
+            float lx = (vWorld.x + 49.9) * 0.1205 + (vWorld.y + 74.6) * 0.9927;
+            float lz = vWorld.z - 2.2136;
+            float leftFade = smoothstep(-0.75, 1.05, lx);
+            float low = 1.0 - 0.18 * leftFade;
+            // overhang shadow edge is diagonal in the view: z~0.43 at the left end, ~0.95 at the right
+            float edge = 0.95 - 0.52 * smoothstep(-0.20, 0.95, lx);
+            float top = 1.0 - 0.86 * smoothstep(edge - 0.10, edge + 0.10, lz);
+            float k8 = low * top;
+            albedo *= mix(1.0, k8, stallNightK);
+        }
         // Timber. Rings run with the board, so the noise is stretched along u and tight across v.
         float grain = twFbm(vec2(vUv.x * 0.55, vUv.y * 22.0), 4);
         float rings = 0.5 + 0.5 * sin(vUv.y * 78.0 + grain * 9.0);
@@ -93,7 +123,7 @@ void main()
 
         // Deck planks are painted, not modelled: one plane avoids each board shadowing the next at
         // a 27-degree sun. Plank width 25 cm with a 6 mm gap, tone per board from the row index.
-        if (N.z > 0.5)
+        if (N.z > 0.5 && vUv.z < 6.5)
         {
             float row = vWorld.y / 0.252;
             float f = fract(row);
@@ -103,7 +133,7 @@ void main()
         }
         // Weathering: the upper faces silver out, the sides keep their tar.
         albedo = mix(albedo, albedo * vec3(1.05, 1.02, 0.98), smoothstep(0.4, 1.0, N.z));
-        if (vUv.z > 3.5) albedo *= mix(1.0, 0.52, smoothstep(0.15, 0.75, twNight));
+        if (vUv.z > 3.5 && vUv.z < 4.5) albedo *= mix(1.0, 0.14, smoothstep(0.15, 0.75, twNight));
     }
     else if (vUv.z < 1.5)
     {
@@ -149,7 +179,39 @@ void main()
     // M1-E (agreed with m1-light): ground bounce is irradiance/PI -> multiply the albedo
     // (reference lighting.js: `acc.indirectDiffuse += hookBounce(P,N) * diffuseColor`).
     color += albedo * twGroundBounce(N) * twCloudShadow(vWorld) * mix(1.0, 0.14, occ);
-    color += twLocalLights(vWorld, N, V, albedo, 0.72);
+    vec3 localL = twLocalLights(vWorld, N, V, albedo, 0.72);
+    if (vUv.z > 5.5 && vUv.z < 6.5)
+    {
+        // The back wall's lantern-lit half: the reference's warm brown panel (88,57,32 at 21 h)
+        // vs the port's dense dark planks (35,25,14). The lantern sits in front of this panel at
+        // ~1.3 m; the port's board gaps and rough normals eat the 1/d^2 falloff, so lift the
+        // panel's local-light response (and a little sky fill) at night only. Day stays unchanged.
+        float nk = smoothstep(0.15, 0.75, twNight);
+        // Wave 16: the lantern hangs 0.4 m inside the stall opening, so the painted side wall's
+        // outward normal faces away from it and the port's lantern contributes almost nothing to
+        // the panel (upper wall 43,23,9 against the reference's 129,86,48; lower 71,46,24 against
+        // 72,44,22). Light the panel from the lantern side (flipped normal) at night only.
+        if (twStall > 0.5 && nk > 0.001)
+        {
+            vec3 lb = twLocalLights(vWorld, -N, V, albedo, 0.72);
+            localL = mix(localL, lb * 3.1, nk);
+        }
+        // Lantern bounce on the painted-brown panel: the reference's warm wall (88,57,32 at
+        // 21 h) against the port's dense weathered slats (37,27,16 even with the local light
+        // boosted). Add the diffuse lantern term the reference's smooth panel gets from its
+        // 5.0 * 1.5 lantern at ~1 m, warm for the incandescent source (1.0, 0.56, 0.30).
+        color += albedo * vec3(1.0, 0.50, 0.24) * (0.2 * nk);
+        // Day: the same planks read ~15 sRGB too bright against the reference's shaded wall.
+        color *= mix(0.86, 1.10, nk);
+    }
+    color += localL;
+    if (vUv.z > 6.5 && vUv.z < 7.5 && twStall > 0.5)
+    {
+        // cool sky/moon glint on the crushed ice so it reads blue-grey rather than lantern-orange
+        float nkI = smoothstep(0.15, 0.75, twNight);
+        float iceKI = smoothstep(0.015, 0.07, vColor.b - vColor.r);
+        if (nkI > 0.001) color += vColor.rgb * vec3(0.50, 0.80, 0.75) * (0.035 * nkI * iceKI);
+    }
 
     color = twFog(color, vWorld, fogDensity);
     fragColor = vec4(color, 1.0);

@@ -14,10 +14,13 @@
 
 #include <osg/Uniform>
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <sstream>
 #include <string>
 #include <vector>
 #ifdef _WIN32
@@ -147,6 +150,20 @@ struct Values
     float cloudAmbientGain = 1.00f;   // TW_CAMB
     float cloudPhaseX      = 3000.0f; // TW_CPH x (forward lobe)
     float cloudPhaseY      = 2000.0f; // TW_CPH y (back lobe)
+    // Wave 16 (night7): night-only weather-field phase offset in metres (TW_NCPH=x,y), faded in
+    // from twNight 0.15 to 0.60 so day/sunset keep cloudPhaseX/Y bit-for-bit. The reference's
+    // 21 h sky puts the bright cumulus street well left of the port's; day cloud placement is
+    // already calibrated, so the offset is gated by twNight (see tmp/m2/night7.md).
+    float nightCloudShiftX = 0.0f;    // TW_NCPH x (metres of weather field)
+    float nightCloudShiftY = 0.0f;    // TW_NCPH y
+    // Wave 16 (night7): camera-relative cloud sampling tilt (degrees) for the night sky. Positive
+    // yaw moves the cloud image right on screen, positive pitch moves it down (TW_NCSHIFT=yaw,pitch);
+    // fades in over twNight 0.15..0.60 in twApplyAtmosphere so day/sunset never sample the tilt.
+    float nightCloudYawDeg   = -5.0f; // TW_NCSHIFT x (Wave16 night7: best of the -3..-8 deg sweep)
+    float nightCloudPitchDeg = -1.0f; // TW_NCSHIFT y
+    // Wave 16 (night7): night-only low-elevation horizon glow in sky.frag (0 = off). The night
+    // sky darkens below ~2 deg elevation while the reference stays at the horizon-sky colour.
+    float nightHorizonGlow   = 0.0f;  // TW_NHGLOW (0..1), faded in over twNight 0.15..0.60
     // ---- 相机 Camera
     float fov         = 62.0f;    // deg
     bool  freeCam     = false;
@@ -341,6 +358,508 @@ struct Values
 };
 static Values g_v;
 static Values g_defaults;   // captured after construction, for Reset
+
+// ---- Wave 16 (ux7): the one range table for every number the feel/display page exposes ----------
+// Used twice: the settings file clamps each value into [lo, hi] (a 999 or -4 in a hand-edited ini
+// can never reach the renderer), and the TW_* env overrides go through the same clamp so
+// TW_FOV=500 / TW_MOUSESENS=99 cannot blow up the projection or the look speed either. Every
+// default is inside its range, so an ordinary run is numerically unchanged.
+struct FeelRange { const char* key; float* dst; float lo, hi; const char* env; const char* env2; };
+static const FeelRange g_feelRanges[] = {
+    { "feel.mouse_sensitivity", &g_v.mouseSens, 0.4f, 2.5f, "TW_MOUSESENS", 0 },
+    { "feel.fov", &g_v.fov, 60.0f, 90.0f, "TW_FOV", 0 },
+    { "feel.camera_spring", &g_v.eyeSpring, 2.0f, 10.0f, "TW_EYESPRING", 0 },
+    { "boat.throttle", &g_v.boatThrottle, 0.5f, 1.2f, "TW_BOATTHROTTLE", 0 },
+    { "boat.steer", &g_v.boatSteer, 0.5f, 1.5f, "TW_BOATSTEER", 0 },
+    { "boat.chase_follow", &g_v.chaseFollow, 2.0f, 12.0f, "TW_CHASEFOLLOW", 0 },
+    { "quality.render_scale", &g_v.renderScale, 0.5f, 1.0f, "TW_RENDERSCALE", 0 },
+    { "quality.veg_detail", &g_v.vegLod, 60.0f, 400.0f, "TW_LOD", 0 },
+    { "quality.motion_blur", &g_v.motionBlur, 0.0f, 1.0f, "TW_MOTIONBLUR", "TW_MB" },
+    { "audio.master_volume", &g_v.masterVolume, 0.0f, 1.0f, "TW_MASTER", 0 },
+};
+
+// ---------------------------------------------------------------------------- settings persistence (Wave 15, ux6)
+// tidewater_settings.ini lives next to the exe (override with TW_SETTINGS=<path>). Only interactive
+// runs read or write it: --shot and --bake-assets skip both, so every reference still and hash stays
+// deterministic. Precedence at launch: TW_* env / -Fullscreen / TW_RES  >  the file  >  defaults.
+// The panel edits auto-save 0.8 s after the last change; the panel also has explicit
+// "保存设置" / "恢复默认设置" buttons. A missing/corrupt file falls back to the defaults; unknown
+// keys and unparsable lines are ignored and only counted in the log.
+static char  g_settingsPath[1024] = "";
+static bool  g_settingsLoaded = false;
+static bool  g_defaultsCaptured = false;
+static int   g_iniWinW = 0, g_iniWinH = 0;      // windowed preset stored in the file (0 = none)
+static int   g_iniFullscreen = -1;              // -1 = absent, 0/1 = value in the file
+static int   g_iniVsync = -1;
+static int   g_lastWinW = 0, g_lastWinH = 0;    // last non-fullscreen client preset (saved)
+static int   g_defWinW = 0, g_defWinH = 0;      // built-in default window preset (reset target)
+static bool  g_settingsSnapValid = false;
+static bool  g_settingsDirty = false;
+static double g_settingsDirtyAt = 0.0;
+
+static double twNowSeconds()
+{
+    return (double)std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count() / 1000.0;
+}
+
+static void setSettingsPath(const char* path)
+{
+    g_settingsPath[0] = 0;
+    if (path && path[0]) std::snprintf(g_settingsPath, sizeof(g_settingsPath), "%s", path);
+}
+
+static void noteStartupWindow(int w, int h)
+{
+    if (w > 0 && h > 0) { g_lastWinW = w; g_lastWinH = h; }
+}
+
+// The default windowed preset main computed before consulting TW_RES / the settings file: what
+// "恢复默认设置" returns to.
+static void noteDefaultWindow(int w, int h)
+{
+    if (w > 0 && h > 0) { g_defWinW = w; g_defWinH = h; }
+}
+
+struct SettingsSnap
+{
+    int resW, resH, fullscreen, vsync, hud, fps;
+    float sens, fov, eyeSpring, throttle, steer, chase;
+    int invX, invY, boatCam;
+    float renderScale, vegLod, motionBlur, master;
+    int msaa, shadowRes, shadows, ssr, noSceneCopy, noGbuf, noShoreSim, noProg, billboards,
+        showImp, muted;
+};
+static SettingsSnap g_settingsSnap;
+
+static SettingsSnap settingsSnap()
+{
+    SettingsSnap s;
+    s.resW = g_lastWinW; s.resH = g_lastWinH;
+    s.fullscreen = g_v.fullscreen ? 1 : 0; s.vsync = g_v.vsync ? 1 : 0;
+    s.hud = g_v.showHud ? 1 : 0; s.fps = g_v.showFps ? 1 : 0;
+    s.sens = g_v.mouseSens; s.fov = g_v.fov; s.eyeSpring = g_v.eyeSpring;
+    s.throttle = g_v.boatThrottle; s.steer = g_v.boatSteer; s.chase = g_v.chaseFollow;
+    s.invX = g_v.invertX ? 1 : 0; s.invY = g_v.invertY ? 1 : 0; s.boatCam = g_v.boatCamMode;
+    s.renderScale = g_v.renderScale; s.vegLod = g_v.vegLod; s.motionBlur = g_v.motionBlur;
+    s.master = g_v.masterVolume; s.msaa = g_v.msaa; s.shadowRes = g_v.shadowRes0;
+    s.shadows = g_v.shadows ? 1 : 0; s.ssr = g_v.ssr ? 1 : 0;
+    s.noSceneCopy = g_v.noSceneCopy ? 1 : 0; s.noGbuf = g_v.noGbuf ? 1 : 0;
+    s.noShoreSim = g_v.noShoreSim ? 1 : 0; s.noProg = g_v.noProg ? 1 : 0;
+    s.billboards = g_v.billboards ? 1 : 0; s.showImp = g_v.showImp ? 1 : 0;
+    s.muted = g_v.muted ? 1 : 0;
+    return s;
+}
+
+static bool settingsSnapSame(const SettingsSnap& a, const SettingsSnap& b)
+{
+    return a.resW == b.resW && a.resH == b.resH && a.fullscreen == b.fullscreen
+        && a.vsync == b.vsync && a.hud == b.hud && a.fps == b.fps
+        && std::fabs(a.sens - b.sens) < 1e-5f && std::fabs(a.fov - b.fov) < 1e-5f
+        && std::fabs(a.eyeSpring - b.eyeSpring) < 1e-5f
+        && std::fabs(a.throttle - b.throttle) < 1e-5f
+        && std::fabs(a.steer - b.steer) < 1e-5f && std::fabs(a.chase - b.chase) < 1e-5f
+        && a.invX == b.invX && a.invY == b.invY && a.boatCam == b.boatCam
+        && std::fabs(a.renderScale - b.renderScale) < 1e-5f
+        && std::fabs(a.vegLod - b.vegLod) < 1e-5f
+        && std::fabs(a.motionBlur - b.motionBlur) < 1e-5f
+        && std::fabs(a.master - b.master) < 1e-5f
+        && a.msaa == b.msaa && a.shadowRes == b.shadowRes && a.shadows == b.shadows
+        && a.ssr == b.ssr && a.noSceneCopy == b.noSceneCopy && a.noGbuf == b.noGbuf
+        && a.noShoreSim == b.noShoreSim && a.noProg == b.noProg
+        && a.billboards == b.billboards && a.showImp == b.showImp && a.muted == b.muted;
+}
+
+static bool twEnvPresent(const char* a, const char* b = 0, const char* c = 0)
+{
+    const char* names[3] = { a, b, c };
+    for (int i = 0; i < 3; ++i)
+        if (names[i] && std::getenv(names[i])) return true;
+    return false;
+}
+
+static std::string twTrimCopy(const std::string& s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+    return s.substr(a, b - a);
+}
+
+static bool twIniBool(const std::string& v, bool& out)
+{
+    std::string s;
+    for (size_t i = 0; i < v.size(); ++i) s.push_back((char)std::tolower((unsigned char)v[i]));
+    if (s == "1" || s == "true" || s == "on" || s == "yes") { out = true; return true; }
+    if (s == "0" || s == "false" || s == "off" || s == "no") { out = false; return true; }
+    return false;
+}
+
+static bool twIniFloat(const std::string& v, float& out)
+{
+    if (v.empty()) return false;
+    char* end = 0;
+    const float f = (float)std::strtod(v.c_str(), &end);
+    if (end == v.c_str() || !std::isfinite(f)) return false;
+    while (*end == ' ' || *end == '\t') ++end;
+    if (*end) return false;
+    out = f;
+    return true;
+}
+
+static bool twIniInt(const std::string& v, int& out)
+{
+    if (v.empty()) return false;
+    char* end = 0;
+    const long n = std::strtol(v.c_str(), &end, 10);
+    if (end == v.c_str()) return false;
+    while (*end == ' ' || *end == '\t') ++end;
+    if (*end) return false;
+    out = (int)n;
+    return true;
+}
+
+static float twClampF(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// ---- Wave 16 (ux7): display.resolution validation -------------------------------------------
+// The 5 windowed presets are defined again below (the panel chips use the same table). A file
+// value is accepted only when it is one of those presets or a 16:9 custom size inside 320..desktop
+// (a window saved after -Res 1440x810 is still fine). Everything else -- notably QA's corrupt
+// 999x999 -- is rejected as invalid, so the built-in/default window is used instead of resizing
+// the app to 999x999. The window creation in main() still clamps to the desktop.
+static const int kResPresets[5][2] = {
+    { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2400, 1350 }, { 2560, 1440 }
+};
+static const int kResCount = 5;
+
+static void twDeskSize(int& w, int& h)
+{
+#ifdef _WIN32
+    w = (int)::GetSystemMetrics(SM_CXSCREEN);
+    h = (int)::GetSystemMetrics(SM_CYSCREEN);
+    if (w < 320 || h < 200) { w = 2560; h = 1440; }
+#else
+    w = 2560; h = 1440;
+#endif
+}
+
+static bool twValidWinRes(int w, int h)
+{
+    for (int i = 0; i < kResCount; ++i)
+        if (w == kResPresets[i][0] && h == kResPresets[i][1]) return true;
+    int dw = 0, dh = 0;
+    twDeskSize(dw, dh);
+    if (w < 320 || h < 200 || w > dw || h > dh) return false;
+    return std::abs(w * 9 - h * 16) <= 16;      // 16:9 within rounding (custom TW_RES windows)
+}
+
+// One key=value from the file (full = "section.key"). Counts: applied, invalid, skipped-by-env.
+static void settingsApplyKey(const std::string& full, const std::string& val,
+                             int& applied, int& invalid, int& envSkipped)
+{
+    if (full == "display.resolution")
+    {
+        int w = 0, h = 0;
+        if (std::sscanf(val.c_str(), "%dx%d", &w, &h) == 2 && twValidWinRes(w, h))
+        {
+            if (twEnvPresent("TW_RES")) ++envSkipped;
+            else { g_iniWinW = w; g_iniWinH = h; ++applied; }
+        }
+        else
+        {
+            OSG_NOTICE << "[Tidewater] settings: invalid resolution '" << val
+                       << "' ignored (use a panel preset, or a 16:9 size within 320..desktop)"
+                       << std::endl;
+            ++invalid;
+        }
+        return;
+    }
+    if (full == "display.fullscreen")
+    {
+        bool b = false;
+        if (!twIniBool(val, b)) { ++invalid; return; }
+        if (twEnvPresent("TW_FULLSCREEN")) ++envSkipped;
+        else { g_iniFullscreen = b ? 1 : 0; ++applied; }
+        return;
+    }
+    if (full == "display.vsync")
+    {
+        bool b = false;
+        if (!twIniBool(val, b)) { ++invalid; return; }
+        if (twEnvPresent("TW_VSYNC")) ++envSkipped;
+        else { g_iniVsync = b ? 1 : 0; ++applied; }
+        return;
+    }
+
+    for (size_t i = 0; i < sizeof(g_feelRanges) / sizeof(g_feelRanges[0]); ++i)
+        if (full == g_feelRanges[i].key)
+        {
+            float f = 0.0f;
+            if (!twIniFloat(val, f)) { ++invalid; return; }
+            if (twEnvPresent(g_feelRanges[i].env, g_feelRanges[i].env2)) ++envSkipped;
+            else
+            {
+                const float c = twClampF(f, g_feelRanges[i].lo, g_feelRanges[i].hi);
+                if (c != f)
+                    OSG_NOTICE << "[Tidewater] settings: " << g_feelRanges[i].key << "=" << f
+                               << " clamped to " << c << " (allowed "
+                               << g_feelRanges[i].lo << ".." << g_feelRanges[i].hi << ")"
+                               << std::endl;
+                *g_feelRanges[i].dst = c;
+                ++applied;
+            }
+            return;
+        }
+
+    struct BK { const char* key; bool* dst; const char* env; };
+    static const BK bks[] = {
+        { "hud.show", &g_v.showHud, "TW_HUD" },
+        { "hud.fps", &g_v.showFps, "TW_HUD" },
+        { "feel.invert_x", &g_v.invertX, "TW_INVERTX" },
+        { "feel.invert_y", &g_v.invertY, "TW_INVERTY" },
+        { "quality.shadows", &g_v.shadows, "TW_SHADOWS" },
+        { "quality.ssr", &g_v.ssr, "TW_SSR" },
+        { "quality.no_scene_copy", &g_v.noSceneCopy, "TW_NOSCENECOPY" },
+        { "quality.no_gbuf", &g_v.noGbuf, "TW_NOGBUF" },
+        { "quality.no_shore_sim", &g_v.noShoreSim, "TW_NOSHORESIM" },
+        { "quality.no_prog", &g_v.noProg, "TW_NOPROG" },
+        { "quality.billboards", &g_v.billboards, "TW_BILLBOARDS" },
+        { "quality.show_impostors", &g_v.showImp, "TW_SHOW_IMP" },
+        { "audio.muted", &g_v.muted, "TW_MUTE" },
+    };
+    for (size_t i = 0; i < sizeof(bks) / sizeof(bks[0]); ++i)
+        if (full == bks[i].key)
+        {
+            bool b = false;
+            if (!twIniBool(val, b)) { ++invalid; return; }
+            if (twEnvPresent(bks[i].env)) ++envSkipped;
+            else { *bks[i].dst = b; ++applied; }
+            return;
+        }
+
+    if (full == "boat.camera_mode")
+    {
+        int n = 0;
+        if (!twIniInt(val, n) || n < 0 || n > 2) { ++invalid; return; }
+        if (twEnvPresent("TW_BOATCAM_MODE")) ++envSkipped;
+        else { g_v.boatCamMode = n; ++applied; }
+        return;
+    }
+    if (full == "quality.msaa")
+    {
+        int n = 0;
+        if (!twIniInt(val, n) || (n != 0 && n != 2 && n != 4 && n != 8)) { ++invalid; return; }
+        if (twEnvPresent("TW_MSAA")) ++envSkipped;
+        else { g_v.msaa = n; ++applied; }
+        return;
+    }
+    if (full == "quality.shadow_resolution")
+    {
+        int n = 0;
+        if (!twIniInt(val, n) || (n != 2048 && n != 4096 && n != 8192)) { ++invalid; return; }
+        if (twEnvPresent("TW_SHADOW_RES0")) ++envSkipped;
+        else { g_v.shadowRes0 = n; ++applied; }
+        return;
+    }
+    ++invalid;   // unknown key: ignored
+}
+
+static bool settingsWrite(const char* path)
+{
+    if (!path || !path[0]) return false;
+    const int rw = (g_lastWinW > 0 && g_lastWinH > 0) ? g_lastWinW : g_v.winW;
+    const int rh = (g_lastWinW > 0 && g_lastWinH > 0) ? g_lastWinH : g_v.winH;
+    char buf[4096];
+    std::snprintf(buf, sizeof(buf),
+        "# Tidewater settings (Wave 15). Saved automatically by the settings panel (H); delete this\r\n"
+        "# file to return to the built-in defaults. --shot / --bake-assets never read or write it.\r\n"
+        "# TW_* env, -Fullscreen and TW_RES override these values at launch.\r\n"
+        "[display]\r\n"
+        "resolution=%dx%d\r\n"
+        "fullscreen=%d\r\n"
+        "vsync=%d\r\n"
+        "[hud]\r\n"
+        "show=%d\r\n"
+        "fps=%d\r\n"
+        "[feel]\r\n"
+        "mouse_sensitivity=%.2f\r\n"
+        "invert_x=%d\r\n"
+        "invert_y=%d\r\n"
+        "fov=%.1f\r\n"
+        "camera_spring=%.1f\r\n"
+        "[boat]\r\n"
+        "throttle=%.2f\r\n"
+        "steer=%.2f\r\n"
+        "chase_follow=%.1f\r\n"
+        "camera_mode=%d\r\n"
+        "[quality]\r\n"
+        "render_scale=%.2f\r\n"
+        "msaa=%d\r\n"
+        "shadow_resolution=%d\r\n"
+        "veg_detail=%.1f\r\n"
+        "shadows=%d\r\n"
+        "ssr=%d\r\n"
+        "motion_blur=%.2f\r\n"
+        "no_scene_copy=%d\r\n"
+        "no_gbuf=%d\r\n"
+        "no_shore_sim=%d\r\n"
+        "no_prog=%d\r\n"
+        "billboards=%d\r\n"
+        "show_impostors=%d\r\n"
+        "[audio]\r\n"
+        "master_volume=%.2f\r\n"
+        "muted=%d\r\n",
+        rw, rh, g_v.fullscreen ? 1 : 0, g_v.vsync ? 1 : 0,
+        g_v.showHud ? 1 : 0, g_v.showFps ? 1 : 0,
+        g_v.mouseSens, g_v.invertX ? 1 : 0, g_v.invertY ? 1 : 0, g_v.fov, g_v.eyeSpring,
+        g_v.boatThrottle, g_v.boatSteer, g_v.chaseFollow, g_v.boatCamMode,
+        g_v.renderScale, g_v.msaa, g_v.shadowRes0, g_v.vegLod, g_v.shadows ? 1 : 0,
+        g_v.ssr ? 1 : 0, g_v.motionBlur, g_v.noSceneCopy ? 1 : 0, g_v.noGbuf ? 1 : 0,
+        g_v.noShoreSim ? 1 : 0, g_v.noProg ? 1 : 0, g_v.billboards ? 1 : 0,
+        g_v.showImp ? 1 : 0, g_v.masterVolume, g_v.muted ? 1 : 0);
+
+    const std::string tmp = std::string(path) + ".tmp";
+    FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f)
+    {
+        OSG_WARN << "[Tidewater] settings: cannot write " << tmp << " (kept in memory only)"
+                 << std::endl;
+        return false;
+    }
+    const size_t n = std::strlen(buf);
+    const bool wrote = (std::fwrite(buf, 1, n, f) == n);
+    std::fclose(f);
+    bool moved = false;
+    if (wrote)
+    {
+#ifdef _WIN32
+        moved = (::MoveFileExA(tmp.c_str(), path, MOVEFILE_REPLACE_EXISTING) != 0);
+#else
+        moved = (std::rename(tmp.c_str(), path) == 0);
+#endif
+    }
+    if (!moved)
+    {
+        std::remove(tmp.c_str());
+        OSG_WARN << "[Tidewater] settings: cannot replace " << path << std::endl;
+        return false;
+    }
+    g_settingsLoaded = true;
+    g_settingsDirty = false;
+    g_settingsSnapValid = true;
+    OSG_NOTICE << "[Tidewater] settings: saved " << n << " bytes -> " << path << std::endl;
+    return true;
+}
+
+static void loadSettings()
+{
+    // "Reset to defaults" must mean the built-in (env-seeded) values, not what the file just loaded.
+    g_defaults = g_v;
+    g_defaultsCaptured = true;
+    g_iniWinW = g_iniWinH = 0; g_iniFullscreen = -1; g_iniVsync = -1;
+    g_settingsSnapValid = false; g_settingsDirty = false;
+    if (!g_settingsPath[0]) return;
+    FILE* f = std::fopen(g_settingsPath, "rb");
+    if (!f)
+    {
+        OSG_NOTICE << "[Tidewater] settings: " << g_settingsPath
+                   << " not found (built-in defaults)" << std::endl;
+        return;
+    }
+    std::string text;
+    char buf[1024];
+    while (std::fgets(buf, sizeof(buf), f)) text += buf;
+    std::fclose(f);
+    if (text.size() > 131072)
+    {
+        OSG_WARN << "[Tidewater] settings: " << g_settingsPath
+                 << " is not a settings file (too large); ignored" << std::endl;
+        return;
+    }
+    int applied = 0, invalid = 0, envSkipped = 0;
+    std::string sec;
+    std::istringstream iss(text);
+    std::string line;
+    while (std::getline(iss, line))
+    {
+        const std::string t = twTrimCopy(line);
+        if (t.empty() || t[0] == '#' || t[0] == ';') continue;
+        if (t[0] == '[')
+        {
+            const size_t e = t.find(']');
+            if (e != std::string::npos) sec = twTrimCopy(t.substr(1, e - 1));
+            continue;
+        }
+        const size_t eq = t.find('=');
+        if (eq == std::string::npos) { ++invalid; continue; }
+        const std::string k = twTrimCopy(t.substr(0, eq));
+        const std::string v = twTrimCopy(t.substr(eq + 1));
+        if (k.empty()) { ++invalid; continue; }
+        settingsApplyKey(sec.empty() ? k : sec + "." + k, v, applied, invalid, envSkipped);
+    }
+    g_settingsLoaded = true;
+    OSG_NOTICE << "[Tidewater] settings: loaded " << applied << " key(s) from " << g_settingsPath
+               << " (" << invalid << " invalid/unknown ignored, " << envSkipped
+               << " overridden by env)" << std::endl;
+    OSG_NOTICE << "[Tidewater] settings: resolution=" << g_iniWinW << "x" << g_iniWinH
+               << " fullscreen=" << g_iniFullscreen << " vsync=" << g_iniVsync
+               << " hud=" << (g_v.showHud ? 1 : 0) << "/" << (g_v.showFps ? 1 : 0)
+               << " sens=" << g_v.mouseSens << " fov=" << g_v.fov
+               << " throttle=" << g_v.boatThrottle << " steer=" << g_v.boatSteer
+               << " chase=" << g_v.chaseFollow << " master=" << g_v.masterVolume << std::endl;
+}
+
+static void settingsAutoSave()
+{
+    if (!g_settingsPath[0]) return;
+    const SettingsSnap s = settingsSnap();
+    if (!g_settingsSnapValid)
+    {
+        g_settingsSnap = s;
+        g_settingsSnapValid = true;
+        return;
+    }
+    if (!settingsSnapSame(s, g_settingsSnap))
+    {
+        g_settingsSnap = s;
+        g_settingsDirty = true;
+        g_settingsDirtyAt = twNowSeconds();
+        return;
+    }
+    if (g_settingsDirty && twNowSeconds() - g_settingsDirtyAt > 0.8)
+        settingsWrite(g_settingsPath);
+}
+
+static void saveSettingsNow()
+{
+    if (!g_settingsPath[0])
+    {
+        OSG_NOTICE << "[Tidewater] settings: nothing to save (shot/bake mode has no settings file)"
+                   << std::endl;
+        return;
+    }
+    g_settingsSnap = settingsSnap();
+    settingsWrite(g_settingsPath);
+}
+
+// Called just before main() returns: if a change has not reached its 0.8 s debounce yet, write it
+// now so closing the window right after a slider drag never loses the edit.
+static void flushSettingsOnExit()
+{
+    if (!g_settingsPath[0] || !g_settingsSnapValid) return;
+    if (!settingsSnapSame(settingsSnap(), g_settingsSnap)) settingsWrite(g_settingsPath);
+}
+
+static const char* infoSettings()
+{
+    static char b[96];
+    if (!g_settingsPath[0]) { std::snprintf(b, sizeof(b), "--"); return b; }
+    const char* a = std::strrchr(g_settingsPath, '/');
+    const char* c = std::strrchr(g_settingsPath, '\\');
+    const char* base = (c && (!a || c > a)) ? c + 1 : (a ? a + 1 : g_settingsPath);
+    std::snprintf(b, sizeof(b), "%s%s", base, g_settingsLoaded ? " (已载入)" : " (自动保存)");
+    return b;
+}
 
 // Current camera position, written by the frame loop and read by the camera page.
 static osg::Vec3 g_eyeNow(0.0f, 0.0f, 0.0f);
@@ -537,7 +1056,26 @@ static void readEnv()
     for (size_t i = 0; i < sizeof(floats) / sizeof(floats[0]); ++i)
         if (const char* e = std::getenv(floats[i].name)) *floats[i].dst = (float)std::atof(e);
 
+    // Wave 16 (ux7): env overrides share the panel ranges with the settings file. TW_FOV=500 or
+    // TW_MOUSESENS=99 now clamp to 90 / 2.5 (and say so) instead of reaching the projection / look
+    // code. In-range values -- every default and every documented A/B -- are left bit-for-bit.
+    for (size_t i = 0; i < sizeof(g_feelRanges) / sizeof(g_feelRanges[0]); ++i)
+    {
+        float& v = *g_feelRanges[i].dst;
+        const float c = twClampF(v, g_feelRanges[i].lo, g_feelRanges[i].hi);
+        if (c != v)
+        {
+            OSG_NOTICE << "[Tidewater] " << g_feelRanges[i].env << "=" << v << " clamped to " << c
+                       << " (allowed " << g_feelRanges[i].lo << ".." << g_feelRanges[i].hi << ")"
+                       << std::endl;
+            v = c;
+        }
+    }
+
     if (const char* e = std::getenv("TW_CPH")) std::sscanf(e, "%f,%f", &g_v.cloudPhaseX, &g_v.cloudPhaseY);
+    if (const char* e = std::getenv("TW_NCPH")) std::sscanf(e, "%f,%f", &g_v.nightCloudShiftX, &g_v.nightCloudShiftY);
+    if (const char* e = std::getenv("TW_NCSHIFT")) std::sscanf(e, "%f,%f", &g_v.nightCloudYawDeg, &g_v.nightCloudPitchDeg);
+    if (const char* e = std::getenv("TW_NHGLOW")) g_v.nightHorizonGlow = (float)std::atof(e);
     if (const char* e = std::getenv("TW_SHADOWS"))   g_v.shadows = (std::atoi(e) != 0);
     if (const char* e = std::getenv("TW_SBIAS"))     g_v.shadowRefBias = (float)std::atof(e);
     if (const char* e = std::getenv("TW_CLOUDSH"))   g_v.cloudInShadow = (float)std::atof(e);
@@ -752,13 +1290,10 @@ static const char* infoClock()
 }
 
 // ---- Wave 14 (ux5): 显示 / 操作手感 helpers --------------------------------------------------
-// Resolution presets the panel offers (all 16:9). twWindow::setResolution() takes the client size;
-// fullscreen is the desktop (2560x1440 here) and the internal output is fixed at the desktop size in
+// Resolution presets the panel offers (all 16:9; the table itself is at the top, next to the
+// settings validation that shares it). twWindow::setResolution() takes the client size; fullscreen
+// is the desktop (2560x1440 here) and the internal output is fixed at the desktop size in
 // interactive mode, so only the present size changes (perf4's window.inc).
-static const int kResPresets[5][2] = {
-    { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2400, 1350 }, { 2560, 1440 }
-};
-static const int kResCount = 5;
 static int g_resSel = -1;
 
 static const char* infoWindow()
@@ -871,11 +1406,26 @@ static void resetAll()
     // Display state is runtime, not a renderer setting: reset the feel/overlay toggles and put the
     // window back to windowed / vsync off (the renderer fields above are already restored).
     g_v.showHud = true; g_v.showFps = true;
+    // Wave 15 (ux6): also return to the launch windowed preset (env/TW_RES-seeded default) so
+    // "恢复默认设置" really resets resolution too. The saved resolution follows on the next save.
+    if (g_defWinW >= 320 && g_defWinH >= 200 && cbSetResolution)
+    {
+        g_lastWinW = g_defWinW; g_lastWinH = g_defWinH;
+        cbSetResolution(g_defWinW, g_defWinH);
+    }
     if (cbSetFullscreen) { g_v.fullscreen = false; cbSetFullscreen(false); }
     if (cbSetVSync) { g_v.vsync = false; cbSetVSync(false); }
     applySunPath();
     applySpectrum();
     if (cbFov) cbFov();
+}
+
+// Wave 15 (ux6): "恢复默认设置" writes the defaults straight back to tidewater_settings.ini so the
+// reset survives a restart immediately (the normal auto-save path would also pick it up).
+static void resetAllAndSave()
+{
+    resetAll();
+    saveSettingsNow();
 }
 
 // ---------------------------------------------------------------------------- fonts
@@ -1178,6 +1728,12 @@ static void populate()
         slider("船转向响应", &g_v.boatSteer, 0.5f, 1.5f, 0.05f, 11);
         slider("追尾相机跟随", &g_v.chaseFollow, 2.0f, 12.0f, 0.5f, 12);
         button("恢复默认手感", resetFeel);
+        folder("配置文件");
+        infoRow("设置文件", infoSettings);
+        button("保存设置", saveSettingsNow);
+        button("恢复默认设置", resetAllAndSave);
+        noteRow("改动后约 1 秒自动保存到 exe 同目录的 tidewater_settings.ini（也可点“保存设置”）；启动时载入；--shot / --bake-assets 不读不写；TW_* 环境变量与 -Fullscreen / TW_RES 优先于文件。");
+        noteRow("文件按 [display] / [hud] / [feel] / [boat] / [quality] / [audio] 分节、key=value；缺失、损坏或未知的行会被忽略并回退默认值。");
         noteRow("默认值即原版手感：灵敏度 1.00×、FOV 62°、无反轴、平滑 6.0×、油门/转向 1.00×、跟随 6.0×。除“重启”项外均即时生效。");
     }
     g_tabFirst.push_back((int)g_items.size());   // terminator
@@ -1193,7 +1749,7 @@ static void listControls();
 static void build()
 {
     if (g_panelBuilt) return;
-    g_defaults = g_v;
+    if (!g_defaultsCaptured) { g_defaults = g_v; g_defaultsCaptured = true; }
 
     // The shell's splash starts GDI+ before the panel is built (when the window does not exist
     // yet); only start it here if nobody has. One token for the process, matching the panel's
@@ -1348,7 +1904,9 @@ static void readActs()
             PanelAct a; a.frame = f; a.item = i; a.pos = v;
             g_acts.push_back(a);
         }
-        const char* semi = std::strchr(p, ';');
+        // Wave 15 (ux6): ';' and ',' both separate actions, so several edits can be chained
+        // ("30:59:0.8;30:60:0.8" -- multiple actions on the same frame already worked).
+        const char* semi = std::strpbrk(p, ";,");
         if (!semi) break;
         p = semi + 1;
     }
@@ -1419,6 +1977,9 @@ static void tick(int frame)
             continue;
         }
         if (idx >= (int)g_items.size()) continue;
+        // Wave 15 (ux6): make the scripted item reachable regardless of the current page / scroll
+        // (switch tab + scroll its row into view; layout() rebuilds the hit list).
+        panelRevealItem(idx);
         Item& it = g_items[idx];
         if (it.kind == K_FOLDER)
         {
@@ -1547,6 +2108,12 @@ static void apply()
     // size change. No-op when the window glue is absent.
     if (cbDisplaySync) cbDisplaySync();
     syncResSel();
+    // Wave 15 (ux6): remember the last windowed preset (even while fullscreen) so the settings file
+    // stores a usable window size rather than the monitor rect the fullscreen window reports.
+    if (g_v.winW > 0 && g_v.winH > 0 && !g_v.fullscreen)
+    {
+        g_lastWinW = g_v.winW; g_lastWinH = g_v.winH;
+    }
     // Wave 14 (ux5): keep the panel card anchored to the game window's top-right corner when the
     // window changes size (fullscreen / resolution preset); the WS_CHILD coordinates were set once
     // at creation from the old client width.
@@ -1682,6 +2249,8 @@ static void apply()
 
     // Audio tab: push panel edits into the mixer and pull M-key changes back into the rows.
     if (cbAudioSync) cbAudioSync();
+    // Wave 15 (ux6): debounced auto-save of the persisted settings (no-op in --shot / --bake).
+    settingsAutoSave();
 }
 } // namespace tw_tune
 #endif // TW_TUNABLES_INC

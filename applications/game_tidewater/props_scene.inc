@@ -97,33 +97,33 @@ namespace twStall
         // gaps at 5 m (the reference's kit is textured planks; the flat slab read as one grey board).
         // `outward` picks which face the boards sit proud of (+1 = +y / +x side).
         auto boardsY = [&](float y, float halfT, float x0, float x1, float z0, float z1, int n,
-                           float base, float outward, float scale)
+                           float base, float outward, float scale, float mat)
         {
             const float xc = (x0 + x1) * 0.5f, hx = (x1 - x0) * 0.5f;
             const float zc = (z0 + z1) * 0.5f, hz = (z1 - z0) * 0.5f, bh = (z1 - z0) / n;
             B.box(osg::Vec3(xc, y - outward * halfT * 0.35f, zc), osg::Vec3(hx, halfT * 0.45f, hz),
-                  osg::Vec4(0.070f, 0.054f, 0.038f, 1), 0.0f);
+                  osg::Vec4(0.070f, 0.054f, 0.038f, 1), mat);
             for (int i = 0; i < n; ++i)
             {
                 const float z = z0 + (i + 0.5f) * bh;
                 const float k = base * (0.86f + 0.26f * (0.5f + 0.5f * std::sin(i * 2.31f + base * 11.7f + y * 9.1f)));
                 B.box(osg::Vec3(xc, y + outward * halfT * 0.55f, z),
-                      osg::Vec3(hx, halfT * 0.55f, bh * 0.5f - 0.007f), plank(k * scale), 0.0f);
+                      osg::Vec3(hx, halfT * 0.55f, bh * 0.5f - 0.007f), plank(k * scale), mat);
             }
         };
         auto boardsX = [&](float x, float halfT, float y0, float y1, float z0, float z1, int n,
-                           float base, float outward, float scale)
+                           float base, float outward, float scale, float mat)
         {
             const float yc = (y0 + y1) * 0.5f, hy = (y1 - y0) * 0.5f;
             const float zc = (z0 + z1) * 0.5f, hz = (z1 - z0) * 0.5f, bh = (z1 - z0) / n;
             B.box(osg::Vec3(x - outward * halfT * 0.35f, yc, zc), osg::Vec3(halfT * 0.45f, hy, hz),
-                  osg::Vec4(0.070f, 0.054f, 0.038f, 1), 0.0f);
+                  osg::Vec4(0.070f, 0.054f, 0.038f, 1), mat);
             for (int i = 0; i < n; ++i)
             {
                 const float z = z0 + (i + 0.5f) * bh;
                 const float k = base * (0.86f + 0.26f * (0.5f + 0.5f * std::sin(i * 2.31f + base * 11.7f + x * 9.1f)));
                 B.box(osg::Vec3(x + outward * halfT * 0.55f, yc, z),
-                      osg::Vec3(halfT * 0.55f, hy, bh * 0.5f - 0.007f), plank(k * scale), 0.0f);
+                      osg::Vec3(halfT * 0.55f, hy, bh * 0.5f - 0.007f), plank(k * scale), mat);
             }
         };
         // back wall (boards face the interior), side walls (boards face out), counter front. The
@@ -132,16 +132,23 @@ namespace twStall
         // Wave 14: plank counts raised to the reference WALL/DECK board scale (its planked wall
         // reads ~12-14 rows over the 2.05 m back wall; the port's 8 boards / 25 cm read as big
         // slats against the reference's dense weathered planks). Back 15, sides 8, counter 8.
-        boardsY(-0.815f, 0.015f, -hw, hw, 0.04f, 2.06f, 15, 0.84f, 1.0f, 0.50f);
+        // Wave 15: the back wall is split at x = -0.10 into the lantern-lit left panel (mat 6,
+        // wood.frag lifts its night local-light response) and the dark inner right panel (mat 0).
+        // Same board rows on both sides (same z range / count); the split only tags the material.
+        boardsY(-0.815f, 0.015f, -hw, -0.10f, 0.04f, 2.06f, 15, 0.84f, 1.0f, 0.50f, 0.0f);
+        boardsY(-0.815f, 0.015f, -0.10f, hw, 0.04f, 2.06f, 15, 0.84f, 1.0f, 0.50f, 6.0f);
         for (int s = -1; s <= 1; s += 2)
-            boardsX(s * 1.30f, 0.015f, -0.775f, 0.775f, 0.04f, 1.06f, 8, 0.90f, (float)s, 0.50f);
-        boardsY(0.815f, 0.015f, -hw, hw, 0.04f, 1.02f, 8, 0.72f, 1.0f, 0.50f);
+            boardsX(s * 1.30f, 0.015f, -0.775f, 0.775f, 0.04f, 1.06f, 8, 0.90f, (float)s, 0.50f,
+                    s > 0 ? 6.0f : 0.0f);
+        // Wave 16: mat 8 = the counter front; wood.frag shadows it under the overhang at night only.
+        boardsY(0.815f, 0.015f, -hw, hw, 0.04f, 1.02f, 8, 0.72f, 1.0f, 0.50f, 8.0f);
         for (int s = -1; s <= 1; s += 2)
             B.box(osg::Vec3(s * 1.24f, 0.84f, 0.53f), osg::Vec3(0.04f, 0.015f, 0.49f),
                   plank(0.78f * 0.42f), 1.0f);
         // counter top and the shelf behind it
-        B.box(osg::Vec3(0, 0.86f, 1.02f), osg::Vec3(1.36f, 0.28f, 0.025f), deckK(1.02f), 0.0f);
-        B.box(osg::Vec3(0, -0.63f, 0.70f), osg::Vec3(1.25f, 0.15f, 0.0175f), deckK(0.84f), 0.0f);
+        // mat 7 = counter top / rear shelf / fish box: wood.frag dims these at night only.
+        B.box(osg::Vec3(0, 0.86f, 1.02f), osg::Vec3(1.36f, 0.28f, 0.025f), deckK(1.02f), 7.0f);
+        B.box(osg::Vec3(0, -0.63f, 0.70f), osg::Vec3(1.25f, 0.15f, 0.0175f), deckK(0.84f), 7.0f);
         for (int i = -1; i <= 1; ++i)
             B.box(osg::Vec3(i * 1.1f, -0.66f, 0.60f), osg::Vec3(0.015f, 0.13f, 0.09f), plank(0.8f), 1.0f);
 
@@ -180,20 +187,20 @@ namespace twStall
         // the counter top uses. The ice bed is dimmed too: the reference's crushed ice has small
         // bright fish/chunk peaks (p90 86) over a dark box, the port's whole bed read ~95-158.
         const float bx = 0.55f, bz = 0.86f, b0 = 1.045f, bh = 0.25f, bw = 0.98f, bd = 0.54f, t = 0.025f;
-        B.box(osg::Vec3(bx, bz, b0 + 0.0125f), osg::Vec3(bw * 0.5f, bd * 0.5f, 0.0125f), deckK(0.95f), 0.0f);
+        B.box(osg::Vec3(bx, bz, b0 + 0.0125f), osg::Vec3(bw * 0.5f, bd * 0.5f, 0.0125f), deckK(0.95f), 7.0f);
         for (int s = -1; s <= 1; s += 2)
         {
             B.box(osg::Vec3(bx, bz + s * (bd * 0.5f - t * 0.5f), b0 + bh * 0.5f),
-                  osg::Vec3(bw * 0.5f, t * 0.5f, bh * 0.5f), deckK(0.92f), 1.0f);
+                  osg::Vec3(bw * 0.5f, t * 0.5f, bh * 0.5f), deckK(0.92f), 7.0f);
             B.box(osg::Vec3(bx + s * (bw * 0.5f - t * 0.5f), bz, b0 + bh * 0.5f),
-                  osg::Vec3(t * 0.5f, bd * 0.5f - t, bh * 0.5f), deckK(0.92f), 2.0f);
+                  osg::Vec3(t * 0.5f, bd * 0.5f - t, bh * 0.5f), deckK(0.92f), 7.0f);
         }
         for (int sx = -1; sx <= 1; sx += 2)
             for (int sz = -1; sz <= 1; sz += 2)
                 B.box(osg::Vec3(bx + sx * (bw * 0.5f - 0.012f), bz + sz * (bd * 0.5f - 0.012f),
                                 b0 + bh * 0.5f),
                       osg::Vec3(0.025f, 0.025f, (bh - 0.02f) * 0.5f),
-                      osg::Vec4(0.33f, 0.35f, 0.34f, 1), 1.0f);
+                      osg::Vec4(0.33f, 0.35f, 0.34f, 1), 7.0f);
         // the ice itself: a lumpy white bed, plus a blue-grey rim
         {
             const float iw = bw - 2 * t - 0.01f, id = bd - 2 * t - 0.01f;
@@ -211,10 +218,10 @@ namespace twStall
                 {
                     const osg::Vec3 n = osg::Vec3(0, 0, 1);
                     const osg::Vec4 col(0.36f, 0.41f, 0.44f, 1);
-                    const int i0 = B.mesh.addVertex(P[i * (nz + 1) + j], n, col, osg::Vec3(0, 0, 1));
-                    const int i1 = B.mesh.addVertex(P[(i + 1) * (nz + 1) + j], n, col, osg::Vec3(1, 0, 1));
-                    const int i2 = B.mesh.addVertex(P[(i + 1) * (nz + 1) + j + 1], n, col, osg::Vec3(1, 1, 1));
-                    const int i3 = B.mesh.addVertex(P[i * (nz + 1) + j + 1], n, col, osg::Vec3(0, 1, 1));
+                    const int i0 = B.mesh.addVertex(P[i * (nz + 1) + j], n, col, osg::Vec3(0, 0, 7));
+                    const int i1 = B.mesh.addVertex(P[(i + 1) * (nz + 1) + j], n, col, osg::Vec3(1, 0, 7));
+                    const int i2 = B.mesh.addVertex(P[(i + 1) * (nz + 1) + j + 1], n, col, osg::Vec3(1, 1, 7));
+                    const int i3 = B.mesh.addVertex(P[i * (nz + 1) + j + 1], n, col, osg::Vec3(0, 1, 7));
                     B.mesh.addQuad(i0, i1, i2, i3);
                 }
         }
