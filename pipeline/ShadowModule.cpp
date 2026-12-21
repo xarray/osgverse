@@ -696,8 +696,7 @@ namespace osgVerse
         double zNearTotal = 0.0; VERSE_BOUNDINGBOX_TYPE refBB;
         for (size_t i = 0; i < _referencePoints.size(); ++i)
             refBB.expandBy(_referencePoints[i] * _lightMatrix);
-        // TEMP diagnostic: fit the near plane to the frontmost reference point for BOTH rigs
-        if (!_referencePoints.empty())
+        if (_retainLightPos && !_referencePoints.empty())
             zNearTotal = osg::maximum(0.0, -refBB.zMax());
 
         // CSM split: practical split scheme, mixing logarithmic and uniform partitioning:
@@ -849,21 +848,13 @@ namespace osgVerse
         // sharp the shadows can be and how much a receiver-side bias (see setShadowBias()) costs.
         // Reporting it once keeps that trade-off visible instead of hidden behind the two
         // constants involved
-        static int s_shadowLogFrames = 0;
-        if (!_infoPrinted || (s_shadowLogFrames++ < 400))
+        if (!_infoPrinted)
         {
             _infoPrinted = true;
-            osg::Vec3d eyePos = viewInv.getTrans();
-            std::stringstream ss; ss << "[ShadowModule] eye(" << eyePos.x() << "," << eyePos.y() << ","
-                << eyePos.z() << ") View range [" << zn << ", " << zf << "]:";
+            std::stringstream ss; ss << "[ShadowModule] View range [" << zn << ", " << zf << "]:";
             for (size_t i = 0; i < numCameras; ++i)
                 ss << " #" << i << " [" << splitDepths[i] << ", " << splitDepths[i + 1]
-                   << "] = " << texelSizes[i] << " units/texel, zRange=" << zRanges[i]
-                   << ", bbC=(" << shadowBBs[i].center().x() << "," << shadowBBs[i].center().y()
-                   << "," << shadowBBs[i].center().z() << ")"
-                   << ", bbE=(" << (shadowBBs[i].xMax() - shadowBBs[i].xMin()) << ","
-                   << (shadowBBs[i].yMax() - shadowBBs[i].yMin()) << ","
-                   << (shadowBBs[i].zMax() - shadowBBs[i].zMin()) << ");";
+                   << "] = " << texelSizes[i] << " units/texel;";
             OSG_NOTICE << ss.str() << std::endl;
         }
     }

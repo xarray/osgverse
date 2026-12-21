@@ -341,9 +341,6 @@ const ShotView kShotViews[] = {
     { -70.0,  8.0, 1.25 },  // low + close, sun grazing the wall
     {  20.0, 50.0, 1.9 },   // high, looking into the courtyard
     { -150.0, 12.0, 1.4 },  // close corner from the far side
-    { -30.0, 12.0, 0.35 },  // TEMP diagnostic: dollied in towards the courtyard
-    { -30.0, 45.0, 0.20 },  // TEMP diagnostic: inside, looking down at the courtyard floor
-    { -30.0, 70.0, 0.16 },  // TEMP diagnostic: steep top-down on the floor close by
 };
 const int kNumShotViews = int(sizeof(kShotViews) / sizeof(kShotViews[0]));
 const int kShotStart = 12;  // first frame of the angle sweep, after the G-Buffer sanity shots
@@ -469,24 +466,19 @@ int main(int argc, char **argv)
     spp.enableGI = false;
     // WebGPU-specific shadow bias. The shadow depth lives in an RGBA16F colour channel, whose
     // half-float quantization step around |z| == 1 is ~4.9e-4 - the same order as the desktop
-    // default plane-fixed bias (5e-4). One rounding step of the storage is then enough to make a
-    // stored texel read as an occluder, i.e. the close-range acne the desktop GL path does not
-    // show. Raising the constant part of the receiver-plane bias to a few quantization steps
-    // gives the comparison that margin without the peter-panning a large constant bias adds,
-    // because it is still projected along the receiver plane at every filter tap.
+    // default plane-fixed bias (5e-4), and far coarser than the real depth buffer the desktop
+    // path compares against. The desktop renderer therefore gets away with the default bias
+    // settings, while here the effective bias on a surface grazing the light ends up within one
+    // quantization step of the stored depth and the surface self-shadows in diagonal stripes.
+    // The receiver-plane bias can not cover that by itself: it is clamped to
+    // shadowPlaneBiasClamp * texelDepthDelta, and the cascade fit makes texelDepthDelta tiny
+    // (2 * texelSize / depthRange, with a light-space depth range of a few thousand world
+    // units), so its slope term alone is too small a margin. A slope-scaled bias adds the
+    // missing margin only where the surface is grazing the light. At the default overview the
+    // stripes are sub-pixel and invisible; close to / inside the scene the grazing surfaces fill
+    // the screen and the stripes read as the shadow sliding over them.
     spp.shadowPlaneFixedBias = 5.0e-4f;
-    // TEMP diagnostic: the receiver-plane bias is the only bias term that reacts to the
-    // receiver's slope, so zeroing its clamp removes it entirely and isolates whether the
-    // close-range shadow offset comes from it.
-    if (HasPageFlag(pageQuery, "noplanebias")) spp.shadowPlaneBiasClamp = 0.0f;
-    // TEMP diagnostic: raise the constant receiver-plane bias to the value project notes
-    // recorded as acne-free, to tell shadow acne (insufficient depth bias) apart from a
-    // genuine projection offset.
-    if (HasPageFlag(pageQuery, "bigbias"))
-    {
-        spp.shadowPlaneFixedBias = 2.0e-3f;
-        spp.shadowSlopeScale = 2.0f;
-    }
+    spp.shadowSlopeScale = 2.0f;
 
     // The forward sky-box camera paints over the deferred result on the WebGPU back-end (it is
     // not depth-tested against the G-Buffer, so the sky ends up covering the model), so the sky

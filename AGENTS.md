@@ -1817,6 +1817,49 @@ D:/Solutions/osgverse/emsdk/python/3.13.3_64bit/python.exe ../../../wasm/run_web
     `ANGLE (WebGPU, WebGPU, )`；旧的 `invalid enumerant` 警告是既有噪声。
   - 未运行 gles-on-webgpu 原生单测（本机为 Windows 原生，无该仓库的 Linux 原生测试环境）。
 
+#### 2026-12-21 追加：近距阴影“跑偏”的根因与修复
+
+**现象**：`wasm/wgpu_pbr_demo` 默认总览视角阴影正常；把相机推进 Sponza 内部、贴近墙面时，
+阴影看起来“跑偏/滑动”，像投影没对齐接收面。
+
+**定位过程（全部在 offscreen 抓图 + A/B 开关下完成）**
+1. **排除接收面平面偏置**：`base` vs `?noplanebias`（令 `shadowPlaneBiasClamp=0`）像素差极小
+   （mean 0.057–0.539）⇒ 跑偏与平面偏置无关。
+2. **排除 `zNearTotal` 假设**：`_retainLightPos` 默认 false 且 demo 从不调用，原代码本就不对
+   `zNearTotal` 收窄，不存在“近距拟合参考点丢失”的问题。
+3. **确认近距阴影确实强烈存在**：`?noshadow` A/B 显示近距机位（shot_6/7/8）阴影贡献
+   mean=5.87/16.22/16.50，不是“没有阴影”。
+4. **关键证据**：`base` vs `?bigbias` 的差异放大图里，shot_6 **出现斜向条纹（shadow acne）**，
+   shot_7/8 只在阴影边缘微移 ⇒ “跑偏”实为掠射面自阴影的斜条纹。
+5. **逐项 A/B（全部 shot_6）**：
+   - `base` vs 仅 `shadowPlaneFixedBias=2e-3`：mean=0.481 ⇒ 固定偏置几乎无效；
+   - `base` vs 仅 `shadowSlopeScale=2.0`：mean=3.260 ⇒ **斜条纹被清除**；
+   - `shadowPlaneBiasClamp=1e6`（解除 clamp，让平面偏置的 slope 项起作用）：mean=3.287，效果与
+     slope-scale 一致，进一步佐证瓶颈在“slope 边距”，而非固定边距。
+   放大图确认：**固定偏置无法消除斜条纹，slope-scale 偏置（或解除 clamp）才能消除**。
+
+**根因**
+- WebGPU 路径把阴影深度写进 **RGBA16F 颜色通道**（见 `std_shadow_cast.frag.glsl`），半精度在
+  `|z|≈1` 处的量化步长约 **4.9e-4**，与桌面默认平面固定偏置 `5e-4` 同量级，却远粗于桌面路径真正
+  比较的那张深度缓冲。
+- 级联拟合出的光空间深度范围达 2400–3900 世界单位，使
+  `texelDepthDelta = 2*texelSize/depthRange`（`ShadowModule.cpp` 的 `biasScales[i]`）极小；接收面
+  平面偏置被 `shadowPlaneBiasClamp * texelDepthDelta` 限制，其 slope 项不足以提供边距。
+- 于是**掠射光的表面**（法线与光接近垂直）在一到两个量化步长内自阴影，呈斜向条纹。默认远视角下
+  条纹为亚像素、不可见；贴近/进入场景后掠射面铺满屏幕，条纹读起来就是“阴影在表面上滑动”。
+
+**修复（`wasm/wgpu_pbr_demo/webgpu_pbr.cpp`，仅此一处）**
+- 新增 `spp.shadowSlopeScale = 2.0f;`（保留 `shadowPlaneFixedBias = 5.0e-4f;`）。
+  slope-scale 只在掠射面按 `tan(入射角)` 补足边距，正好覆盖量化误差又不造成大面积 peter-panning。
+- `pipeline/ShadowModule.cpp` **无需改动**（已核对与基线 `99de004a` 逐字节一致）。
+- 验证：删 `.data` 重建 pipeline + demo 后，总览机位（shot_0）与贴近掠射墙机位（shot_3）均干净无条纹。
+
+**要点（备忘）**：把偏置存成“以阴影贴图 texel 为单位”的设计（fixed/slope/normal-offset 都是 texel 的
+倍数，注释见 `assets/shaders/shadowing.module.glsl`）对 float 深度缓冲成立；**一旦深度落到半精度颜色
+通道，必须靠 slope-scale 边距补偿量化误差，单纯抬高 fixed bias 无效**（fixed bias 只在整幅图上平移，
+而 acne 出现在掠射面，属于 slope 项缺失）。这与 `project_memory.md` 里“WebGPU 阴影需把
+`shadowPlaneFixedBias` 抬到 ~2e-3 以消除 acne”的旧结论不同：实测最有效的是 `shadowSlopeScale`。
+
 
 ## game_tidewater 在 Linux/GCC 下的编译修复（2026-12-16）
 
