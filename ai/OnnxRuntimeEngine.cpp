@@ -14,6 +14,8 @@ namespace
     class OnnxWrapper
     {
     public:
+        ~OnnxWrapper() { freeTemporaryData(); }
+
         OnnxWrapper(const std::wstring& modelPath, OnnxInferencer::DeviceType type, int deviceID)
             : _env(ORT_LOGGING_LEVEL_WARNING, "OnnxInferencer"), _session(nullptr)
         {
@@ -80,12 +82,24 @@ namespace
         {
             std::vector<std::string> inNames, outNames;
             std::vector<Ort::Value> inputs, outputs;
+            std::vector<uint64_t> temporaryDeviceData;
+            std::vector<osg::ref_ptr<CudaAlgorithm::TextureResource>> temporaryResources;
             OnnxInferencer::FinishedCallback callback;
             bool finished, failed;
             InferenceWorkData()
                 : callback(NULL), finished(false), failed(false) {}
         };
         InferenceWorkData& getWorkData() { return _work; }
+
+        void freeTemporaryData()
+        {
+            for (size_t i = 0; i < _work.temporaryDeviceData.size(); ++i)
+                CudaAlgorithm::freeDeviceMemory((CUdeviceptr)_work.temporaryDeviceData[i]);
+            _work.temporaryDeviceData.clear();
+            for (size_t i = 0; i < _work.temporaryResources.size(); ++i)
+                if (_work.temporaryResources[i].valid()) _work.temporaryResources[i]->unmap(0, false);
+            _work.temporaryResources.clear();
+        }
 
         static const char* getDataTypeName(ONNXTensorElementDataType type)
         {
@@ -142,33 +156,104 @@ namespace
 
         Ort::Value createInput(CudaAlgorithm::TextureResource* tr, const std::string& checkInName, int gpuID)
         {
+            Ort::Value tensor(nullptr);
+#ifdef VERSE_USE_CUDA
             Ort::MemoryInfo memory_info("Cuda", OrtArenaAllocator, gpuID, OrtMemTypeDefault);
-            Ort::Value tensor(nullptr); void* cudaPtr = NULL;
             OnnxInferencer::DataLayout outLayout = OnnxInferencer::ImageNCHW;
-
             int channels = osg::Image::computeNumComponents(tr->getPixelFormat());
             std::vector<int64_t> shapes = { 1, channels, tr->getHeight(), tr->getWidth() };
-            switch (tr->getDataType())
+            ONNXTensorElementDataType elemType = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+            if (tr->getDataType() == GL_UNSIGNED_BYTE) elemType = ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8;
+            else if (tr->getDataType() == GL_FLOAT) elemType = ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
+            if (elemType == ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED)
             {
-            case GL_UNSIGNED_BYTE:
-                if (checkValidation(checkInName, shapes, outLayout, ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8, true))
-                {
-                    // TODO: map cuda_res (and unmap after Run()), considering image layout
-                    tensor = Ort::Value::CreateTensor(memory_info, cudaPtr, tr->getDataSize(), shapes.data(),
-                                                      shapes.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8);
-                } break;
-            case GL_FLOAT:
-                if (checkValidation(checkInName, shapes, outLayout, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, true))
-                {
-                    // TODO: map cuda_res (and unmap after Run()), considering image layout
-                    tensor = Ort::Value::CreateTensor(memory_info, cudaPtr, tr->getDataSize(), shapes.data(),
-                                                      shapes.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
-                } break;
-            default:
                 OSG_NOTICE << "[OnnxInferencer] Input image type unsupported: " << std::hex
-                           << tr->getDataType() << "\n"; break;
+                           << tr->getDataType() << "\n";
+                return tensor;
             }
+            if (!checkValidation(checkInName, shapes, outLayout, elemType, true)) return tensor;
+            size_t mappedSize = 0;
+            CUdeviceptr cudaPtr = tr->map(mappedSize, 0, false);
+            if (cudaPtr == 0) return tensor;
+            tensor = Ort::Value::CreateTensor(memory_info, (void*)cudaPtr, tr->getDataSize(), shapes.data(),
+                                              shapes.size(), elemType);
+            if (!tensor) { tr->unmap(0, false); return tensor; }
+            _work.temporaryResources.push_back(tr);
             return tensor;
+#else
+            (void)tr; (void)checkInName; (void)gpuID;
+            OSG_NOTICE << "[OnnxInferencer] GPU resource input requires VERSE_USE_CUDA\n";
+            return tensor;
+#endif
+        }
+
+        Ort::Value createInput(unsigned int textureId, int width, int height, const std::string& checkInName,
+                               int gpuID, bool asBGR)
+        {
+            Ort::Value tensor(nullptr);
+#ifdef VERSE_USE_CUDA
+            if (textureId == 0 || width <= 0 || height <= 0) return tensor;
+            std::map<std::string, ONNXTensorElementDataType>::const_iterator typeItr =
+                _modelInfo.inputTypes.find(checkInName);
+            std::map<std::string, std::vector<int64_t>>::const_iterator shapeItr =
+                _modelInfo.inputShapes.find(checkInName);
+            if (typeItr == _modelInfo.inputTypes.end() || shapeItr == _modelInfo.inputShapes.end())
+            {
+                OSG_NOTICE << "[OnnxInferencer] Unknown input layer for texture: " << checkInName << "\n";
+                return tensor;
+            }
+
+            ONNXTensorElementDataType elemType = typeItr->second;
+            if (elemType != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT && elemType != ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8)
+            {
+                OSG_NOTICE << "[OnnxInferencer] GPU texture input type unsupported: "
+                           << getDataTypeName(elemType) << "\n";
+                return tensor;
+            }
+            OnnxInferencer::DataLayout modelLayout = _modelInfo.inputLayouts[checkInName];
+            const std::vector<int64_t>& modelShapes = shapeItr->second;
+            if (modelShapes.size() != 4)
+            {
+                OSG_NOTICE << "[OnnxInferencer] GPU texture input expects a 4D image model input\n";
+                return tensor;
+            }
+
+            int channels = 3, dstW = width, dstH = height;
+            if (modelLayout == OnnxInferencer::ImageNHWC)
+            {
+                if (modelShapes[3] > 0) channels = (int)modelShapes[3];
+                if (modelShapes[1] > 0) dstH = (int)modelShapes[1];
+                if (modelShapes[2] > 0) dstW = (int)modelShapes[2];
+            }
+            else
+            {
+                if (modelShapes[1] > 0) channels = (int)modelShapes[1];
+                if (modelShapes[2] > 0) dstH = (int)modelShapes[2];
+                if (modelShapes[3] > 0) dstW = (int)modelShapes[3];
+            }
+            if (channels < 1 || channels > 4) return tensor;
+
+            std::vector<int64_t> shapes = { 1, channels, dstH, dstW };
+            OnnxInferencer::DataLayout outLayout = OnnxInferencer::ImageNCHW;
+            if (!checkValidation(checkInName, shapes, outLayout, elemType, true)) return tensor;
+
+            size_t tensorBytes = 0;
+            CUdeviceptr cudaPtr = CudaAlgorithm::convertGLTextureToTensor(
+                textureId, width, height, channels, dstW, dstH,
+                outLayout == OnnxInferencer::ImageNHWC, (elemType == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) ? 1 : 0,
+                asBGR, &tensorBytes);
+            if (cudaPtr == 0) return tensor;
+            Ort::MemoryInfo memory_info("Cuda", OrtArenaAllocator, gpuID, OrtMemTypeDefault);
+            tensor = Ort::Value::CreateTensor(memory_info, (void*)cudaPtr, tensorBytes, shapes.data(),
+                                              shapes.size(), elemType);
+            if (!tensor) { CudaAlgorithm::freeDeviceMemory(cudaPtr); return tensor; }
+            _work.temporaryDeviceData.push_back((uint64_t)cudaPtr);
+            return tensor;
+#else
+            (void)textureId; (void)width; (void)height; (void)checkInName; (void)gpuID; (void)asBGR;
+            OSG_NOTICE << "[OnnxInferencer] GPU texture input requires VERSE_USE_CUDA\n";
+            return tensor;
+#endif
         }
 
         Ort::Value createInput(const std::vector<osg::Image*>& images, const std::string& checkInName)
@@ -261,10 +346,15 @@ namespace
             {
                 std::vector<Ort::Value> results = _session.Run(options, inNames.data(), inTensors.data(), inTensorSize,
                                                                outNames.data(), outNames.size());  // FIXME: implement RunAsync
-                outTensors.swap(results); runCallback(this, outTensors.data(), outTensors.size(), NULL);
+                outTensors.swap(results);
+                freeTemporaryData();
+                runCallback(this, outTensors.data(), outTensors.size(), NULL);
             }
             catch (std::exception& e)
-                { OSG_NOTICE << "[OnnxInferencer] Running exception: " << e.what() << std::endl; }
+            {
+                freeTemporaryData();
+                OSG_NOTICE << "[OnnxInferencer] Running exception: " << e.what() << std::endl;
+            }
         }
 
     protected:
@@ -427,6 +517,17 @@ bool OnnxInferencer::addCudaResourceInput(osg::Referenced* inValue, const std::s
     if (!tr) { OSG_NOTICE << "[OnnxInferencer] Not a valid CUDA resource\n"; return false; }
 
     Ort::Value value = w->createInput(tr, inName, gpuID); if (!value) return false;
+    OnnxWrapper::InferenceWorkData& work = w->getWorkData();
+    work.inputs.push_back(std::move(value));
+    work.inNames.push_back(inName); return true;
+}
+
+bool OnnxInferencer::addTextureInput(unsigned int textureId, int width, int height,
+                                     const std::string& inName, int gpuID, bool asBGR)
+{
+    OnnxWrapper* w = (OnnxWrapper*)_handle; if (!w) return false;
+    Ort::Value value = w->createInput(textureId, width, height, inName, gpuID, asBGR);
+    if (!value) return false;
     OnnxWrapper::InferenceWorkData& work = w->getWorkData();
     work.inputs.push_back(std::move(value));
     work.inNames.push_back(inName); return true;

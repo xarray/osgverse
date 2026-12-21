@@ -341,6 +341,9 @@ const ShotView kShotViews[] = {
     { -70.0,  8.0, 1.25 },  // low + close, sun grazing the wall
     {  20.0, 50.0, 1.9 },   // high, looking into the courtyard
     { -150.0, 12.0, 1.4 },  // close corner from the far side
+    { -30.0, 12.0, 0.35 },  // TEMP diagnostic: dollied in towards the courtyard
+    { -30.0, 45.0, 0.20 },  // TEMP diagnostic: inside, looking down at the courtyard floor
+    { -30.0, 70.0, 0.16 },  // TEMP diagnostic: steep top-down on the floor close by
 };
 const int kNumShotViews = int(sizeof(kShotViews) / sizeof(kShotViews[0]));
 const int kShotStart = 12;  // first frame of the angle sweep, after the G-Buffer sanity shots
@@ -472,6 +475,18 @@ int main(int argc, char **argv)
     // gives the comparison that margin without the peter-panning a large constant bias adds,
     // because it is still projected along the receiver plane at every filter tap.
     spp.shadowPlaneFixedBias = 5.0e-4f;
+    // TEMP diagnostic: the receiver-plane bias is the only bias term that reacts to the
+    // receiver's slope, so zeroing its clamp removes it entirely and isolates whether the
+    // close-range shadow offset comes from it.
+    if (HasPageFlag(pageQuery, "noplanebias")) spp.shadowPlaneBiasClamp = 0.0f;
+    // TEMP diagnostic: raise the constant receiver-plane bias to the value project notes
+    // recorded as acne-free, to tell shadow acne (insufficient depth bias) apart from a
+    // genuine projection offset.
+    if (HasPageFlag(pageQuery, "bigbias"))
+    {
+        spp.shadowPlaneFixedBias = 2.0e-3f;
+        spp.shadowSlopeScale = 2.0f;
+    }
 
     // The forward sky-box camera paints over the deferred result on the WebGPU back-end (it is
     // not depth-tested against the G-Buffer, so the sky ends up covering the model), so the sky

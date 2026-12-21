@@ -59,6 +59,8 @@ namespace osgVerse
 
         void setResourceReader(GpuResourceReaderBase* reader);
         const GpuResourceReaderBase* getResourceReader() const;
+        void setDefaultTestImage(osg::Image* image);
+        osg::Image* getDefaultTestImage();
 
         virtual void releaseGLObjects(osg::State* state = NULL) const;
         void releaseGpuData();

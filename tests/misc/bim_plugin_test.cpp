@@ -9,7 +9,7 @@
 #include <osgDB/Options>
 #include <osgDB/ReadFile>
 #include <osgDB/WriteFile>
-#include <filesystem>
+#include <ghc/filesystem.hpp>
 #include <fstream>
 #include <iostream>
 #include <cstdlib>
@@ -301,7 +301,7 @@ static void testFragmentsWriteAndAutoConvert(osgVerse::Test::Context& ctx)
 
     const std::string cacheDir = ctx.outputDir() + "/frag_cache";
     std::error_code cacheError;
-    std::filesystem::remove_all(cacheDir, cacheError);
+    ghc::filesystem::remove_all(cacheDir, cacheError);
     const std::string optionText = "FragmentsAutoConvert=1 FragmentsCacheDir=" + cacheDir;
     osg::ref_ptr<osgDB::Options> autoOption = new osgDB::Options(optionText.c_str());
     osg::ref_ptr<osg::Node> converted = osgDB::readNodeFile(sourceFile, autoOption.get());

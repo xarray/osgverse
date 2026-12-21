@@ -57,6 +57,17 @@ namespace osgVerse
         static bool radixSort(const std::vector<unsigned int>& inValues, const std::vector<unsigned int>& inIDs,
                               std::vector<unsigned int>& outIDs);
 
+        /** Convert an OpenGL RGBA8 2D texture into a contiguous CUDA tensor buffer.
+            The GL texture is registered with CUDA graphics interop, copied to a device
+            buffer, and converted (resized / channel-reordered / normalized) by a device
+            kernel. The returned pointer is allocated with cuMemAlloc and must be released
+            with freeDeviceMemory(). outputType: 0 = unsigned char, 1 = float (normalized to [0, 1]). */
+        static CUdeviceptr convertGLTextureToTensor(unsigned int textureId, int srcWidth, int srcHeight,
+                                                   int channels, int dstWidth, int dstHeight,
+                                                   bool nhwc, int outputType, bool asBGR,
+                                                   size_t* outBytes = NULL);
+        static void freeDeviceMemory(CUdeviceptr ptr);
+
         class TextureResource : public osg::Referenced
         {
         public:

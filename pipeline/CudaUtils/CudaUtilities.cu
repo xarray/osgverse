@@ -12,10 +12,148 @@
 #include <thrust/execution_policy.h>
 #include <cuda.h>
 #include <cudaGL.h>
+#include <cuda_runtime.h>
 
 #define ONLY_CUDA_DEFINITIONS
 #include "../Utilities.h"
 using namespace osgVerse;
+
+namespace
+{
+    __global__ void verseGLTextureToTensorKernel(const uchar4* src, int srcW, int srcH, void* dst, int channels,
+                                                 int dstW, int dstH, int nhwc, int asBGR, int outputType)
+    {
+        int x = blockIdx.x * blockDim.x + threadIdx.x;
+        int y = blockIdx.y * blockDim.y + threadIdx.y;
+        if (x >= dstW || y >= dstH) return;
+
+        float fx = ((float)x + 0.5f) * (float)srcW / (float)dstW - 0.5f;
+        float fy = ((float)y + 0.5f) * (float)srcH / (float)dstH - 0.5f;
+        int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+        float tx = fx - (float)x0, ty = fy - (float)y0;
+        float p[2][2][4];
+        for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i)
+        {
+            int xx = x0 + i; int yy = y0 + j;
+            xx = xx < 0 ? 0 : (xx >= srcW ? srcW - 1 : xx);
+            yy = yy < 0 ? 0 : (yy >= srcH ? srcH - 1 : yy);
+            uchar4 q = src[yy * srcW + xx];
+            p[j][i][0] = (float)q.x; p[j][i][1] = (float)q.y;
+            p[j][i][2] = (float)q.z; p[j][i][3] = (float)q.w;
+        }
+
+        float v[4];
+        for (int ch = 0; ch < 4; ++ch)
+        {
+            float top = p[0][0][ch] * (1.0f - tx) + p[0][1][ch] * tx;
+            float bottom = p[1][0][ch] * (1.0f - tx) + p[1][1][ch] * tx;
+            v[ch] = top * (1.0f - ty) + bottom * ty;
+        }
+
+        float out[4];
+        if (channels == 1) { out[0] = v[0]; }
+        else if (channels == 2) { out[0] = v[0]; out[1] = v[3]; }
+        else if (channels == 3)
+        {
+            if (asBGR) { out[0] = v[2]; out[1] = v[1]; out[2] = v[0]; }
+            else { out[0] = v[0]; out[1] = v[1]; out[2] = v[2]; }
+        }
+        else
+        {
+            if (asBGR) { out[0] = v[2]; out[1] = v[1]; out[2] = v[0]; out[3] = v[3]; }
+            else { out[0] = v[0]; out[1] = v[1]; out[2] = v[2]; out[3] = v[3]; }
+        }
+
+        long long pixel = (long long)y * dstW + x;
+        long long plane = (long long)dstW * dstH;
+        for (int ch = 0; ch < channels; ++ch)
+        {
+            long long idx = nhwc ? (pixel * channels + ch) : (ch * plane + pixel);
+            float value = (outputType == 1) ? (out[ch] / 255.0f) : out[ch];
+            if (outputType == 1) ((float*)dst)[idx] = value;
+            else
+            {
+                int iv = (int)(value + 0.5f);
+                iv = iv < 0 ? 0 : (iv > 255 ? 255 : iv);
+                ((unsigned char*)dst)[idx] = (unsigned char)iv;
+            }
+        }
+    }
+}
+
+CUdeviceptr CudaAlgorithm::convertGLTextureToTensor(unsigned int textureId, int srcWidth, int srcHeight,
+                                                    int channels, int dstWidth, int dstHeight,
+                                                    bool nhwc, int outputType, bool asBGR, size_t* outBytes)
+{
+    if (outBytes) *outBytes = 0;
+    if (textureId == 0 || srcWidth <= 0 || srcHeight <= 0 || channels < 1 || channels > 4
+        || (outputType != 0 && outputType != 1))
+    {
+        OSG_WARN << "[CudaAlgorithm] Invalid GPU texture -> tensor parameters" << std::endl;
+        return 0;
+    }
+    if (dstWidth <= 0) dstWidth = srcWidth;
+    if (dstHeight <= 0) dstHeight = srcHeight;
+
+    const size_t srcBytes = (size_t)srcWidth * (size_t)srcHeight * 4;
+    const size_t elemSize = (outputType == 1) ? 4 : 1;
+    const size_t dstBytes = (size_t)dstWidth * (size_t)dstHeight * (size_t)channels * elemSize;
+
+    // CUDA-OpenGL interop keeps the pixels on the GPU without any GL extension dispatch.
+    CUgraphicsResource resource = NULL;
+    CUresult result = cuGraphicsGLRegisterImage(&resource, (GLuint)textureId, GL_TEXTURE_2D,
+                                                CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY);
+    if (result != CUDA_SUCCESS)
+    {
+        OSG_WARN << "[CudaAlgorithm] Failed to register GL texture " << textureId
+                 << " with CUDA: " << (int)result << std::endl;
+        return 0;
+    }
+
+    cuGraphicsMapResources(1, &resource, 0);
+    CUarray srcArray = NULL;
+    result = cuGraphicsSubResourceGetMappedArray(&srcArray, resource, 0, 0);
+    CUdeviceptr srcPtr = 0, dstPtr = 0;
+    if (result == CUDA_SUCCESS && srcArray != NULL)
+        result = cuMemAlloc(&srcPtr, srcBytes);
+    if (result == CUDA_SUCCESS && srcPtr != 0)
+    {
+        CUDA_MEMCPY2D copy = {};
+        copy.srcMemoryType = CU_MEMORYTYPE_ARRAY; copy.srcArray = srcArray;
+        copy.dstMemoryType = CU_MEMORYTYPE_DEVICE; copy.dstDevice = srcPtr;
+        copy.WidthInBytes = (size_t)srcWidth * 4; copy.Height = (size_t)srcHeight;
+        copy.dstPitch = (size_t)srcWidth * 4;
+        result = cuMemcpy2D(&copy);
+    }
+    if (result == CUDA_SUCCESS)
+        result = cuMemAlloc(&dstPtr, dstBytes);
+    if (result == CUDA_SUCCESS && dstPtr != 0)
+    {
+        dim3 block(16, 16);
+        dim3 grid((dstWidth + 15) / 16, (dstHeight + 15) / 16);
+        verseGLTextureToTensorKernel<<<grid, block>>>(
+            (const uchar4*)srcPtr, srcWidth, srcHeight, (void*)dstPtr, channels,
+            dstWidth, dstHeight, nhwc ? 1 : 0, asBGR ? 1 : 0, outputType);
+        result = cuCtxSynchronize();
+    }
+    if (srcPtr != 0) cuMemFree(srcPtr);
+    cuGraphicsUnmapResources(1, &resource, 0);
+    cuGraphicsUnregisterResource(resource);
+    if (result != CUDA_SUCCESS || dstPtr == 0)
+    {
+        if (dstPtr != 0) cuMemFree(dstPtr);
+        OSG_WARN << "[CudaAlgorithm] GPU texture conversion failed: " << (int)result << std::endl;
+        return 0;
+    }
+    if (outBytes) *outBytes = dstBytes;
+    return dstPtr;
+}
+
+void CudaAlgorithm::freeDeviceMemory(CUdeviceptr ptr)
+{
+    if (ptr != 0) cuMemFree(ptr);
+}
 
 CudaAlgorithm::TextureResource::TextureResource(osg::Texture* tex, int contextID, bool copyFromTexture)
 :   texture(tex), resource(NULL), pbo(0)

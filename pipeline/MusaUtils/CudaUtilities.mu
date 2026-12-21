@@ -17,6 +17,15 @@
 #include "../Utilities.h"
 using namespace osgVerse;
 
+CUdeviceptr CudaAlgorithm::convertGLTextureToTensor(unsigned int, int, int, int, int, int,
+                                                    bool, int, bool, size_t* outBytes)
+{
+    if (outBytes) *outBytes = 0;
+    OSG_WARN << "[CudaAlgorithm] GPU texture input is not implemented for MUSA yet\n";
+    return 0;
+}
+void CudaAlgorithm::freeDeviceMemory(CUdeviceptr) {}
+
 CudaAlgorithm::TextureResource::TextureResource(osg::Texture* tex, int contextID, bool copyFromTexture)
 :   texture(tex), resource(NULL), pbo(0)
 {

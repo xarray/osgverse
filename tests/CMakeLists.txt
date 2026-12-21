@@ -208,14 +208,14 @@ IF(VERSE_SUPPORT_CPP17)
         NEW_EXAMPLE(osgVerse_Test_GGML ggml_related_example.cpp)  # GGML-based AI model load and inference example
     ENDIF(GGML_FOUND)
 
-    IF(ONNXRUNTIME_FOUND)
-        NEW_EXAMPLE(osgVerse_Test_Onnx onnx_engine_example.cpp)  # ONNX-based AI model load and inference example
-    ENDIF(ONNXRUNTIME_FOUND)
-
     IF(LIBCEF_FOUND)
         NEW_EXAMPLE(osgVerse_Test_HTML5 html5_cef_example.cpp)  # HTML5 page loading and rendering example based on libCEF
     ENDIF(LIBCEF_FOUND)
 ENDIF()
+
+IF(ONNXRUNTIME_FOUND)
+    NEW_EXAMPLE(osgVerse_Test_Onnx onnx_engine_example.cpp)  # ONNX-based AI model load and inference example
+ENDIF(ONNXRUNTIME_FOUND)
 
 IF(NOT VERSE_USE_EXTERNAL_GLES)
     NEW_EXAMPLE(osgVerse_Test_CSG_Node csg_node_example.cpp)  # OpenCSG (SCS) based CSG node example

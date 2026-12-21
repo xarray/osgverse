@@ -2,6 +2,8 @@
 #include <osg/LightSource>
 #include <osg/Texture2D>
 #include <osg/MatrixTransform>
+#include <osg/GraphicsContext>
+#include <osg/State>
 #include <osgDB/ReadFile>
 #include <osgDB/WriteFile>
 #include <osgDB/ConvertUTF>
@@ -10,6 +12,8 @@
 #include <osgViewer/Viewer>
 #include <osgViewer/ViewerEventHandlers>
 #include <algorithm>
+#include <chrono>
+#include <functional>
 #include <iostream>
 #include <sstream>
 
@@ -18,6 +22,8 @@
 #include <ai/Utilities.h>
 #include <modeling/Utilities.h>
 #include <pipeline/Drawer2D.h>
+#include <pipeline/ExternalTexture2D.h>
+#include <pipeline/Utilities.h>
 #include <readerwriter/Utilities.h>
 
 #ifndef _DEBUG
@@ -123,7 +129,16 @@ int main(int argc, char** argv)
 {
     osg::ArgumentParser arguments = osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
     osgVerse::updateOsgBinaryWrappers();
+    bool gpuTextureMode = arguments.read("--gpu-texture");
+    bool keepOpen = arguments.read("--keep-open");
+    bool useCpu = arguments.read("--cpu");
     osg::ref_ptr<osg::MatrixTransform> root = new osg::MatrixTransform;
+
+#ifdef VERSE_WITH_CUDA
+    CUcontext cuContext = gpuTextureMode ? osgVerse::CudaAlgorithm::initializeContext(0) : NULL;
+    if (gpuTextureMode && cuContext == NULL)
+        std::cout << "Warning: failed to initialize CUDA context for GPU texture input\n";
+#endif
 
     // Create a drawer for displaying final result, if needed
     osg::ref_ptr<osgVerse::Drawer2D> drawer = new osgVerse::Drawer2D;
@@ -151,12 +166,64 @@ int main(int argc, char** argv)
     bool customModel = arguments.read("--model", modelName);
 
     osg::ref_ptr<osgVerse::OnnxInferencer> inferencer =
-        new osgVerse::OnnxInferencer(osgVerse::StringAuxiliary::convertUTF8toUTF16(modelName), osgVerse::OnnxInferencer::CUDA);
+        new osgVerse::OnnxInferencer(osgVerse::StringAuxiliary::convertUTF8toUTF16(modelName),
+                                     useCpu ? osgVerse::OnnxInferencer::CPU : osgVerse::OnnxInferencer::CUDA);
     std::vector<std::string> inNames = inferencer->getModelLayerNames(true);
     std::cout << modelName << ": " << inferencer->getModelDescription();
     if (inNames.empty()) { std::cout << "Error: empty inputs?\n"; return 1; }
 
     std::string inputName = inNames.front();
+    struct GpuTextureInputData
+    {
+        osg::ref_ptr<osgVerse::ExternalTexture2D> texture;
+        osg::ref_ptr<osgVerse::GpuResourceReaderBase> reader;
+        std::string inputName;
+        osgVerse::OnnxInferencer::FinishedCallback callback;
+        int width, height;
+        GpuTextureInputData() : width(0), height(0) {}
+    } gpuInput;
+    auto setupGpuTextureInput = [&](osg::Image* image, const std::string& inName,
+                                    osgVerse::OnnxInferencer::FinishedCallback callback) -> bool
+    {
+        if (!image || !image->valid())
+        {
+            std::cout << "GPU texture input: invalid test image\n"; return false;
+        }
+#ifdef VERSE_WITH_CUDA
+        if (cuContext == NULL)
+        {
+            std::cout << "GPU texture input: CUDA context is unavailable\n"; return false;
+        }
+        osg::ref_ptr<osg::Image> uploadImage = image;
+        if (image->getOrigin() == osg::Image::BOTTOM_LEFT)
+        {
+            uploadImage = new osg::Image(*image, osg::CopyOp::DEEP_COPY_ALL);
+            uploadImage->flipVertical();
+        }
+        gpuInput.reader = new osgVerse::GpuResourceReaderBase(cuContext);
+        gpuInput.texture = new osgVerse::ExternalTexture2D;
+        gpuInput.texture->setResourceReader(gpuInput.reader.get());
+        gpuInput.texture->setDefaultTestImage(uploadImage.get());  // also converts to RGBA8 if needed
+        gpuInput.texture->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR);
+        gpuInput.texture->setFilter(osg::Texture::MAG_FILTER, osg::Texture::LINEAR);
+        gpuInput.inputName = inName; gpuInput.callback = callback;
+        gpuInput.width = image->s(); gpuInput.height = image->t();
+
+        // Render the ExternalTexture2D once so its TextureObject (GL id) is created
+        osg::ref_ptr<osg::Geometry> quad = osg::createTexturedQuadGeometry(
+            osg::Vec3(), osg::X_AXIS, osg::Y_AXIS, 0.0f, 1.0f, 1.0f, 0.0f);
+        quad->getOrCreateStateSet()->setTextureAttributeAndModes(0, gpuInput.texture.get());
+        osg::ref_ptr<osg::Geode> textureGeode = new osg::Geode;
+        textureGeode->addDrawable(quad.get()); root->addChild(textureGeode.get());
+        std::cout << "GPU texture input: prepared " << gpuInput.width << "x" << gpuInput.height
+                  << " test texture\n";
+        return true;
+#else
+        (void)inName; (void)callback;
+        std::cout << "GPU texture input requires a CUDA build (VERSE_WITH_CUDA)\n";
+        return false;
+#endif
+    };
     if (arguments.read("--mobilenet"))
     {
         // https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet
@@ -166,11 +233,7 @@ int main(int argc, char** argv)
         */
         std::string inputFile; if (!arguments.read("--image", inputFile)) return 1;
         osg::ref_ptr<osg::Image> image = osgDB::readImageFile(inputFile);
-        image = osgVerse::OnnxInferencer::convertImage(
-            image.get(), inferencer->getModelDataType(true, inputName), inferencer->getModelShapes(true, inputName));
-
-        inferencer->addInput(std::vector<osg::Image*>{ image.get() }, inputName);
-        inferencer->run([&inferencer](size_t numOutputs, bool success)
+        osgVerse::OnnxInferencer::FinishedCallback finished = [&inferencer](size_t numOutputs, bool success)
         {
             if (!success) std::cout << "Failed to run task\n"; else std::cout << "Results (outputs = " << numOutputs;
             std::vector<float> values; inferencer->getOutput(values); std::cout << ", size0 = " << values.size() << "): ";
@@ -179,7 +242,18 @@ int main(int argc, char** argv)
             // Check result at https://github.com/onnx/models/blob/main/validated/vision/classification/synset.txt
             std::vector<float>::iterator it = std::max_element(probabilities.begin(), probabilities.end());
             std::cout << "Maximum index " << (it - probabilities.begin()) + 1 << ", Confidence = " << *it << "\n";
-        });
+        };
+        if (gpuTextureMode)
+        {
+            if (!setupGpuTextureInput(image.get(), inputName, finished)) return 1;
+        }
+        else
+        {
+            image = osgVerse::OnnxInferencer::convertImage(
+                image.get(), inferencer->getModelDataType(true, inputName), inferencer->getModelShapes(true, inputName));
+            inferencer->addInput(std::vector<osg::Image*>{ image.get() }, inputName);
+            inferencer->run(finished);
+        }
     }
     else if (arguments.read("--yolo4"))
     {
@@ -195,12 +269,7 @@ int main(int argc, char** argv)
         inferencer->setModelDataLayout(true, inputName, osgVerse::OnnxInferencer::ImageNHWC);
 
         osg::ref_ptr<osg::Image> image = osgDB::readImageFile(inputFile);
-        image = osgVerse::OnnxInferencer::convertImage(
-            image.get(), inferencer->getModelDataType(true, inputName),
-            inferencer->getModelShapes(true, inputName), osgVerse::OnnxInferencer::ImageNHWC);
-
-        inferencer->addInput(std::vector<osg::Image*>{ image.get() }, inputName);
-        inferencer->run([&drawer, &inferencer](size_t numOutputs, bool success)
+        osgVerse::OnnxInferencer::FinishedCallback finished = [&drawer, &inferencer](size_t numOutputs, bool success)
         {
             if (!success) std::cout << "Failed to run task\n"; else std::cout << "Results (outputs = " << numOutputs;
             std::vector<float> values; inferencer->getOutput(values); std::cout << ", size0 = " << values.size() << ")\n";
@@ -224,7 +293,19 @@ int main(int argc, char** argv)
                 drawer->drawUtf8Text(osg::Vec2(d.x, d.y) * drawer->s(), 30.0f, std::to_string(d.class_id + 1), "", style2);
             }
             drawer->finish();
-        });
+        };
+        if (gpuTextureMode)
+        {
+            if (!setupGpuTextureInput(image.get(), inputName, finished)) return 1;
+        }
+        else
+        {
+            image = osgVerse::OnnxInferencer::convertImage(
+                image.get(), inferencer->getModelDataType(true, inputName),
+                inferencer->getModelShapes(true, inputName), osgVerse::OnnxInferencer::ImageNHWC);
+            inferencer->addInput(std::vector<osg::Image*>{ image.get() }, inputName);
+            inferencer->run(finished);
+        }
 
         // Show detection results in scene graph
         background->getOrCreateStateSet()->setTextureAttributeAndModes(0, osgVerse::createTexture2D(image.get()));
@@ -261,17 +342,15 @@ int main(int argc, char** argv)
            - Dynamic Model Signature： H mod 14 == 0, W mod 14 == 0
         */
         std::string inputFile; if (!arguments.read("--image", inputFile)) return 1;
+        std::string depthFile; bool saveDepth = arguments.read("--save-depth", depthFile);
         osg::ref_ptr<osg::Image> image = osgDB::readImageFile(inputFile);
 
         int imgW = image->s(), imgH = image->t();
         if (!arguments.read("--resize", imgW, imgH)) osgVerse::DepthEstimator::findClosestImageSize(imgW, imgH, 14);
         if (imgW != image->s() || imgH != image->t()) image->scaleImage(imgW, imgH, 1);
-        image = osgVerse::OnnxInferencer::convertImage(
-            image.get(), inferencer->getModelDataType(true, inputName), inferencer->getModelShapes(true, inputName));
         std::cout << "Input image size (optimized): " << imgW << "x" << imgH << "\n";
-
-        inferencer->addInput(std::vector<osg::Image*>{ image.get() }, inputName);
-        inferencer->run([imgW, imgH, &foreground, &inferencer](size_t numOutputs, bool success)
+        osgVerse::OnnxInferencer::FinishedCallback finished = [imgW, imgH, &foreground, &inferencer, saveDepth, depthFile]
+            (size_t numOutputs, bool success)
         {
             if (!success) std::cout << "Failed to run task\n"; else std::cout << "Results (outputs = " << numOutputs;
             std::vector<float> values; inferencer->getOutput(values); std::cout << ", size0 = " << values.size() << ")\n";
@@ -284,8 +363,29 @@ int main(int argc, char** argv)
             std::vector<float>::iterator it0 = std::min_element(values.begin(), values.end());
             std::vector<float>::iterator it1 = std::max_element(values.begin(), values.end());
             float minV = *it0, range = (*it1 - *it0); unsigned char* ptr = depth->data();
+            std::cout << "Depth raw range: [" << minV << ", " << *it1 << "]\n";
             for (size_t i = 0; i < values.size(); ++i) *(ptr + i) = (unsigned char)((values[i] - minV) * 255.0f / range);
-        });
+            if (saveDepth)
+            {
+                // PNG writer treats data row 0 as the bottom row, while model output row 0 is the image top
+                osg::ref_ptr<osg::Image> flipped = new osg::Image(*depth, osg::CopyOp::DEEP_COPY_ALL);
+                flipped->flipVertical(); osgDB::writeImageFile(*flipped, depthFile);
+            }
+        };
+        if (gpuTextureMode)
+        {
+            if (!setupGpuTextureInput(image.get(), inputName, finished)) return 1;
+        }
+        else
+        {
+            image = osgVerse::OnnxInferencer::convertImage(
+                image.get(), inferencer->getModelDataType(true, inputName), inferencer->getModelShapes(true, inputName));
+            inferencer->addInput(std::vector<osg::Image*>{ image.get() }, inputName);
+            std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+            inferencer->run(finished);
+            double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            std::cout << "Inference time: " << ms << " ms\n";
+        }
         root->setMatrix(osg::Matrix::rotate(osg::PI_2, osg::X_AXIS)); root->addChild(geode.get());
     }
     else if (!customModel)
@@ -296,11 +396,7 @@ int main(int argc, char** argv)
            - OUT: Plus214_Output_0/Float/1/10 => one batch / 10 confidence values (for each number)
         */
         osg::ref_ptr<osg::Image> image = osgDB::readImageFile(BASE_DIR + "/misc/mnist_test.jpg");
-        image = osgVerse::OnnxInferencer::convertImage(
-            image.get(), inferencer->getModelDataType(true, inputName), inferencer->getModelShapes(true, inputName));
-
-        inferencer->addInput(std::vector<osg::Image*>{ image.get() }, inputName);
-        inferencer->run([&inferencer](size_t numOutputs, bool success)
+        osgVerse::OnnxInferencer::FinishedCallback finished = [&inferencer](size_t numOutputs, bool success)
         {
             if (!success) std::cout << "Failed to run task\n"; else std::cout << "Results (outputs = " << numOutputs;
             std::vector<float> values; inferencer->getOutput(values); std::cout << ", size0 = " << values.size() << "): ";
@@ -308,7 +404,18 @@ int main(int argc, char** argv)
 
             std::vector<float>::iterator it = std::max_element(probabilities.begin(), probabilities.end());
             std::cout << "Maximum index " << (it - probabilities.begin()) + 1 << ", Confidence = " << *it << "\n";
-        });
+        };
+        if (gpuTextureMode)
+        {
+            if (!setupGpuTextureInput(image.get(), inputName, finished)) return 1;
+        }
+        else
+        {
+            image = osgVerse::OnnxInferencer::convertImage(
+                image.get(), inferencer->getModelDataType(true, inputName), inferencer->getModelShapes(true, inputName));
+            inferencer->addInput(std::vector<osg::Image*>{ image.get() }, inputName);
+            inferencer->run(finished);
+        }
     }
 
     if (root->getNumChildren() > 0)
@@ -319,7 +426,52 @@ int main(int argc, char** argv)
         viewer.setCameraManipulator(new osgGA::TrackballManipulator);
         viewer.setSceneData(root.get());
         viewer.setUpViewInWindow(50, 50, 960, 600);
-        return viewer.run();
+        if (gpuInput.texture.valid())
+        {
+            // Keep GL/CUDA contexts on the main thread so the texture id can be passed to CUDA interop
+            viewer.setThreadingModel(osgViewer::Viewer::SingleThreaded);
+            viewer.realize();
+            osg::GraphicsContext* gc = viewer.getCamera()->getGraphicsContext();
+            if (!gc) { std::cout << "GPU texture input: failed to realize GL context\n"; return 1; }
+            viewer.frame();
+            if (gc) gc->makeCurrent();
+            const int contextID = (gc && gc->getState()) ? gc->getState()->getContextID() : 0;
+            osg::Texture::TextureObject* texObj = gpuInput.texture->getTextureObject(contextID);
+            const unsigned int textureId = texObj ? texObj->id() : 0;
+            if (textureId == 0)
+                std::cout << "GPU texture input: failed to create TextureObject\n";
+            else
+            {
+                std::cout << "GPU texture input: TextureObject id = " << textureId
+                          << " (" << gpuInput.width << "x" << gpuInput.height << ")\n";
+                if (inferencer->addTextureInput(textureId, gpuInput.width, gpuInput.height, gpuInput.inputName))
+                {
+                    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+                    inferencer->run(gpuInput.callback);
+                    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                    std::cout << "GPU texture inference time: " << ms << " ms\n";
+                }
+                else
+                    std::cout << "GPU texture input: failed to add texture to ONNX input\n";
+            }
+            if (!keepOpen)
+            {
+                gpuInput.texture->releaseGpuData();
+#ifdef VERSE_WITH_CUDA
+                if (cuContext) osgVerse::CudaAlgorithm::deinitializeContext(cuContext);
+#endif
+                return 0;
+            }
+        }
+        int result = viewer.run();
+        if (gpuInput.texture.valid()) gpuInput.texture->releaseGpuData();
+#ifdef VERSE_WITH_CUDA
+        if (cuContext) osgVerse::CudaAlgorithm::deinitializeContext(cuContext);
+#endif
+        return result;
     }
+#ifdef VERSE_WITH_CUDA
+    if (cuContext) osgVerse::CudaAlgorithm::deinitializeContext(cuContext);
+#endif
     return 0;
 }

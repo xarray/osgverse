@@ -26,13 +26,13 @@ SET(BIM_CATMPEG_CACHE_DIR "" CACHE PATH
 
 IF(NOT EXISTS "${BIM_READER_DIR}/include/bim/BimReader.h")
     MESSAGE(STATUS
-        "[osgVerse] helpers/bim_reader submodule not found, osgdb_bim will be skipped. "
+        "[osgVerse] helpers/bim_reader submodule not found, ${LIB_NAME} will be ignored. "
         "Run 'git submodule update --init --recursive' to enable BIM support.")
     SET(VERSE_WITH_BIM_READER OFF)
 ENDIF()
 
 IF(VERSE_WITH_BIM_READER AND NOT VERSE_SUPPORT_CPP17)
-    MESSAGE(STATUS "[osgVerse] bim_reader requires C++17, osgdb_bim will be skipped.")
+    MESSAGE("[osgVerse] C++ 17 standard is disabled at present. bim_reader and ${LIB_NAME} will be ignored.")
     SET(VERSE_WITH_BIM_READER OFF)
 ENDIF()
 
@@ -40,7 +40,7 @@ IF(VERSE_WITH_BIM_READER AND NOT VERSE_WITH_COMMON_LIBRARIES)
     # bim_reader needs zlib (NWC/NWD compressed blocks, Revit gzip, ifczip)
     FIND_PACKAGE(ZLIB QUIET)
     IF(NOT ZLIB_FOUND)
-        MESSAGE(STATUS "[osgVerse] zlib not found, osgdb_bim will be skipped.")
+        MESSAGE(STATUS "[osgVerse] zlib not found, ${LIB_NAME} will be ignored.")
         SET(VERSE_WITH_BIM_READER OFF)
     ENDIF()
 ENDIF()

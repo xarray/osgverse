@@ -25,25 +25,27 @@ IF(VERSE_SUPPORT_CPP17)
                 "osgVerseAI features will be ignored: 'depth-anything3';'free-splatter';'trellis2';'skin-tokens'.")
     ENDIF(GGML_FOUND)
 
-    IF(ONNXRUNTIME_FOUND)
-        ADD_DEFINITIONS(-DVERSE_WITH_ONNXRUNTIME)
-        INCLUDE_DIRECTORIES(${ONNXRUNTIME_INCLUDE_DIR})
-        SET(LIBRARY_FILES ${LIBRARY_FILES} OnnxRuntimeEngine.h OnnxRuntimeEngine.cpp)
-        SET(LIBRARY_INCLUDE_FILES ${LIBRARY_INCLUDE_FILES} OnnxRuntimeEngine.h)
-    ELSE(ONNXRUNTIME_FOUND)
-        MESSAGE("[osgVerse] Dependency onnxruntime not found. "
-                "osgVerseAI features will be ignored: 'onnx-runtime'.")
-    ENDIF(ONNXRUNTIME_FOUND)
 ELSE(VERSE_SUPPORT_CPP17)
     MESSAGE("[osgVerse] C++ 17 standard is disabled at present. "
-            "osgVerseAI features will be ignored: 'bytetrack';'depth-anything3';'free-splatter';'trellis2';'onnx-runtime'.")
+            "osgVerseAI features will be ignored: 'bytetrack';'depth-anything3';'free-splatter';'trellis2'.")
 ENDIF(VERSE_SUPPORT_CPP17)
+
+# OnnxRuntimeEngine is C++14-compatible and can be used by C++14 builds too
+IF(ONNXRUNTIME_FOUND)
+    ADD_DEFINITIONS(-DVERSE_WITH_ONNXRUNTIME)
+    INCLUDE_DIRECTORIES(${ONNXRUNTIME_INCLUDE_DIR})
+    SET(LIBRARY_FILES ${LIBRARY_FILES} OnnxRuntimeEngine.h OnnxRuntimeEngine.cpp)
+    SET(LIBRARY_INCLUDE_FILES ${LIBRARY_INCLUDE_FILES} OnnxRuntimeEngine.h)
+ELSE(ONNXRUNTIME_FOUND)
+    MESSAGE("[osgVerse] Dependency onnxruntime not found. "
+            "osgVerseAI features will be ignored: 'onnx-runtime'.")
+ENDIF(ONNXRUNTIME_FOUND)
 
 NEW_LIBRARY(${LIB_NAME} STATIC)
 TARGET_LINK_LIBRARIES(${LIB_NAME} osgVerseDependency osgVerseModeling)
 TARGET_COMPILE_OPTIONS(${LIB_NAME} PUBLIC -D_SCL_SECURE_NO_WARNINGS)
 
-IF(VERSE_SUPPORT_CPP17 AND ONNXRUNTIME_FOUND)
+IF(ONNXRUNTIME_FOUND)
     TARGET_LINK_LIBRARIES(${LIB_NAME} onnxruntime onnxruntime_providers_shared)
     IF(CUDA_FOUND)
         TARGET_LINK_LIBRARIES(${LIB_NAME} onnxruntime_providers_cuda)

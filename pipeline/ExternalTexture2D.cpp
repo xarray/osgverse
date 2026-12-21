@@ -257,16 +257,22 @@ osg::Texture::TextureObject* GpuResourceReaderBase::generateTextureObject(
 
 void GpuResourceReaderBase::setDefaultTestImage(osg::Image* image)
 {
-    if (!image) return;
-    if (image->getPixelFormat() == GL_RGBA || image->getPixelFormat() == GL_BGRA)
+    if (!image || !image->valid()) return;
+    osg::ref_ptr<osg::Image> source = image;
+    if ((source->getPixelFormat() != GL_RGBA && source->getPixelFormat() != GL_BGRA)
+        || source->getDataType() != GL_UNSIGNED_BYTE)
     {
-        if (!image->valid()) return;
-        if (image->getDataType() == GL_UNSIGNED_BYTE)
-        {
-            _testImage = image; _pixelFormat = image->getPixelFormat();
-            _width = image->s(); _height = image->t();
-        }
+        osg::ref_ptr<osg::Image> converted = new osg::Image;
+        converted->allocateImage(source->s(), source->t(), 1, GL_RGBA, GL_UNSIGNED_BYTE);
+        converted->setInternalTextureFormat(GL_RGBA8);
+        for (int y = 0; y < source->t(); ++y)
+        for (int x = 0; x < source->s(); ++x)
+            converted->setColor(source->getColor(x, y), x, y);
+        converted->setOrigin(source->getOrigin());
+        source = converted;
     }
+    _testImage = source; _pixelFormat = source->getPixelFormat();
+    _width = source->s(); _height = source->t();
 }
 
 void GpuResourceReaderBase::load(const osg::Texture2D& texture, osg::State& state) const
@@ -472,6 +478,18 @@ void ExternalTexture2D::setResourceReader(GpuResourceReaderBase* reader)
 
 const GpuResourceReaderBase* ExternalTexture2D::getResourceReader() const
 { return dynamic_cast<const GpuResourceReaderBase*>(getSubloadCallback()); }
+
+void ExternalTexture2D::setDefaultTestImage(osg::Image* image)
+{
+    GpuResourceReaderBase* reader = dynamic_cast<GpuResourceReaderBase*>(getSubloadCallback());
+    if (reader) reader->setDefaultTestImage(image);
+}
+
+osg::Image* ExternalTexture2D::getDefaultTestImage()
+{
+    GpuResourceReaderBase* reader = dynamic_cast<GpuResourceReaderBase*>(getSubloadCallback());
+    return reader ? reader->getDefaultTestImage() : NULL;
+}
 
 void ExternalTexture2D::releaseGLObjects(osg::State* state) const
 {
