@@ -28,7 +28,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
-#include <filesystem>
+#include <ghc/filesystem.hpp>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -2409,8 +2409,8 @@ int main(int argc, char** argv)
                 OSG_WARN << "[HumanSculpt] No project path set (use --project <file.json>)."
                          << std::endl; return;
             }
-            std::error_code ec; std::filesystem::path p(projectPath);
-            if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+            std::error_code ec; ghc::filesystem::path p(projectPath);
+            if (p.has_parent_path()) ghc::filesystem::create_directories(p.parent_path(), ec);
             std::string saveError;
             if (humansculpt::saveProjectState(projectPath, state, &saveError))
                 OSG_NOTICE << "[HumanSculpt] Project saved: " << projectPath << std::endl;
@@ -2785,8 +2785,8 @@ int main(int argc, char** argv)
     if (!legacyMorph && !projectPath.empty() && (!agentMode || explicitProject))
     {
         std::error_code ec;
-        std::filesystem::path p(projectPath);
-        if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+        ghc::filesystem::path p(projectPath);
+        if (p.has_parent_path()) ghc::filesystem::create_directories(p.parent_path(), ec);
         std::string saveError;
         if (humansculpt::saveProjectState(projectPath, state, &saveError))
             OSG_NOTICE << "[HumanSculpt] Project saved: " << projectPath << std::endl;

@@ -6,7 +6,7 @@
 #include <pipeline/Pipeline.h>
 #include <pipeline/Utilities.h>
 #include <cmath>
-#include <filesystem>
+#include <ghc/filesystem.hpp>
 #include <sstream>
 
 namespace humansculpt
@@ -92,7 +92,7 @@ namespace humansculpt
         tex->setWrap(osg::Texture::WRAP_S, clampWrap ? osg::Texture::CLAMP_TO_EDGE : osg::Texture::REPEAT);
         tex->setWrap(osg::Texture::WRAP_T, clampWrap ? osg::Texture::CLAMP_TO_EDGE : osg::Texture::REPEAT);
         tex->setResizeNonPowerOfTwoHint(false);
-        try { std::filesystem::path p(file); _totalBytes += (double)std::filesystem::file_size(p); }
+        try { ghc::filesystem::path p(file); _totalBytes += (double)ghc::filesystem::file_size(p); }
         catch (...) {}
         ++_textureCount;
         return tex.release();

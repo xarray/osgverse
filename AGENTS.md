@@ -87,6 +87,8 @@ plugin registers `.usd/.usda/.usdc/.usdz` and exposes `USDSchemaRegistry` in
 schema JSON (`nanousd_register_schemas_json`); `pipeline/Utilities.cpp` maps the
 `.usd/.usda/.usdc/.usdz` aliases to the `verse_usd` extension. Do not port nanousd down to C++14: `VERSE_SUPPORT_CPP17=OFF` removes nanousd sources, the plugin target, its static registration and the Windows `psapi` link as a unit (same pattern as EnTT).
 
+Notes for C++14 builds (`VERSE_SUPPORT_CPP17=OFF`): libraries, plugins and applications that are built unconditionally (e.g. `osgVerse*`, `plugins/*`, `applications/game_humansculpt`) must compile as C++14. Do not use C++17-only library features there (`std::filesystem`, `std::optional`, `std::variant`, `std::string_view`, `if constexpr`, structured bindings, ...). osgVerse ships drop-in fallbacks in `3rdparty/`: use `ghc::filesystem` (`#include <ghc/filesystem.hpp>`) instead of `<filesystem>` (see `plugins/osgdb_unity/UnityArchive.cpp`, `readerwriter/Utilities.cpp`, `applications/game_humansculpt`), `nonstd::optional` from `3rdparty/optional.hpp` instead of `std::optional`, and the bundled versions in `3rdparty/variant.hpp` / `3rdparty/any.hpp` where needed. Features and targets that genuinely require C++17 (EnTT, nanousd, `applications/game_tetris`, `applications/game_tidewater`, ...) must stay guarded by `VERSE_SUPPORT_CPP17`. When touching an always-built target, compile it under C++14 (or configure with `-DVERSE_SUPPORT_CPP17=OFF`) to catch regressions.
+
 ## Project Structure
 
 ```

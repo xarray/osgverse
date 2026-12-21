@@ -15,7 +15,14 @@
 #include <bim/BimSerializers.h>
 #include <bim/BimWriter.h>
 
+#include "FragmentsInstancing.h"
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <map>
@@ -35,10 +42,11 @@
 // Read : IFC / ifczip / NWC / NWD / NWF / RVT / RFA / DWG / DXF / DGN / SVF /
 //        SolidWorks / CATIA / STEP / IGES / Tekla (db1,db2,dg) /
 //        Archicad (pla,pln,bimx) / Fragments (frag) / SketchUp (skp, VFF 2021+)
-//        -> osg::Node
+//        -> osg::Node. With FragmentsAutoConvert=1 a non-Fragments 3D model is
+//        written to a cached .frag and read back through the Fragments reader.
 // Write: osg::Node -> DXF (ASCII) / GLB (glTF 2.0) / IFC4 STEP /
 //        DWG (R12 AC1009 by default, R2000 AC1015 / R2004 AC1018 via
-//        WriteOptions::dwgVersion) / SKP (SketchUp VFF 2021+)
+//        WriteOptions::dwgVersion) / SKP (SketchUp VFF 2021+) / Fragments (frag)
 //
 // Every node returned by readNode() keeps the BIM semantics in OSG UserData,
 // so any visitor / pick handler can query it at any time:
@@ -89,7 +97,16 @@
 //                        <0 = disable cell grouping)
 //   FragmentsCellDistance=x : Fragments: hide cells beyond this distance via
 //                        osg::LOD (<=0 = always visible)
+//   FragmentsInstancing=1 : Fragments: build GPU-instanced render batches
+//                        (requires Pipeline instancing enabled, see FragmentsInstancing.h)
+//   FragmentsAutoConvert=1 : RVT/NWD/NWC/...: convert the read 3D scene to a
+//                        cached .frag file and read it back through the
+//                        Fragments reader (so FragmentsCellSize /
+//                        FragmentsCellDistance / FragmentsInstancing apply)
+//   FragmentsCacheDir=dir : directory for auto-converted .frag caches
+//                        (default: <system temp>/osgverse_frag_cache)
 //   WriteMaterials=0  : DXF/SKP: skip material/colour records on write
+//   FragmentsCompress=0 : Fragments write: skip zlib compression (default 1)
 //   IncludeGeometrylessProxies=1 : IFC: keep proxy elements without geometry
 //   Schema=IFC4       : IFC write schema name (only IFC4 is implemented)
 //   DwgVersion=R12|R2000|R2004 : DWG output version (default R12/AC1009)
@@ -213,6 +230,7 @@ void applyWriteOptions(const osgDB::Options* options, bim::WriteOptions& wo)
         wo.writeProperties = !noProperties;
     bool flag = false;
     if (getBoolOption(options, "WriteMaterials", flag)) wo.writeMaterials = flag;
+    if (getBoolOption(options, "FragmentsCompress", flag)) wo.fragCompress = flag;
     if (getBoolOption(options, "IncludeGeometrylessProxies", flag))
         wo.includeGeometrylessProxies = flag;
     if (options)
@@ -242,6 +260,271 @@ void reportDiagnostics(const bim::ReadResult& result)
         default: break;
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Fragments auto conversion (RVT/NWD/... -> cached .frag -> Fragments reader)
+// ---------------------------------------------------------------------------
+uint64_t hashValue64(uint64_t hash, const void* data, size_t size)
+{
+    const unsigned char* bytes = static_cast<const unsigned char*>(data);
+    for (size_t i = 0; i < size; ++i)
+    {
+        hash ^= bytes[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+uint64_t hashText64(uint64_t hash, const std::string& text)
+{
+    hash = hashValue64(hash, text.data(), text.size());
+    const unsigned char separator = 0xff;
+    return hashValue64(hash, &separator, 1);
+}
+
+template <typename T>
+uint64_t hashScalar64(uint64_t hash, const T& value)
+{
+    return hashValue64(hash, &value, sizeof(T));
+}
+
+uint64_t sourceReadOptionsHash(const bim::ReadOptions& ro)
+{
+    uint64_t hash = 1469598103934665603ULL;
+    hash = hashText64(hash, "osgverse-frag-autoconvert-v1");
+    const bool flags[] = {
+        ro.loadGeometry, ro.loadProperties, ro.includeSpaces, ro.includeGrids,
+        ro.includeProxyElements, ro.showHiddenLayers, ro.includePaperSpace,
+        ro.loadCompanionGeometry, ro.healShapes, ro.meshInParallel
+    };
+    for (bool flag : flags)
+    {
+        const unsigned char value = flag ? 1 : 0;
+        hash = hashScalar64(hash, value);
+    }
+    hash = hashScalar64(hash, ro.curveDeflection);
+    hash = hashScalar64(hash, ro.meshAngularDeflection);
+    hash = hashScalar64(hash, ro.unitToMetre);
+    hash = hashScalar64(hash, static_cast<uint64_t>(ro.maxElements));
+    return hash;
+}
+
+bool fragmentsAutoConvertEnabled(const osgDB::Options* options)
+{
+    bool enabled = false;
+    return getBoolOption(options, "FragmentsAutoConvert", enabled) && enabled;
+}
+
+std::string sanitizeCacheStem(const std::string& stem)
+{
+    std::string out;
+    out.reserve(stem.size());
+    for (char c : stem)
+    {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        out += (std::isalnum(uc) || c == '-' || c == '_' || c == '.') ? c : '_';
+    }
+    return out;
+}
+
+bool computeFragmentsCachePath(const std::string& sourceFile, const bim::ReadOptions& ro,
+                               const osgDB::Options* options, std::string& cachePath)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path sourcePath(sourceFile);
+    fs::path absolute = fs::weakly_canonical(sourcePath, ec);
+    if (ec) absolute = sourcePath;
+    const uintmax_t size = fs::file_size(sourcePath, ec);
+    if (ec) return false;
+    const auto mtime = fs::last_write_time(sourcePath, ec);
+    if (ec) return false;
+
+    std::string directory;
+    if (options) directory = options->getPluginStringData("FragmentsCacheDir");
+    if (directory.empty())
+    {
+        const fs::path temp = fs::temp_directory_path(ec);
+        if (ec) return false;
+        directory = (temp / "osgverse_frag_cache").string();
+    }
+    fs::create_directories(directory, ec);
+    if (ec) return false;
+
+    uint64_t hash = sourceReadOptionsHash(ro);
+    hash = hashText64(hash, absolute.string());
+    hash = hashScalar64(hash, static_cast<uint64_t>(size));
+    hash = hashScalar64(hash, static_cast<int64_t>(mtime.time_since_epoch().count()));
+    char hex[17];
+    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(hash));
+    std::string stem = sanitizeCacheStem(sourcePath.stem().string());
+    if (stem.empty()) stem = "model";
+    cachePath = (fs::path(directory) / (stem + "_" + hex + ".frag")).string();
+    return true;
+}
+
+bool fragmentsCacheUsable(const std::string& cachePath)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::is_regular_file(cachePath, ec) || ec) return false;
+    const uintmax_t size = fs::file_size(cachePath, ec);
+    return !ec && size > 8;
+}
+
+bool writeFragmentsCacheFile(const std::string& cachePath, const std::vector<uint8_t>& bytes)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const unsigned long long stamp = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const std::string temporary = cachePath + ".tmp." + std::to_string(stamp);
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (!output.good()) return false;
+        output.write(reinterpret_cast<const char*>(bytes.data()),
+                     static_cast<std::streamsize>(bytes.size()));
+        output.close();
+        if (!output.good())
+        {
+            fs::remove(temporary, ec);
+            return false;
+        }
+    }
+    fs::rename(temporary, cachePath, ec);
+    if (ec)
+    {
+        fs::remove(cachePath, ec);
+        fs::rename(temporary, cachePath, ec);
+    }
+    if (ec)
+    {
+        fs::remove(temporary, ec);
+        return false;
+    }
+    return true;
+}
+
+void setAutoConvertInfo(bim::ModelInfo& info, const bim::ModelInfo* source,
+                        const std::string& sourceFile, const std::string& cacheMode,
+                        const std::string& cachePath)
+{
+    info.file = sourceFile;
+    if (source)
+    {
+        if (!source->application.empty()) info.application = source->application;
+        if (!source->appVersion.empty()) info.appVersion = source->appVersion;
+        if (!source->projectName.empty()) info.projectName = source->projectName;
+        if (!source->projectGuid.empty()) info.projectGuid = source->projectGuid;
+        if (!source->siteName.empty()) info.siteName = source->siteName;
+        if (!source->buildingName.empty()) info.buildingName = source->buildingName;
+        if (!source->coordinateSystem.empty()) info.coordinateSystem = source->coordinateSystem;
+        info.trueNorthDegrees = source->trueNorthDegrees;
+        if (!source->unitName.empty()) info.unitName = source->unitName;
+        if (source->unitToMeter > 0.0) info.unitToMeter = source->unitToMeter;
+        for (const auto& pair : source->extra)
+            if (!info.extra.count(pair.first)) info.extra[pair.first] = pair.second;
+    }
+    info.extra["fragments.autoConvert"] = "1";
+    if (source)
+        info.extra["fragments.autoConvert.sourceFormat"] = bim::toString(source->format);
+    else if (!info.extra.count("fragments.autoConvert.sourceFormat"))
+    {
+        const bim::SourceFormat format = bim::detectFormat(sourceFile);
+        info.extra["fragments.autoConvert.sourceFormat"] =
+            format == bim::SourceFormat::Unknown ? std::string("Unknown") : std::string(bim::toString(format));
+    }
+    info.extra["fragments.autoConvert.sourceFile"] = sourceFile;
+    info.extra["fragments.autoConvert.cache"] = cacheMode;
+    if (!cachePath.empty()) info.extra["fragments.autoConvert.cachePath"] = cachePath;
+}
+
+void logWriteDiagnostics(const bim::WriteResult& result)
+{
+    for (const bim::Diagnostic& item : result.diagnostics)
+    {
+        if (item.level == bim::LogLevel::Error)
+        {
+            OSG_WARN << "[ReaderWriterBIM] " << item.code << ": " << item.message << std::endl;
+        }
+        else if (item.level == bim::LogLevel::Warning)
+        {
+            OSG_WARN << "[ReaderWriterBIM] " << item.code << ": " << item.message << std::endl;
+        }
+        else
+        {
+            OSG_INFO << "[ReaderWriterBIM] " << item.code << ": " << item.message << std::endl;
+        }
+    }
+}
+
+// Converts a freshly read Scene into a .frag payload (optionally caching it on
+// disk) and replaces `result` with the scene read back through the Fragments
+// reader. Never throws; keeps the original scene when conversion/readback fails.
+bool convertSceneToFragments(bim::ReadResult& result, const osgDB::Options* options,
+                             const std::string& sourceFile, const std::string& cachePath,
+                             bool haveCachePath)
+{
+    bim::ReadOptions ro;
+    applyReadOptions(options, ro);
+    const bim::ModelInfo sourceInfo = result.scene.info();
+    bim::WriteOptions wo;
+    applyWriteOptions(options, wo);
+
+    std::vector<uint8_t> bytes;
+    bim::WriteResult writeResult = bim::writeFragmentsMemory(result.scene, bytes, wo);
+    logWriteDiagnostics(writeResult);
+    if (!writeResult.ok || bytes.empty())
+    {
+        OSG_WARN << "[ReaderWriterBIM] Fragments auto-convert failed for " << sourceFile
+                 << ": " << writeResult.error << "; keeping the source scene." << std::endl;
+        return false;
+    }
+
+    std::string cacheMode = "memory";
+    if (haveCachePath)
+    {
+        if (writeFragmentsCacheFile(cachePath, bytes)) cacheMode = "written";
+        else
+            OSG_WARN << "[ReaderWriterBIM] Cannot write Fragments cache " << cachePath
+                     << "; using the in-memory conversion only." << std::endl;
+    }
+
+    bim::ReadResult converted = bim::readFragmentsMemory(bytes.data(), bytes.size(), sourceFile, ro);
+    if (!converted.ok)
+    {
+        OSG_WARN << "[ReaderWriterBIM] Fragments auto-convert readback failed for " << sourceFile
+                 << ": " << converted.error << "; keeping the source scene." << std::endl;
+        return false;
+    }
+
+    bim::ModelInfo info = converted.scene.info();
+    setAutoConvertInfo(info, &sourceInfo, sourceFile, cacheMode, cachePath);
+    converted.scene.setInfo(info);
+    for (const bim::Diagnostic& item : converted.diagnostics)
+    {
+        result.diagnostics.push_back(item);
+        if (item.level == bim::LogLevel::Error)
+        {
+            OSG_WARN << "[ReaderWriterBIM] " << item.code << ": " << item.message << std::endl;
+        }
+        else if (item.level == bim::LogLevel::Warning)
+        {
+            OSG_WARN << "[ReaderWriterBIM] " << item.code << ": " << item.message << std::endl;
+        }
+    }
+    for (const bim::Diagnostic& item : writeResult.diagnostics)
+        if (item.level != bim::LogLevel::Info) result.diagnostics.push_back(item);
+
+    OSG_INFO << "[ReaderWriterBIM] " << sourceFile << ": auto-converted to Fragments ("
+             << writeResult.elements << " elements, " << writeResult.triangles
+             << " triangles, cache=" << cacheMode << ")" << std::endl;
+    result.ok = true;
+    result.error.clear();
+    result.format = bim::SourceFormat::Fragments;
+    result.scene = std::move(converted.scene);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -891,6 +1174,13 @@ public:
         supportsOption("MeshInParallel", "OCCT: mesh B-rep faces in parallel. Default: 1");
         supportsOption("FragmentsCellSize", "Fragments: cell size in metres (0 = automatic, <0 = disable)");
         supportsOption("FragmentsCellDistance", "Fragments: hide cells beyond this distance via osg::LOD (<=0 = always visible)");
+        supportsOption("FragmentsInstancing", "Fragments: build GPU-instanced render batches "
+                                              "(requires Pipeline instancing enabled). Default: 0");
+        supportsOption("FragmentsAutoConvert", "RVT/NWD/NWC/...: auto-convert the read 3D scene to a "
+                                               "cached .frag and read it back through the Fragments reader. Default: 0");
+        supportsOption("FragmentsCacheDir", "FragmentsAutoConvert: directory for cached .frag files "
+                                            "(default: <system temp>/osgverse_frag_cache)");
+        supportsOption("FragmentsCompress", "Fragments write: zlib-compress output. Default: 1");
         supportsOption("WriteMaterials", "DXF/SKP: write material colours on output. Default: 1");
         supportsOption("IncludeGeometrylessProxies", "IFC: keep proxy elements without geometry. Default: 0");
         supportsOption("Schema", "IFC: output schema name (only IFC4 is implemented)");
@@ -1005,7 +1295,7 @@ public:
         std::string ext;
         const std::string fileName = getRealWriteFileName(path, ext);
         if (ext != "dxf" && ext != "glb" && ext != "ifc" &&
-            ext != "dwg" && ext != "skp") return WriteResult::FILE_NOT_HANDLED;
+            ext != "dwg" && ext != "skp" && ext != "frag") return WriteResult::FILE_NOT_HANDLED;
 
         bim::Scene scene;
         // Keep model metadata (units, project/site/building, format specific
@@ -1055,12 +1345,33 @@ protected:
         bool withJson = true, value = false;
         if (getBoolOption(options, "MetadataJson", value)) withJson = value;
         if (withJson) attachElementMetadata(result.scene);
+
+        // Optional B-plan render layer for Fragments: merge repeated prototype
+        // samples into instanced osg::Geometry batches. The semantic tree stays
+        // intact and is used by writers/picking; the default path remains A.
+        bool instancing = false;
+        if (result.scene.info().format == bim::SourceFormat::Fragments &&
+            getBoolOption(options, "FragmentsInstancing", instancing) && instancing)
+        {
+            bim_plugin::FragmentsInstancingStats stats =
+                bim_plugin::buildFragmentsInstancingLayer(result.scene.root(), true);
+            result.scene.setExtra("fragments.instancing.valid", stats.valid ? "1" : "0");
+            result.scene.setExtra("fragments.instancing.parts", std::to_string(stats.parts));
+            result.scene.setExtra("fragments.instancing.batches", std::to_string(stats.batches));
+            result.scene.setExtra("fragments.instancing.instances", std::to_string(stats.instances));
+            result.scene.setExtra("fragments.instancing.hiddenParts", std::to_string(stats.hiddenParts));
+            result.scene.setExtra("fragments.instancing.drawCallsBefore",
+                                  std::to_string(stats.drawCallsBefore));
+            result.scene.setExtra("fragments.instancing.drawCallsAfter",
+                                  std::to_string(stats.drawCallsAfter));
+        }
         return result.scene.root();
     }
 
-    bool readScene(const std::string& fileName, const Options* options, bim::ReadResult& result) const
+    bool readSceneDirect(const std::string& fileName, const Options* options, const bim::ReadOptions& ro,
+                         bim::ReadResult& result) const
     {
-        bim::ReadOptions ro; applyReadOptions(options, ro);
+        (void)options;
         result = bim::readFile(fileName, ro);
         if (!result.ok)
         {
@@ -1073,6 +1384,42 @@ protected:
         OSG_INFO << "[ReaderWriterBIM] " << fileName << ": " << result.summary()
                  << " (" << result.seconds << " s)" << std::endl;
         return true;
+    }
+
+    bool readScene(const std::string& fileName, const Options* options, bim::ReadResult& result) const
+    {
+        bim::ReadOptions ro; applyReadOptions(options, ro);
+        const bool isFragments = osgDB::getLowerCaseFileExtension(fileName) == "frag";
+        if (fragmentsAutoConvertEnabled(options) && !isFragments)
+        {
+            std::string cachePath;
+            const bool haveCachePath = computeFragmentsCachePath(fileName, ro, options, cachePath);
+            if (haveCachePath && fragmentsCacheUsable(cachePath))
+            {
+                bim::ReadResult cached = bim::readFragments(cachePath, ro);
+                if (cached.ok)
+                {
+                    bim::ModelInfo info = cached.scene.info();
+                    setAutoConvertInfo(info, nullptr, fileName, "hit", cachePath);
+                    cached.scene.setInfo(info);
+                    cached.format = bim::SourceFormat::Fragments;
+                    reportDiagnostics(cached);
+                    OSG_INFO << "[ReaderWriterBIM] " << fileName
+                             << ": loaded auto-converted Fragments cache " << cachePath
+                             << " (" << cached.summary() << ")" << std::endl;
+                    result = std::move(cached);
+                    return true;
+                }
+                OSG_WARN << "[ReaderWriterBIM] Ignoring unreadable Fragments cache " << cachePath
+                         << ": " << cached.error << std::endl;
+            }
+
+            if (!readSceneDirect(fileName, options, ro, result)) return false;
+            if (result.scene.stats().triangles > 0 && !result.scene.is2D())
+                convertSceneToFragments(result, options, fileName, cachePath, haveCachePath);
+            return true;
+        }
+        return readSceneDirect(fileName, options, ro, result);
     }
 
     bool readScene(std::istream& stream, const Options* options, bim::ReadResult& result) const
@@ -1088,6 +1435,13 @@ protected:
         result = bim::readStream(stream, source, ro);
         if (!result.ok) { reportDiagnostics(result); return false; }
         reportDiagnostics(result);
+        if (fragmentsAutoConvertEnabled(options)
+            && result.scene.info().format != bim::SourceFormat::Fragments
+            && result.scene.stats().triangles > 0 && !result.scene.is2D())
+        {
+            const std::string sourceFile = source.name.empty() ? std::string("stream") : source.name;
+            convertSceneToFragments(result, options, sourceFile, std::string(), false);
+        }
         return true;
     }
 

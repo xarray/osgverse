@@ -9,6 +9,7 @@
 #include <osgDB/Options>
 #include <osgDB/ReadFile>
 #include <osgDB/WriteFile>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <cstdlib>
@@ -18,6 +19,7 @@
 
 #include <bim/BimScene.h>
 #include <pipeline/Global.h>
+#include <pipeline/Pipeline.h>
 #include <readerwriter/Utilities.h>
 
 using namespace osgVerse;
@@ -74,13 +76,16 @@ struct LodCounter : public osg::NodeVisitor
 static std::string fixture(const std::string& name)
 { return std::string(VERSE_BIM_TEST_DATA_DIR) + "/" + name; }
 
-static std::string cellCount(const osg::Node& node)
+static std::string extraValue(const osg::Node& node, const char* key)
 {
     const bim::ModelInfoObject* info = findBimUser<bim::ModelInfoObject>(&node);
     if (!info) return std::string();
-    std::map<std::string, std::string>::const_iterator it = info->info.extra.find("fragments.cells");
+    std::map<std::string, std::string>::const_iterator it = info->info.extra.find(key);
     return it == info->info.extra.end() ? std::string() : it->second;
 }
+
+static std::string cellCount(const osg::Node& node)
+{ return extraValue(node, "fragments.cells"); }
 
 static int toInt(const std::string& text)
 { return text.empty() ? -1 : atoi(text.c_str()); }
@@ -140,6 +145,169 @@ static void testFragmentsOptions(osgVerse::Test::Context& ctx)
               "Fragments: cell size works together with distance option");
     LodCounter lodCounter; if (lodNode.valid()) lodNode->accept(lodCounter);
     ctx.check(lodCounter.count > 0, "Fragments: FragmentsCellDistance>0 creates osg::LOD cells");
+}
+
+struct BatchCollector : public osg::NodeVisitor
+{
+    BatchCollector() : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN), batches(0), instances(0),
+                       hiddenParts(0), badPrimitives(0) {}
+
+    virtual void apply(osg::Node& node)
+    {
+        const osg::Geometry* geometry = node.asGeometry();
+        if (geometry && geometry->getName() == "fragment_instanced_batch")
+            collectBatch(*geometry);
+        traverse(node);
+    }
+
+    void collectBatch(const osg::Geometry& geometry)
+    {
+        ++batches;
+        const int slotT = osgVerse::Pipeline::getInstancingAttributeSlot(0);
+        const int slotR = osgVerse::Pipeline::getInstancingAttributeSlot(1);
+        const int slotS = osgVerse::Pipeline::getInstancingAttributeSlot(2);
+        const osg::Array* tArr = geometry.getVertexAttribArray(slotT);
+        const osg::Array* rArr = geometry.getVertexAttribArray(slotR);
+        const osg::Array* sArr = geometry.getVertexAttribArray(slotS);
+        if (!tArr || !rArr || !sArr || tArr->getBinding() != osg::Array::BIND_PER_VERTEX)
+        {
+            ++badPrimitives; return;
+        }
+        int count = -1;
+        for (unsigned int i = 0; i < geometry.getNumPrimitiveSets(); ++i)
+        {
+            const osg::PrimitiveSet* ps = geometry.getPrimitiveSet(i);
+            if (!ps) continue;
+            if (count < 0) count = ps->getNumInstances();
+            else if (count != ps->getNumInstances()) ++badPrimitives;
+            if (ps->getNumInstances() != (int)tArr->getNumElements()) ++badPrimitives;
+        }
+        if (count <= 1) ++badPrimitives;
+        else instances += (size_t)count;
+    }
+
+    size_t batches, instances, hiddenParts, badPrimitives;
+};
+
+static size_t countHiddenParts(const osg::Node* node)
+{
+    if (!node) return 0;
+    size_t count = 0;
+    const osg::MatrixTransform* mt = dynamic_cast<const osg::MatrixTransform*>(node);
+    if (mt && mt->getName() == "part" && mt->getNodeMask() == 0) ++count;
+    const osg::Group* group = node->asGroup();
+    if (group)
+        for (unsigned int i = 0; i < group->getNumChildren(); ++i)
+            count += countHiddenParts(group->getChild(i));
+    return count;
+}
+
+static void testFragmentsInstancing(osgVerse::Test::Context& ctx)
+{
+    const std::string file = fixture("sample.frag");
+    osg::ref_ptr<osgDB::Options> opt = new osgDB::Options("FragmentsInstancing=1");
+
+    // With pipeline instancing disabled the plugin must keep the standard A scene
+    osgVerse::Pipeline::setInstancingEnabled(false);
+    osg::ref_ptr<osg::Node> fallback = osgDB::readNodeFile(file, opt.get());
+    ctx.check(fallback.valid() && extraValue(*fallback, "fragments.instancing.valid") == "0",
+              "Fragments instancing: disabled pipeline instancing falls back to the standard scene");
+
+    osgVerse::Pipeline::setInstancingEnabled(true);
+    osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(file, opt.get());
+    ctx.check(node.valid() && extraValue(*node, "fragments.instancing.valid") == "1",
+              "Fragments instancing: enabled option builds the instanced layer");
+    if (node.valid())
+    {
+        BimCollector elements; node->accept(elements);
+        BatchCollector batches; node->accept(batches);
+        const int reportedBatches = toInt(extraValue(*node, "fragments.instancing.batches"));
+        const int reportedInstances = toInt(extraValue(*node, "fragments.instancing.instances"));
+        const size_t hiddenParts = countHiddenParts(node.get());
+        ctx.check(reportedBatches > 0 && batches.batches == (size_t)reportedBatches,
+                  "Fragments instancing: batch geometries match reported batch count");
+        ctx.check(batches.instances == (size_t)reportedInstances && batches.instances > 0,
+                  "Fragments instancing: per-instance attributes and numInstances match reported count");
+        ctx.check(batches.badPrimitives == 0,
+                  "Fragments instancing: every batch primitive uses the same instance count");
+        ctx.check(hiddenParts == (size_t)toInt(extraValue(*node, "fragments.instancing.hiddenParts")) &&
+                  hiddenParts > 0,
+                  "Fragments instancing: merged part nodes are hidden behind the batches");
+        ctx.check(elements.elements.size() > 0,
+                  "Fragments instancing: semantic element nodes stay in the scene graph");
+    }
+    osgVerse::Pipeline::setInstancingEnabled(false);
+}
+
+static void testFragmentsWriteAndAutoConvert(osgVerse::Test::Context& ctx)
+{
+    const std::string sourceFile = fixture("sample.nwc");
+    osg::ref_ptr<osg::Node> direct = osgDB::readNodeFile(sourceFile);
+    ctx.check(direct.valid(), "Fragments write: sample.nwc reads directly");
+    if (!direct.valid()) return;
+    BimCollector directElements; direct->accept(directElements);
+    ctx.check(!directElements.elements.empty(), "Fragments write: sample.nwc has elements");
+
+    std::string writePath = ctx.output("bim_write_from_nwc.frag");
+    osgDB::writeNodeFile(*direct, writePath + ".verse_bim");
+    std::string writeHeader = readHeader(writePath, 2);
+    ctx.check(writeHeader.size() == 2 && (unsigned char)writeHeader[0] == 0x78,
+              "Fragments write: plugin writes compressed .frag from an OSG node");
+    osg::ref_ptr<osg::Node> round = osgDB::readNodeFile(writePath);
+    ctx.check(round.valid(), "Fragments write: written .frag reads back through the plugin");
+    if (round.valid())
+    {
+        BimCollector roundElements; round->accept(roundElements);
+        ctx.check(roundElements.elements.size() == directElements.elements.size(),
+                  "Fragments write: round-trip preserves the element count");
+    }
+
+    std::string rawPath = ctx.output("bim_write_raw.frag");
+    osg::ref_ptr<osgDB::Options> rawOption = new osgDB::Options("FragmentsCompress=0");
+    osgDB::writeNodeFile(*direct, rawPath + ".verse_bim", rawOption.get());
+    std::string rawHeader = readHeader(rawPath, 8);
+    ctx.check(rawHeader.size() == 8 && rawHeader.compare(4, 4, "0001") == 0,
+              "Fragments write: FragmentsCompress=0 writes raw FlatBuffers with identifier 0001");
+
+    const std::string cacheDir = ctx.outputDir() + "/frag_cache";
+    std::error_code cacheError;
+    std::filesystem::remove_all(cacheDir, cacheError);
+    const std::string optionText = "FragmentsAutoConvert=1 FragmentsCacheDir=" + cacheDir;
+    osg::ref_ptr<osgDB::Options> autoOption = new osgDB::Options(optionText.c_str());
+    osg::ref_ptr<osg::Node> converted = osgDB::readNodeFile(sourceFile, autoOption.get());
+    ctx.check(converted.valid(), "Fragments auto-convert: sample.nwc reads through conversion");
+    if (!converted.valid()) return;
+    ctx.check(extraValue(*converted, "fragments.autoConvert") == "1",
+              "Fragments auto-convert: model info marks the converted scene");
+    ctx.check(extraValue(*converted, "fragments.autoConvert.sourceFormat") == "NWC",
+              "Fragments auto-convert: source format is recorded as NWC");
+    ctx.check(extraValue(*converted, "fragments.autoConvert.cache") == "written",
+              "Fragments auto-convert: first load writes a .frag cache");
+    const std::string cachePath = extraValue(*converted, "fragments.autoConvert.cachePath");
+    ctx.check(!cachePath.empty() && readHeader(cachePath, 2).size() == 2,
+              "Fragments auto-convert: cache file exists and is readable");
+
+    BimCollector convertedElements; converted->accept(convertedElements);
+    ctx.check(convertedElements.elements.size() == directElements.elements.size(),
+              "Fragments auto-convert: converted scene keeps the element count");
+    ctx.check(!extraValue(*converted, "fragments.cells").empty(),
+              "Fragments auto-convert: scene exposes Fragments cell stats");
+
+    osg::ref_ptr<osg::Node> cached = osgDB::readNodeFile(sourceFile, autoOption.get());
+    ctx.check(cached.valid() && extraValue(*cached, "fragments.autoConvert.cache") == "hit",
+              "Fragments auto-convert: second load reuses the cached .frag");
+    if (cached.valid())
+    {
+        BimCollector cachedElements; cached->accept(cachedElements);
+        ctx.check(cachedElements.elements.size() == convertedElements.elements.size(),
+                  "Fragments auto-convert: cached scene matches the converted element count");
+    }
+
+    // A geometry-less RVT fixture must keep its direct (property-only) scene:
+    // conversion is skipped when the source scene has no triangles.
+    osg::ref_ptr<osg::Node> rvt = osgDB::readNodeFile(fixture("sample.rvt"), autoOption.get());
+    ctx.check(rvt.valid() && extraValue(*rvt, "fragments.autoConvert").empty(),
+              "Fragments auto-convert: geometry-less RVT keeps the direct scene");
 }
 
 static void testNewCadDecoders(osgVerse::Test::Context& ctx)
@@ -236,6 +404,8 @@ int main(int argc, char** argv)
     ctx.check(arguments.argc() <= 1, "all command line options are consumed");
 
     testFragmentsOptions(ctx);
+    testFragmentsInstancing(ctx);
+    testFragmentsWriteAndAutoConvert(ctx);
     testNewCadDecoders(ctx);
     testDwgWriterOptions(ctx);
 

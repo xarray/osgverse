@@ -14,7 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <filesystem>
+#include <ghc/filesystem.hpp>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -26,8 +26,8 @@ namespace humansculpt
         bool ensureParentDir(const std::string& file)
         {
             std::error_code ec;
-            std::filesystem::path p(file);
-            if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+            ghc::filesystem::path p(file);
+            if (p.has_parent_path()) ghc::filesystem::create_directories(p.parent_path(), ec);
             return true;
         }
 

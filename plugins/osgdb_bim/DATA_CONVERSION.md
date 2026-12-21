@@ -2,7 +2,9 @@
 
 本文档说明 osgVerse 的 `osgdb_bim` 插件（基于 `helpers/bim_reader` 子模块）如何把
 IFC / NWC / NWD / NWF / RVT / RFA / DWG / DXF / SVF / SketchUp SKP 等数据读成可渲染的 OSG 场景，如何通过
-`UserData` 完整保留并查询 BIM 属性，以及如何把场景写回 DXF / GLB / IFC4 / DWG（R12 / R2000 / R2004）/ SKP（VFF）。
+`UserData` 完整保留并查询 BIM 属性，以及如何把场景写回 DXF / GLB / IFC4 / DWG（R12 / R2000 / R2004）/
+SKP（VFF）/ Fragments（`.frag`）。插件还支持读取 RVT/NWD/NWC 等 3D 模型时自动转换为 `.frag` 缓存并
+通过 Fragments 读取器加载（`FragmentsAutoConvert=1`）。
 
 相关源码：
 
@@ -18,7 +20,7 @@ IFC / NWC / NWD / NWF / RVT / RFA / DWG / DXF / SVF / SketchUp SKP 等数据读�
 |---|---|---|
 | 读（`readNode`） | IFC / ifczip / NWC / NWD / NWF / RVT / RFA / DWG / DXF / DGN / SVF / SolidWorks / CATIA / STEP / IGES / Tekla（db1,db2,dg）/ Archicad（pla,pln,bimx）/ Fragments（frag）/ SketchUp（skp，VFF 2021+） | 返回 `osg::Node`，几何以米为单位，BIM 语义全部挂在 `UserData` |
 | 读（`readObject`） | DWG / DXF（平面图） | 返回 `osgVerse::FeatureCollection`，每个元素一条 `GL_LINES` 要素 |
-| 写（`writeNode` / `writeObject`） | DXF（ASCII）/ GLB（glTF 2.0）/ IFC4 STEP / DWG（R12 AC1009 默认，`DwgVersion=R2000` AC1015 / `R2004` AC1018）/ SKP（SketchUp VFF 2021+） | 几何级写回：世界坐标三角面/线段 + 元素身份（+ 属性 / 文字，取决于目标格式） |
+| 写（`writeNode` / `writeObject`） | DXF（ASCII）/ GLB（glTF 2.0）/ IFC4 STEP / DWG（R12 AC1009 默认，`DwgVersion=R2000` AC1015 / `R2004` AC1018）/ SKP（SketchUp VFF 2021+）/ Fragments（`.frag`，v3 FlatBuffers） | 几何级写回：世界坐标三角面/线段 + 元素身份（+ 属性 / 文字，取决于目标格式）；`.frag` 保留去重原型、实例变换、材质、GUID、类别、属性与空间树 |
 | 写（`FeatureCollection`） | DXF / DWG（R12 / R2000 / R2004） | 2D 平面要素写回，多边形自动三角化 |
 
 所有长度对外一律是**米**：读取时按 `ModelInfo::unitToMeter` 换算，写出时按同一个值还原
@@ -103,6 +105,9 @@ osg::ref_ptr<osg::Node> node = osgDB::readNodeFile("model.dwg.verse_bim", opt.ge
 | `MeshInParallel=0` | OCCT：关闭并行网格化（默认开启） |
 | `FragmentsCellSize=x` | Fragments：cell 分组尺寸（米）；`0` 自动（约 1024 元素/cell），负数禁用分组（默认 0） |
 | `FragmentsCellDistance=x` | Fragments：通过 `osg::LOD` 超过该距离隐藏 cell；`<=0` 始终可见（默认 0） |
+| `FragmentsInstancing=1` | Fragments：把重复原型/材质/同 cell 的 part 合并为带 per-instance TRS 属性的 `osg::Geometry` 实例化批次（默认 0）；需先 `Pipeline::setInstancingEnabled(true)` 并在 `StandardPipelineParameters::enableInstancing` 启用，否则自动回退 A 方案；合并后的语义 part 节点 `NodeMask=0`，写回仍走语义树 |
+| `FragmentsAutoConvert=1` | 读入非 Fragments 的 3D 模型（RVT / NWD / NWC / NWF / IFC 等，要求场景含三角面且非 2D 平面图）后，先写出 zlib 压缩的 `.frag` 缓存（保留原型/实例/材质/属性/空间树），再通过 Fragments 读取器重建场景；因此 `FragmentsCellSize` / `FragmentsCellDistance` / `FragmentsInstancing` 会对转换后的场景生效。缓存按源文件绝对路径 + 大小 + 修改时间 + 读选项哈希命名；命中缓存时直接读 `.frag`。无三角面的纯属性文件或 2D 图纸保持原直读路径。转换或回读失败时自动回退直读场景。`ModelInfo::extra` 写入 `fragments.autoConvert`、`fragments.autoConvert.sourceFormat`、`fragments.autoConvert.sourceFile`、`fragments.autoConvert.cache`（`written` / `hit` / `memory`）与 `fragments.autoConvert.cachePath` |
+| `FragmentsCacheDir=dir` | `FragmentsAutoConvert` 的缓存目录；默认 `<系统临时目录>/osgverse_frag_cache` |
 | `MetadataJson=0` | 不给元素附加 `MetadataJSON` 用户值（默认 1） |
 | `STREAM_FILENAME=name.ext` | 流式读取时提供文件名提示（格式识别 / NWF 兄弟模型解析） |
 
@@ -115,6 +120,7 @@ osg::ref_ptr<osg::Node> node = osgDB::readNodeFile("model.dwg.verse_bim", opt.ge
 | `IncludeGeometrylessProxies=1` | IFC：保留无几何的 Proxy 元素（默认跳过） |
 | `Schema=IFC4` | IFC：写出 schema 名（当前仅支持 IFC4） |
 | `DwgVersion=R12\|R2000\|R2004` | DWG 输出版本：`R12`（AC1009，默认）、`R2000`（AC1015，图层/句柄/ACI 颜色/文字对齐）或 `R2004`（AC1018，页容器/真彩色） |
+| `FragmentsCompress=0` | 写出 `.frag` 时不做 zlib 压缩，输出裸 FlatBuffers（默认 1，压缩后以 `78 9c` 开头） |
 
 说明：
 
@@ -289,6 +295,7 @@ osgDB::writeNodeFile(*node, "out.glb.verse_bim");   // GLB
 osgDB::writeNodeFile(*node, "out.ifc.verse_bim");   // IFC4 STEP
 osgDB::writeNodeFile(*node, "out.dwg.verse_bim");   // DWG（默认 R12 AC1009 扁平输出；可用 DwgVersion 选 R2000/R2004）
 osgDB::writeNodeFile(*node, "out.skp.verse_bim");   // SketchUp VFF 2021+
+osgDB::writeNodeFile(*node, "out.frag.verse_bim");  // That Open Fragments（zlib 压缩；FragmentsCompress=0 可关）
 ```
 
 写出时会优先复用根节点上的 `ModelInfoObject`（单位、项目/站点/楼层名、格式相关
@@ -321,6 +328,12 @@ osgDB::writeNodeFile(*node, "out.skp.verse_bim");   // SketchUp VFF 2021+
   自行清理 Scene 节点上的 PropertySetObject）。
 - **SKP 读取**：支持 SketchUp 2021+ VFF 容器（版本 21+）；经典 pre-2021（SketchUp 3–2020，
   MFC CArchive）容器会以 `skp.legacy` 诊断明确拒绝。
+- **Fragments（`.frag`）写出**：三角网格按共面三角形重组为 Shell 平面内外轮廓与孔洞，非流形平面组自动退化为
+  逐三角形 profile（读取器对 3 点 profile 走三角形快速路径）；相同网格原型去重为共享 Representation；刚体
+  （旋转 + 平移）变换写入 `local_transforms`，含缩放/错切/镜像的变换会烘焙进独立原型；材质按 RGBA + 双面去重；
+  GUID、类别、属性（含类型与单位）、关系与空间树（含 kind/name/guid/elevation 与 `ContainedInStructure` 归属）
+  均可往返。Fragments 只有三角壳，线/点图元、文字标注与无三角面元素会被跳过并产生告警诊断；大型网格超过
+  65535 点时自动使用 `big_profiles` / `big_holes`。
 
 ### 6.3 `FeatureCollection` → DXF / DWG
 
@@ -365,6 +378,27 @@ osgVerse_Viewer model.dwg --agent --agent-frames 30 --agent-output /tmp/shot
 - DWG → DXF → 重新读取：50 条文字与单位 `inches` 均保留，元素数因逐实体展开而变化；
 - `Units=mm` 覆盖 DXF 单位生效；`NoProperties=1` 在 IFC 上减少属性集（9→7）。
 
+### 6.6 RVT/NWD 自动转换 `.frag`
+
+```cpp
+// 直接通过插件选项开启；首次写出缓存，后续命中缓存直接加载 .frag
+osg::ref_ptr<osgDB::Options> opt =
+    new osgDB::Options("FragmentsAutoConvert=1 FragmentsCacheDir=/tmp/my_frag_cache");
+osg::ref_ptr<osg::Node> node = osgDB::readNodeFile("model.nwd", opt.get());
+
+// 转换后的场景与 .frag 读取路径一致，可叠加 cell 与实例化选项：
+osg::ref_ptr<osgDB::Options> opt2 = new osgDB::Options(
+    "FragmentsAutoConvert=1 FragmentsCellSize=25 FragmentsInstancing=1");
+osg::ref_ptr<osg::Node> instanced = osgDB::readNodeFile("model.rvt", opt2.get());
+```
+
+流程：读取源格式得到 `bim::Scene` → `bim::writeFragmentsMemory()` 生成 `.frag`（默认 zlib 压缩）→
+原子写入缓存文件（临时文件 + rename）→ `bim::readFragmentsMemory()` 按 `FragmentsCellSize` /
+`FragmentsCellDistance` / `FragmentsInstancing` 构建场景。源场景格式/文件路径、应用名、单位等元数据
+会与 Fragments 的 `ModelInfo` 合并保留，源格式记录在 `fragments.autoConvert.sourceFormat`。
+源场景无三角面（例如仅属性的 RVT 样例、2D DWG/DXF）不会触发转换，仍走原直读路径；流式读取
+（`readNode(std::istream&)` + `STREAM_FILENAME`）在内存中完成转换，不写缓存。
+
 ## 7. 已知限制与注意事项
 
 1. **DWG 读写**：读取支持 pre-R13、R13–R2000 与 R2007+ 容器，R13（AC1012）及更早版本按 pre-R2000 布局解析；写出默认 R12（AC1009），可通过 `DwgVersion=R2000` / `R2004` 选择 AC1015 / AC1018；R2007+ 写回仍不支持。
@@ -380,6 +414,9 @@ osgVerse_Viewer model.dwg --agent --agent-frames 30 --agent-output /tmp/shot
    `FORWARD_SCENE_MASK`；未设置 `PipelineMask` 的节点会被当作 forward 处理，
    3D BIM 模型务必显式设为 `DEFERRED_SCENE_MASK | SHADOW_CASTER_MASK`。
 9. **SketchUp SKP**：仅支持 VFF 2021+ 容器（读/写）；经典 pre-2021 MFC 容器明确报 `skp.legacy`；纹理/UV、场景页、尺寸/曲线、引导线/剖面未完整搬运。
+10. **Fragments 写出 / 自动转换**：只写三角壳（线/点/文字跳过并告警）；非刚体 part 矩阵会烘焙为独立原型；
+    缓存文件名包含源文件大小、mtime 与源读取选项哈希，源文件或选项变化会自动生成新缓存（旧缓存不自动清理）；
+    传入 `FragmentsAutoConvert=1` 时只有含三角面的非 2D 场景才会转换，否则保留直读结果。
 
 ## 8. 参考
 
