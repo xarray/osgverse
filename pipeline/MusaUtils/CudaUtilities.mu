@@ -18,7 +18,8 @@
 using namespace osgVerse;
 
 CUdeviceptr CudaAlgorithm::convertGLTextureToTensor(unsigned int, int, int, int, int, int,
-                                                    bool, int, bool, size_t* outBytes)
+                                                    bool, int, bool, size_t* outBytes,
+                                                    const float*, const float*, bool)
 {
     if (outBytes) *outBytes = 0;
     OSG_WARN << "[CudaAlgorithm] GPU texture input is not implemented for MUSA yet\n";

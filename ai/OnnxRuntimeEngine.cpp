@@ -188,7 +188,7 @@ namespace
         }
 
         Ort::Value createInput(unsigned int textureId, int width, int height, const std::string& checkInName,
-                               int gpuID, bool asBGR)
+                               int gpuID, bool asBGR, const float* mean, const float* std, bool flipY)
         {
             Ort::Value tensor(nullptr);
 #ifdef VERSE_USE_CUDA
@@ -241,7 +241,7 @@ namespace
             CUdeviceptr cudaPtr = CudaAlgorithm::convertGLTextureToTensor(
                 textureId, width, height, channels, dstW, dstH,
                 outLayout == OnnxInferencer::ImageNHWC, (elemType == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) ? 1 : 0,
-                asBGR, &tensorBytes);
+                asBGR, &tensorBytes, mean, std, flipY);
             if (cudaPtr == 0) return tensor;
             Ort::MemoryInfo memory_info("Cuda", OrtArenaAllocator, gpuID, OrtMemTypeDefault);
             tensor = Ort::Value::CreateTensor(memory_info, (void*)cudaPtr, tensorBytes, shapes.data(),
@@ -251,6 +251,7 @@ namespace
             return tensor;
 #else
             (void)textureId; (void)width; (void)height; (void)checkInName; (void)gpuID; (void)asBGR;
+            (void)mean; (void)std; (void)flipY;
             OSG_NOTICE << "[OnnxInferencer] GPU texture input requires VERSE_USE_CUDA\n";
             return tensor;
 #endif
@@ -523,10 +524,11 @@ bool OnnxInferencer::addCudaResourceInput(osg::Referenced* inValue, const std::s
 }
 
 bool OnnxInferencer::addTextureInput(unsigned int textureId, int width, int height,
-                                     const std::string& inName, int gpuID, bool asBGR)
+                                     const std::string& inName, int gpuID, bool asBGR,
+                                     const float* mean, const float* std, bool flipY)
 {
     OnnxWrapper* w = (OnnxWrapper*)_handle; if (!w) return false;
-    Ort::Value value = w->createInput(textureId, width, height, inName, gpuID, asBGR);
+    Ort::Value value = w->createInput(textureId, width, height, inName, gpuID, asBGR, mean, std, flipY);
     if (!value) return false;
     OnnxWrapper::InferenceWorkData& work = w->getWorkData();
     work.inputs.push_back(std::move(value));
@@ -561,7 +563,7 @@ bool OnnxInferencer::getOutput(std::vector<unsigned int>& v, unsigned int id) co
 bool OnnxInferencer::getOutput(std::vector<int>& v, unsigned int id) const { OUTPUT_TENSOR(v, id, int); }
 
 osg::Image* OnnxInferencer::convertImage(osg::Image* img0, DataType type, const std::vector<int64_t>& shapes,
-                                         DataLayout layout, bool asBGR)
+                                         DataLayout layout, bool asBGR, const float* mean, const float* std)
 {
     size_t shapeCount = shapes.size(); if (!img0 || shapeCount < 3) return img0;
     int channels = shapeCount > 3 ? (int)shapes[1] : (int)shapes[0],
@@ -626,7 +628,22 @@ osg::Image* OnnxInferencer::convertImage(osg::Image* img0, DataType type, const 
     img->allocateImage(img0->s(), img0->t(), 1, pixelFmt, dataType);
     img->setInternalTextureFormat(internalFmt);
     for (int y = 0; y < img0->t(); ++y) for (int x = 0; x < img0->s(); ++x)
-        { osg::Vec4 color = img0->getColor(x, y); img->setColor(color, x, y); }
+    {
+        osg::Vec4 color = img0->getColor(x, y);
+        if (mean != NULL && std != NULL && dataType == GL_FLOAT)
+        {
+            if (channels == 1 && std[0] != 0.0f)
+                color[0] = (color[0] - mean[0]) / std[0];
+            else if (channels >= 3)
+            {
+                float c[3] = { asBGR ? color[2] : color[0], color[1], asBGR ? color[0] : color[2] };
+                for (int i = 0; i < 3; ++i)
+                    if (std[i] != 0.0f) c[i] = (c[i] - mean[i]) / std[i];
+                color[0] = asBGR ? c[2] : c[0]; color[1] = c[1]; color[2] = asBGR ? c[0] : c[2];
+            }
+        }
+        img->setColor(color, x, y);
+    }
 
     if (w > 0 && h > 0 && (img->s() != w || img->t() != h)) img->scaleImage(w, h, 1);
     else if (w > 0 && img->s() != w) img->scaleImage(w, img->t(), 1);

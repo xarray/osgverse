@@ -3,7 +3,10 @@
 #include <osg/Texture2D>
 #include <osg/MatrixTransform>
 #include <osg/GraphicsContext>
+#include <osg/Program>
+#include <osg/Shader>
 #include <osg/State>
+#include <osg/Uniform>
 #include <osgDB/ReadFile>
 #include <osgDB/WriteFile>
 #include <osgDB/ConvertUTF>
@@ -179,11 +182,15 @@ int main(int argc, char** argv)
         osg::ref_ptr<osgVerse::GpuResourceReaderBase> reader;
         std::string inputName;
         osgVerse::OnnxInferencer::FinishedCallback callback;
+        const float* mean; const float* std;
         int width, height;
-        GpuTextureInputData() : width(0), height(0) {}
+        bool asBGR, flipY;
+        GpuTextureInputData() : mean(NULL), std(NULL), width(0), height(0), asBGR(true), flipY(false) {}
     } gpuInput;
     auto setupGpuTextureInput = [&](osg::Image* image, const std::string& inName,
-                                    osgVerse::OnnxInferencer::FinishedCallback callback) -> bool
+                                    osgVerse::OnnxInferencer::FinishedCallback callback,
+                                    bool asBGR = true, const float* mean = NULL, const float* std = NULL,
+                                    bool flipY = false) -> bool
     {
         if (!image || !image->valid())
         {
@@ -207,6 +214,7 @@ int main(int argc, char** argv)
         gpuInput.texture->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR);
         gpuInput.texture->setFilter(osg::Texture::MAG_FILTER, osg::Texture::LINEAR);
         gpuInput.inputName = inName; gpuInput.callback = callback;
+        gpuInput.asBGR = asBGR; gpuInput.mean = mean; gpuInput.std = std; gpuInput.flipY = flipY;
         gpuInput.width = image->s(); gpuInput.height = image->t();
 
         // Render the ExternalTexture2D once so its TextureObject (GL id) is created
@@ -349,37 +357,81 @@ int main(int argc, char** argv)
         if (!arguments.read("--resize", imgW, imgH)) osgVerse::DepthEstimator::findClosestImageSize(imgW, imgH, 14);
         if (imgW != image->s() || imgH != image->t()) image->scaleImage(imgW, imgH, 1);
         std::cout << "Input image size (optimized): " << imgW << "x" << imgH << "\n";
-        osgVerse::OnnxInferencer::FinishedCallback finished = [imgW, imgH, &foreground, &inferencer, saveDepth, depthFile]
+
+        static const float depthMean[3] = { 0.485f, 0.456f, 0.406f };
+        static const float depthStd[3] = { 0.229f, 0.224f, 0.225f };
+        static const char* depthVertSrc =
+            "#version 120\n"
+            "varying vec2 uv;\n"
+            "void main() { uv = gl_MultiTexCoord0.st; gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex; }\n";
+        static const char* depthFragSrc =
+            "#version 120\n"
+            "uniform sampler2D depthTexture;\n"
+            "uniform float depthScale;\n"
+            "uniform float depthBias;\n"
+            "varying vec2 uv;\n"
+            "void main() { float d = texture2D(depthTexture, uv).r;\n"
+            "  gl_FragColor = vec4(vec3(clamp(d * depthScale + depthBias, 0.0, 1.0)), 1.0); }\n";
+        osg::ref_ptr<osg::Program> depthProgram = new osg::Program;
+        depthProgram->addShader(new osg::Shader(osg::Shader::VERTEX, depthVertSrc));
+        depthProgram->addShader(new osg::Shader(osg::Shader::FRAGMENT, depthFragSrc));
+        osg::ref_ptr<osg::Uniform> depthScale = new osg::Uniform("depthScale", 1.0f);
+        osg::ref_ptr<osg::Uniform> depthBias = new osg::Uniform("depthBias", 0.0f);
+        osg::StateSet* fgState = foreground->getOrCreateStateSet();
+        fgState->setAttributeAndModes(depthProgram.get(), osg::StateAttribute::ON);
+        fgState->addUniform(depthScale.get()); fgState->addUniform(depthBias.get());
+
+        osgVerse::OnnxInferencer::FinishedCallback finished =
+            [imgW, imgH, &foreground, &inferencer, saveDepth, depthFile, depthScale, depthBias]
             (size_t numOutputs, bool success)
         {
             if (!success) std::cout << "Failed to run task\n"; else std::cout << "Results (outputs = " << numOutputs;
             std::vector<float> values; inferencer->getOutput(values); std::cout << ", size0 = " << values.size() << ")\n";
-
-            osg::ref_ptr<osg::Image> depth = new osg::Image;
-            depth->allocateImage(imgW, imgH, 1, GL_LUMINANCE, GL_UNSIGNED_BYTE);
-            depth->setInternalTextureFormat(GL_LUMINANCE8);
-            foreground->getOrCreateStateSet()->setTextureAttributeAndModes(0, osgVerse::createTexture2D(depth.get()));
+            if (values.empty()) return;
 
             std::vector<float>::iterator it0 = std::min_element(values.begin(), values.end());
             std::vector<float>::iterator it1 = std::max_element(values.begin(), values.end());
-            float minV = *it0, range = (*it1 - *it0); unsigned char* ptr = depth->data();
+            float minV = *it0, range = (*it1 - *it0);
             std::cout << "Depth raw range: [" << minV << ", " << *it1 << "]\n";
-            for (size_t i = 0; i < values.size(); ++i) *(ptr + i) = (unsigned char)((values[i] - minV) * 255.0f / range);
+            if (range > 1e-6f) { depthScale->set(1.0f / range); depthBias->set(-minV / range); }
+
+            // Keep raw depth in a float texture; the display shader normalizes it on GPU
+            size_t pixels = (size_t)imgW * imgH, count = osg::minimum(values.size(), pixels);
+            osg::ref_ptr<osg::Image> depth = new osg::Image;
+            depth->allocateImage(imgW, imgH, 1, GL_RED, GL_FLOAT);
+            depth->setInternalTextureFormat(GL_R32F);
+            memset(depth->data(), 0, pixels * sizeof(float));
+            memcpy(depth->data(), values.data(), count * sizeof(float));
+            osg::ref_ptr<osg::Texture2D> depthTex = new osg::Texture2D;
+            depthTex->setFilter(osg::Texture2D::MIN_FILTER, osg::Texture2D::LINEAR);
+            depthTex->setFilter(osg::Texture2D::MAG_FILTER, osg::Texture2D::LINEAR);
+            depthTex->setWrap(osg::Texture2D::WRAP_S, osg::Texture2D::CLAMP_TO_EDGE);
+            depthTex->setWrap(osg::Texture2D::WRAP_T, osg::Texture2D::CLAMP_TO_EDGE);
+            depthTex->setImage(depth.get());
+            foreground->getOrCreateStateSet()->setTextureAttributeAndModes(0, depthTex.get(), osg::StateAttribute::ON);
+
             if (saveDepth)
             {
+                osg::ref_ptr<osg::Image> depth8 = new osg::Image;
+                depth8->allocateImage(imgW, imgH, 1, GL_LUMINANCE, GL_UNSIGNED_BYTE);
+                depth8->setInternalTextureFormat(GL_LUMINANCE8);
+                unsigned char* ptr = depth8->data();
+                for (size_t i = 0; i < count; ++i)
+                    ptr[i] = (unsigned char)((values[i] - minV) * 255.0f / range);
                 // PNG writer treats data row 0 as the bottom row, while model output row 0 is the image top
-                osg::ref_ptr<osg::Image> flipped = new osg::Image(*depth, osg::CopyOp::DEEP_COPY_ALL);
+                osg::ref_ptr<osg::Image> flipped = new osg::Image(*depth8, osg::CopyOp::DEEP_COPY_ALL);
                 flipped->flipVertical(); osgDB::writeImageFile(*flipped, depthFile);
             }
         };
         if (gpuTextureMode)
         {
-            if (!setupGpuTextureInput(image.get(), inputName, finished)) return 1;
+            if (!setupGpuTextureInput(image.get(), inputName, finished, false, depthMean, depthStd)) return 1;
         }
         else
         {
             image = osgVerse::OnnxInferencer::convertImage(
-                image.get(), inferencer->getModelDataType(true, inputName), inferencer->getModelShapes(true, inputName));
+                image.get(), inferencer->getModelDataType(true, inputName), inferencer->getModelShapes(true, inputName),
+                osgVerse::OnnxInferencer::ImageNCHW, false, depthMean, depthStd);
             inferencer->addInput(std::vector<osg::Image*>{ image.get() }, inputName);
             std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
             inferencer->run(finished);
@@ -444,7 +496,8 @@ int main(int argc, char** argv)
             {
                 std::cout << "GPU texture input: TextureObject id = " << textureId
                           << " (" << gpuInput.width << "x" << gpuInput.height << ")\n";
-                if (inferencer->addTextureInput(textureId, gpuInput.width, gpuInput.height, gpuInput.inputName))
+                if (inferencer->addTextureInput(textureId, gpuInput.width, gpuInput.height, gpuInput.inputName,
+                                                0, gpuInput.asBGR, gpuInput.mean, gpuInput.std, gpuInput.flipY))
                 {
                     std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
                     inferencer->run(gpuInput.callback);

@@ -21,14 +21,17 @@ using namespace osgVerse;
 namespace
 {
     __global__ void verseGLTextureToTensorKernel(const uchar4* src, int srcW, int srcH, void* dst, int channels,
-                                                 int dstW, int dstH, int nhwc, int asBGR, int outputType)
+                                                 int dstW, int dstH, int nhwc, int asBGR, int outputType,
+                                                 int flipY, int useNorm,
+                                                 float m0, float m1, float m2, float s0, float s1, float s2)
     {
         int x = blockIdx.x * blockDim.x + threadIdx.x;
         int y = blockIdx.y * blockDim.y + threadIdx.y;
         if (x >= dstW || y >= dstH) return;
 
         float fx = ((float)x + 0.5f) * (float)srcW / (float)dstW - 0.5f;
-        float fy = ((float)y + 0.5f) * (float)srcH / (float)dstH - 0.5f;
+        int sy = flipY ? (dstH - 1 - y) : y;
+        float fy = ((float)sy + 0.5f) * (float)srcH / (float)dstH - 0.5f;
         int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
         float tx = fx - (float)x0, ty = fy - (float)y0;
         float p[2][2][4];
@@ -67,11 +70,18 @@ namespace
 
         long long pixel = (long long)y * dstW + x;
         long long plane = (long long)dstW * dstH;
+        float means[3] = { m0, m1, m2 }, stds[3] = { s0, s1, s2 };
         for (int ch = 0; ch < channels; ++ch)
         {
             long long idx = nhwc ? (pixel * channels + ch) : (ch * plane + pixel);
-            float value = (outputType == 1) ? (out[ch] / 255.0f) : out[ch];
-            if (outputType == 1) ((float*)dst)[idx] = value;
+            float value = out[ch];
+            if (outputType == 1)
+            {
+                value /= 255.0f;
+                if (useNorm && ch < 3 && stds[ch] != 0.0f)
+                    value = (value - means[ch]) / stds[ch];
+                ((float*)dst)[idx] = value;
+            }
             else
             {
                 int iv = (int)(value + 0.5f);
@@ -84,7 +94,8 @@ namespace
 
 CUdeviceptr CudaAlgorithm::convertGLTextureToTensor(unsigned int textureId, int srcWidth, int srcHeight,
                                                     int channels, int dstWidth, int dstHeight,
-                                                    bool nhwc, int outputType, bool asBGR, size_t* outBytes)
+                                                    bool nhwc, int outputType, bool asBGR, size_t* outBytes,
+                                                    const float* mean, const float* std, bool flipY)
 {
     if (outBytes) *outBytes = 0;
     if (textureId == 0 || srcWidth <= 0 || srcHeight <= 0 || channels < 1 || channels > 4
@@ -130,11 +141,18 @@ CUdeviceptr CudaAlgorithm::convertGLTextureToTensor(unsigned int textureId, int 
         result = cuMemAlloc(&dstPtr, dstBytes);
     if (result == CUDA_SUCCESS && dstPtr != 0)
     {
+        bool useNorm = (outputType == 1 && mean != NULL && std != NULL);
+        float m[3] = { 0.0f, 0.0f, 0.0f }, s[3] = { 1.0f, 1.0f, 1.0f };
+        if (useNorm)
+        {
+            for (int i = 0; i < 3; ++i) { m[i] = mean[i]; s[i] = std[i]; }
+        }
         dim3 block(16, 16);
         dim3 grid((dstWidth + 15) / 16, (dstHeight + 15) / 16);
         verseGLTextureToTensorKernel<<<grid, block>>>(
             (const uchar4*)srcPtr, srcWidth, srcHeight, (void*)dstPtr, channels,
-            dstWidth, dstHeight, nhwc ? 1 : 0, asBGR ? 1 : 0, outputType);
+            dstWidth, dstHeight, nhwc ? 1 : 0, asBGR ? 1 : 0, outputType,
+            flipY ? 1 : 0, useNorm ? 1 : 0, m[0], m[1], m[2], s[0], s[1], s[2]);
         result = cuCtxSynchronize();
     }
     if (srcPtr != 0) cuMemFree(srcPtr);

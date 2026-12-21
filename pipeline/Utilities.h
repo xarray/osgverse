@@ -61,11 +61,15 @@ namespace osgVerse
             The GL texture is registered with CUDA graphics interop, copied to a device
             buffer, and converted (resized / channel-reordered / normalized) by a device
             kernel. The returned pointer is allocated with cuMemAlloc and must be released
-            with freeDeviceMemory(). outputType: 0 = unsigned char, 1 = float (normalized to [0, 1]). */
+            with freeDeviceMemory(). outputType: 0 = unsigned char, 1 = float (normalized to [0, 1]).
+            For float output, optional mean/std (3 values in model channel order) apply per-channel
+            (x / 255 - mean) / std; flipY flips the source texture vertically (GL bottom-up to top-down). */
         static CUdeviceptr convertGLTextureToTensor(unsigned int textureId, int srcWidth, int srcHeight,
                                                    int channels, int dstWidth, int dstHeight,
                                                    bool nhwc, int outputType, bool asBGR,
-                                                   size_t* outBytes = NULL);
+                                                   size_t* outBytes = NULL,
+                                                   const float* mean = NULL, const float* std = NULL,
+                                                   bool flipY = false);
         static void freeDeviceMemory(CUdeviceptr ptr);
 
         class TextureResource : public osg::Referenced

@@ -40,9 +40,12 @@ namespace osgVerse
 
         /** Add a CUDA execution-provider input directly from an OpenGL texture object id.
             The current GL context must own `textureId`, and its storage should be RGBA8.
-            The texture is converted to the model's input shape/channels/layout on GPU. */
+            The texture is converted to the model's input shape/channels/layout on GPU.
+            Optional mean/std (3 values in model channel order) apply (x/255 - mean)/std, and
+            flipY flips the source texture vertically (GL bottom-up to top-down). */
         bool addTextureInput(unsigned int textureId, int width, int height, const std::string& inName,
-                             int gpuID = 0, bool asBGR = true);
+                             int gpuID = 0, bool asBGR = true, const float* mean = NULL,
+                             const float* std = NULL, bool flipY = false);
 
         bool run(FinishedCallback cb = NULL);
         bool getOutput(std::vector<float>& values, unsigned int index = 0) const;
@@ -54,7 +57,8 @@ namespace osgVerse
         bool getOutput(std::vector<int>& values, unsigned int index = 0) const;
 
         static osg::Image* convertImage(osg::Image* in, DataType type, const std::vector<int64_t>& shapes,
-                                        DataLayout layout = ImageNCHW, bool asBGR = true);
+                                        DataLayout layout = ImageNCHW, bool asBGR = true,
+                                        const float* mean = NULL, const float* std = NULL);
         static std::vector<float> computeSoftmax(const std::vector<float>& logits);
 
     protected:
