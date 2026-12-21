@@ -207,6 +207,7 @@ SET(LIB_NAME osgdb_verse_bim)
 SET(LIBRARY_FILES
     ReaderWriterBIM.cpp
     FragmentsInstancing.cpp FragmentsInstancing.h
+    FragmentsGpuDriven.cpp FragmentsGpuDriven.h
     ${BIM_READER_SOURCES}
 )
 

@@ -125,6 +125,14 @@ IF(NOT VERSE_USE_EXTERNAL_GLES)
     NEW_TEST(osgVerse_Test_Volume_Rendering misc/volume_rendering_test.cpp)
     NEW_TEST(osgVerse_Test_Auto_LOD misc/auto_lod_test.cpp)
     NEW_TEST(osgVerse_Test_Nanite misc/nanite_test.cpp)  # Cluster LOD (nanite-like) DAG baking and visualizing
+    IF(EXISTS "${CMAKE_SOURCE_DIR}/helpers/bim_reader/include/bim/BimScene.h")
+        NEW_EXAMPLE(osgVerse_Test_Fragments_Instancing fragments_instancing_example.cpp)  # Forward-only Fragments instancing (A/B) benchmark example
+        TARGET_INCLUDE_DIRECTORIES(osgVerse_Test_Fragments_Instancing PRIVATE
+            ${CMAKE_SOURCE_DIR}/helpers/bim_reader/include)
+        IF(TARGET osgdb_verse_bim)
+            ADD_DEPENDENCIES(osgVerse_Test_Fragments_Instancing osgdb_verse_bim)
+        ENDIF()
+    ENDIF()
     NEW_TEST(osgVerse_Test_Sky_Box misc/sky_box_test.cpp)
     NEW_TEST(osgVerse_Test_Swig_Interface misc/swig_interface_test.cpp)
     NEW_TEST(osgVerse_Test_Python_Server misc/python_server_test.cpp)

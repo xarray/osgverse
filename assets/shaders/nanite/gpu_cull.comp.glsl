@@ -44,15 +44,17 @@ void main()
     float radius = cb.w;
     if (visible && uFrustumCulling != 0)
     {
-        // Gribb-Hartmann frustum planes from the clip-space matrix
-        vec4 row0 = vec4(uViewProjection[0][0], uViewProjection[1][0],
-                         uViewProjection[2][0], uViewProjection[3][0]);
-        vec4 row1 = vec4(uViewProjection[0][1], uViewProjection[1][1],
-                         uViewProjection[2][1], uViewProjection[3][1]);
-        vec4 row2 = vec4(uViewProjection[0][2], uViewProjection[1][2],
-                         uViewProjection[2][2], uViewProjection[3][2]);
-        vec4 row3 = vec4(uViewProjection[0][3], uViewProjection[1][3],
-                         uViewProjection[2][3], uViewProjection[3][3]);
+        // Gribb-Hartmann frustum planes from the clip-space matrix. The uniform is an
+        // OSG row-major matrix uploaded with transpose=GL_FALSE: the GLSL column vectors
+        // uViewProjection[i] hold the plane vectors for clip component i.
+        vec4 row0 = vec4(uViewProjection[0][0], uViewProjection[0][1],
+                         uViewProjection[0][2], uViewProjection[0][3]);
+        vec4 row1 = vec4(uViewProjection[1][0], uViewProjection[1][1],
+                         uViewProjection[1][2], uViewProjection[1][3]);
+        vec4 row2 = vec4(uViewProjection[2][0], uViewProjection[2][1],
+                         uViewProjection[2][2], uViewProjection[2][3]);
+        vec4 row3 = vec4(uViewProjection[3][0], uViewProjection[3][1],
+                         uViewProjection[3][2], uViewProjection[3][3]);
         vec4 planes[6];
         planes[0] = row3 + row0;
         planes[1] = row3 - row0;

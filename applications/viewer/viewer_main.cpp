@@ -38,8 +38,8 @@ USE_VERSE_WRAPPERS()
 class SetPipelineHandler : public osgGA::GUIEventHandler
 {
 public:
-    SetPipelineHandler(osgVerse::Pipeline* p, osgVerse::LightDrawable* l)
-        : _pipeline(p), _mainLight(l) {}
+    SetPipelineHandler(osgVerse::Pipeline* p, osgVerse::LightDrawable* l, bool instancing)
+        : _pipeline(p), _mainLight(l), _enableInstancing(instancing) {}
 
     virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter& aa)
     {
@@ -53,6 +53,7 @@ public:
                 _pipeline->clearStagesFromView(view);
 
                 osgVerse::StandardPipelineParameters params(SHADER_DIR, SKYBOX_DIR + "barcelona.hdr");
+                params.enableInstancing = _enableInstancing;
                 setupStandardPipeline(_pipeline.get(), view, params);
 
                 osgVerse::LightModule* light = static_cast<osgVerse::LightModule*>(_pipeline->getModule("Light"));
@@ -71,6 +72,7 @@ public:
 protected:
     osg::observer_ptr<osgVerse::Pipeline> _pipeline;
     osg::observer_ptr<osgVerse::LightDrawable> _mainLight;
+    bool _enableInstancing;
 };
 
 class MyViewer : public osgViewer::Viewer
@@ -172,6 +174,9 @@ int main(int argc, char** argv)
     if (arguments.read("--no-tangent")) initFlags &= ~osgVerse::TangentCreation;
     if (arguments.read("--optimize")) initFlags |= osgVerse::ClassicOptimizing;
     bool noSky = arguments.read("--no-sky");  // draw without the skybox / deferred sky
+    // --enable-instancing: enable EXT_mesh_gpu_instancing style attributes in the pipeline and
+    // let the BIM/Fragments reader merge repeated prototypes into instanced batches
+    bool enableInstancing = arguments.read("--enable-instancing");
     float homeX = 0.0f, homeY = 0.0f, homeZ = 0.0f, homeRadius = 0.0f;
     bool hasHome = arguments.read("--home", homeX, homeY, homeZ, homeRadius) &&
                    homeRadius > 0.0f;
@@ -191,6 +196,13 @@ int main(int argc, char** argv)
     bool photoMode = arguments.read("--photogrammetry");
     bool sharedTextures = arguments.read("--shared-textures") || photoMode;
     while (arguments.read("-O", optString)) optAll += optString + " ";
+    if (enableInstancing)
+    {
+        osgVerse::Pipeline::setInstancingEnabled(true);
+        if (optAll.find("FragmentsInstancing") == std::string::npos)
+            optAll += "FragmentsInstancing=1 ";
+        OSG_NOTICE << "[Viewer] GPU instancing enabled" << std::endl;
+    }
 
     osg::ref_ptr<osgDB::Options> options = optAll.empty() ? NULL : new osgDB::Options(optAll);
     if (pagingStats)
@@ -293,7 +305,7 @@ int main(int argc, char** argv)
 
     // Realize the viewer
     MyViewer viewer(pipeline.get());
-    viewer.addEventHandler(new SetPipelineHandler(pipeline.get(), light0.get()));
+    viewer.addEventHandler(new SetPipelineHandler(pipeline.get(), light0.get(), enableInstancing));
     viewer.addEventHandler(new osgViewer::StatsHandler);
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getOrCreateStateSet()));
@@ -431,6 +443,7 @@ int main(int argc, char** argv)
     params.addUserInputStage("Forward", CUSTOM_INPUT_MASK,
                              osgVerse::StandardPipelineParameters::BEFORE_FINAL_STAGE);
     
+    params.enableInstancing = enableInstancing;
     if (arguments.read("--no-ssao")) params.enableAO = false;
     if (arguments.read("--no-ssgi")) params.enableGI = false;
     if (arguments.read("--no-posteffects")) params.enablePostEffects = false;

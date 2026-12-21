@@ -107,6 +107,7 @@ struct BatchItem
     osg::StateSet* materialState;
     MaterialSignature material;
     std::vector<osg::Matrixd> matrices;
+    std::vector<osg::Matrixd> worldMatrices;
     std::vector<osg::ref_ptr<osg::MatrixTransform>> parts;
 };
 
@@ -115,6 +116,13 @@ static unsigned int floatBits(float value)
     unsigned int bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
     return bits;
+}
+
+static float bitsToFloat(unsigned int bits)
+{
+    float value = 0.0f;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
 }
 
 static MaterialSignature materialSignature(const osg::StateSet* ss)
@@ -249,6 +257,7 @@ protected:
 
             const osg::Matrixd partWorld = part->getMatrix() * parentWorld;
             it->second.matrices.push_back(partWorld * inverseHolder);
+            it->second.worldMatrices.push_back(partWorld);
             it->second.parts.push_back(part);
         }
     }
@@ -419,6 +428,38 @@ FragmentsInstancingStats buildFragmentsInstancingLayer(osg::Group* root, bool ve
                  << stats.drawCallsBefore << " -> " << stats.drawCallsAfter << ")" << std::endl;
     }
     return stats;
+}
+
+void collectFragmentsBatches(osg::Group* root, std::vector<FragmentsBatchItem>& out, size_t* partCount)
+{
+    out.clear();
+    if (partCount) *partCount = 0;
+    if (!root) return;
+
+    FragmentsInstancingStats stats;
+    BatchCollector collector(stats);
+    collector.collect(root);
+    if (partCount) *partCount = stats.parts;
+
+    std::map<BatchKey, BatchItem>& batches = collector.batches();
+    out.reserve(batches.size());
+    for (std::map<BatchKey, BatchItem>::iterator it = batches.begin(); it != batches.end(); ++it)
+    {
+        BatchItem& source = it->second;
+        const MaterialSignature& sig = source.material;
+        FragmentsBatchItem item;
+        item.geometry = source.geometry;
+        item.holder = source.holder;
+        item.materialState = source.materialState;
+        item.color[0] = bitsToFloat(sig.r); item.color[1] = bitsToFloat(sig.g);
+        item.color[2] = bitsToFloat(sig.b); item.color[3] = bitsToFloat(sig.a);
+        item.doubleSided = sig.doubleSided;
+        item.transparent = sig.transparent;
+        item.matrices.swap(source.matrices);
+        item.worldMatrices.swap(source.worldMatrices);
+        item.parts.swap(source.parts);
+        out.push_back(std::move(item));
+    }
 }
 
 } // namespace bim_plugin

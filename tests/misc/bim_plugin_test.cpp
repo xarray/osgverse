@@ -239,6 +239,36 @@ static void testFragmentsInstancing(osgVerse::Test::Context& ctx)
     osgVerse::Pipeline::setInstancingEnabled(false);
 }
 
+static void testFragmentsGpuDriven(osgVerse::Test::Context& ctx)
+{
+    const std::string file = fixture("sample.frag");
+    osg::ref_ptr<osgDB::Options> opt = new osgDB::Options("FragmentsGpuDriven=1");
+    osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(file, opt.get());
+    ctx.check(node.valid() && extraValue(*node, "fragments.gpuDriven.valid") == "1",
+              "Fragments GPU-driven: builds the GPU layer for sample.frag");
+    if (node.valid())
+    {
+        BimCollector elements; node->accept(elements);
+        const int batches = toInt(extraValue(*node, "fragments.gpuDriven.batches"));
+        const int instances = toInt(extraValue(*node, "fragments.gpuDriven.instances"));
+        const int groups = toInt(extraValue(*node, "fragments.gpuDriven.groups"));
+        const int parts = toInt(extraValue(*node, "fragments.gpuDriven.parts"));
+        const size_t hidden = countHiddenParts(node.get());
+        ctx.check(batches > 0 && instances == 308 && groups > 0,
+                  "Fragments GPU-driven: batches/instances/groups cover the fixture parts");
+        ctx.check(parts > 0 && hidden == (size_t)parts,
+                  "Fragments GPU-driven: merged part nodes are hidden behind the GPU drawables");
+        ctx.check(elements.elements.size() == 93,
+                  "Fragments GPU-driven: semantic element nodes stay in the scene graph");
+    }
+
+    osg::ref_ptr<osgDB::Options> noCull =
+        new osgDB::Options("FragmentsGpuDriven=1 FragmentsGpuCulling=0");
+    osg::ref_ptr<osg::Node> noCullNode = osgDB::readNodeFile(file, noCull.get());
+    ctx.check(noCullNode.valid() && extraValue(*noCullNode, "fragments.gpuDriven.valid") == "1",
+              "Fragments GPU-driven: FragmentsGpuCulling=0 is accepted");
+}
+
 static void testFragmentsWriteAndAutoConvert(osgVerse::Test::Context& ctx)
 {
     const std::string sourceFile = fixture("sample.nwc");
@@ -405,6 +435,7 @@ int main(int argc, char** argv)
 
     testFragmentsOptions(ctx);
     testFragmentsInstancing(ctx);
+    testFragmentsGpuDriven(ctx);
     testFragmentsWriteAndAutoConvert(ctx);
     testNewCadDecoders(ctx);
     testDwgWriterOptions(ctx);

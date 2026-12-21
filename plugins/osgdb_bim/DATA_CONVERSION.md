@@ -106,7 +106,9 @@ osg::ref_ptr<osg::Node> node = osgDB::readNodeFile("model.dwg.verse_bim", opt.ge
 | `FragmentsCellSize=x` | Fragments：cell 分组尺寸（米）；`0` 自动（约 1024 元素/cell），负数禁用分组（默认 0） |
 | `FragmentsCellDistance=x` | Fragments：通过 `osg::LOD` 超过该距离隐藏 cell；`<=0` 始终可见（默认 0） |
 | `FragmentsInstancing=1` | Fragments：把重复原型/材质/同 cell 的 part 合并为带 per-instance TRS 属性的 `osg::Geometry` 实例化批次（默认 0）；需先 `Pipeline::setInstancingEnabled(true)` 并在 `StandardPipelineParameters::enableInstancing` 启用，否则自动回退 A 方案；合并后的语义 part 节点 `NodeMask=0`，写回仍走语义树 |
-| `FragmentsAutoConvert=1` | 读入非 Fragments 的 3D 模型（RVT / NWD / NWC / NWF / IFC 等，要求场景含三角面且非 2D 平面图）后，先写出 zlib 压缩的 `.frag` 缓存（保留原型/实例/材质/属性/空间树），再通过 Fragments 读取器重建场景；因此 `FragmentsCellSize` / `FragmentsCellDistance` / `FragmentsInstancing` 会对转换后的场景生效。缓存按源文件绝对路径 + 大小 + 修改时间 + 读选项哈希命名；命中缓存时直接读 `.frag`。无三角面的纯属性文件或 2D 图纸保持原直读路径。转换或回读失败时自动回退直读场景。`ModelInfo::extra` 写入 `fragments.autoConvert`、`fragments.autoConvert.sourceFormat`、`fragments.autoConvert.sourceFile`、`fragments.autoConvert.cache`（`written` / `hit` / `memory`）与 `fragments.autoConvert.cachePath` |
+| `FragmentsGpuDriven=1` | Fragments：构建 GPU 驱动渲染层（默认 0）：原型合并 VBO/IBO + 每批 20B 间接命令 + 每实例 TRS/包围球 SSBO；compute shader 做视锥/距离裁剪并将可见实例按批紧凑化，写 `DrawElementsIndirectCommand`，每个材质状态组一次 `glMultiDrawElementsIndirect`。**仅前向渲染路径**（自带 raw GL shader，不参与 osgVerse 延迟/阴影管线），需桌面 GL 4.6（`gl_BaseInstance`）；GL 初始化失败时自动恢复被隐藏的 part 节点回退标准场景。距离裁剪读取 `FragmentsCellDistance`（<=0 关闭） |
+| `FragmentsGpuCulling=0` | `FragmentsGpuDriven=1` 时关闭 compute 视锥裁剪（默认 1，仍做距离裁剪与紧凑化；调试/对比用） |
+| `FragmentsAutoConvert=1` | 读入非 Fragments 的 3D 模型（RVT / NWD / NWC / NWF / IFC 等，要求场景含三角面且非 2D 平面图）后，先写出 zlib 压缩的 `.frag` 缓存（保留原型/实例/材质/属性/空间树），再通过 Fragments 读取器重建场景；因此 `FragmentsCellSize` / `FragmentsCellDistance` / `FragmentsInstancing` 会对转换后的场景生效。缓存按源文件绝对路径 + 大小 + 修改时间 + 读选项哈希命名；命中缓存时直接读 `.frag`。无三角面的纯属性文件或 2D 图纸保持原直读路径；含几何元素比例低于 10% 的源场景（如 RVT 仅解码出极少量几何）也会跳过自动转换，避免生成巨大的纯语义缓存。转换或回读失败时自动回退直读场景。`ModelInfo::extra` 写入 `fragments.autoConvert`、`fragments.autoConvert.sourceFormat`、`fragments.autoConvert.sourceFile`、`fragments.autoConvert.cache`（`written` / `hit` / `memory`）与 `fragments.autoConvert.cachePath` |
 | `FragmentsCacheDir=dir` | `FragmentsAutoConvert` 的缓存目录；默认 `<系统临时目录>/osgverse_frag_cache` |
 | `MetadataJson=0` | 不给元素附加 `MetadataJSON` 用户值（默认 1） |
 | `STREAM_FILENAME=name.ext` | 流式读取时提供文件名提示（格式识别 / NWF 兄弟模型解析） |
@@ -328,12 +330,14 @@ osgDB::writeNodeFile(*node, "out.frag.verse_bim");  // That Open Fragments（zli
   自行清理 Scene 节点上的 PropertySetObject）。
 - **SKP 读取**：支持 SketchUp 2021+ VFF 容器（版本 21+）；经典 pre-2021（SketchUp 3–2020，
   MFC CArchive）容器会以 `skp.legacy` 诊断明确拒绝。
-- **Fragments（`.frag`）写出**：三角网格按共面三角形重组为 Shell 平面内外轮廓与孔洞，非流形平面组自动退化为
-  逐三角形 profile（读取器对 3 点 profile 走三角形快速路径）；相同网格原型去重为共享 Representation；刚体
-  （旋转 + 平移）变换写入 `local_transforms`，含缩放/错切/镜像的变换会烘焙进独立原型；材质按 RGBA + 双面去重；
+- **Fragments（`.frag`）写出**：通过共享边的共面三角形连通分量重组为 Shell 平面内外轮廓与孔洞，边界非流形
+  （分叉/自交）时自动退化为逐三角形 profile（读取器对 3 点 profile 走三角形快速路径）；相同网格原型去重为共享
+  Representation；刚体（旋转 + 平移）变换写入 `local_transforms`；含缩放/错切/镜像的变换只把 3×3 线性部分烘焙进
+  独立原型，平移保留在 double 精度的 Transform 位置中（大坐标/地理参考模型不丢精度）；材质按 RGBA + 双面去重；
   GUID、类别、属性（含类型与单位）、关系与空间树（含 kind/name/guid/elevation 与 `ContainedInStructure` 归属）
-  均可往返。Fragments 只有三角壳，线/点图元、文字标注与无三角面元素会被跳过并产生告警诊断；大型网格超过
-  65535 点时自动使用 `big_profiles` / `big_holes`。
+  均可往返。无三角几何的元素会作为 semantic-only item 保留（`__BIM::kind` 标记），属性/父级空间节点不丢失；
+  Fragments 只有三角壳，线/点图元与文字标注仍会被跳过并产生告警诊断；大型网格超过 65535 点时自动使用
+  `big_profiles` / `big_holes`。
 
 ### 6.3 `FeatureCollection` → DXF / DWG
 
@@ -399,6 +403,35 @@ osg::ref_ptr<osg::Node> instanced = osgDB::readNodeFile("model.rvt", opt2.get())
 源场景无三角面（例如仅属性的 RVT 样例、2D DWG/DXF）不会触发转换，仍走原直读路径；流式读取
 （`readNode(std::istream&)` + `STREAM_FILENAME`）在内存中完成转换，不写缓存。
 
+### 6.7 实例化渲染测试
+
+Viewer 新增 `--enable-instancing`：在读取场景前打开 `Pipeline::setInstancingEnabled(true)`、把
+`StandardPipelineParameters::enableInstancing` 置为 true，并自动为 BIM/Fragments 读取附加
+`FragmentsInstancing=1`（可用 `-O FragmentsInstancing=0` 覆盖）。
+
+```bash
+# 完整后处理管线 + GPU 实例化批次
+osgVerse_Viewer model.frag --enable-instancing --agent --agent-frames 30 --agent-output /tmp/inst
+
+# 无后处理管线的前向渲染对比（A 方案 / B 方案 / GPU 驱动），--frames N 输出平均 FPS
+osgVerse_Test_Fragments_Instancing model.frag --frames 60
+osgVerse_Test_Fragments_Instancing model.frag --no-instancing --frames 60
+osgVerse_Test_Fragments_Instancing model.frag --gpu-driven --frames 60
+```
+
+独立示例 `osgVerse_Test_Fragments_Instancing` 只使用标准 `osgViewer::Viewer` + 简单前向 shader
+（无 GBuffer/阴影/后处理），会打印读取耗时、drawable/draw call/instance/triangle 数量与平均帧率；
+支持 `--cell-size` / `--cell-distance` / `--size W H` / `--frames N` / `--warmup N` /
+`--eye X Y Z --center X Y Z [--up X Y Z]`（固定 A/B 对比相机）与 `--agent*` 截图。
+`--gpu-driven` 走 `FragmentsGpuDriven=1` 的 GPU 调度路径（`--no-culling` 关闭 compute 视锥裁剪）。
+
+GPU 驱动路径实测（无后处理前向渲染、固定相机、关闭 vsync、Debug 构建）：`synthetic_large_grid.frag`
+（41,472 parts / 3 原型）A 8.93 fps → B 107.21 fps → GPU 139.55 fps（draw call 41,472 → 300 → 1）；
+`qibao_structure.frag` A 29.0 fps / B 32.1 fps / GPU ≈1531 fps（1 个状态组 MDI）；`qibao_mep.frag`
+A 20.0 fps / B 17.9 fps / GPU ≈762 fps；固定相机截图与 A 方案的几何覆盖掩码差异为 0（颜色按材质色而非
+测试 shader 的统一灰色）。GPU 路径目前限制：仅前向渲染（延迟/阴影管线集成待做）、需 GL 4.6、
+按实例而非 cell 做距离裁剪边界与 `osg::LOD` 略有差异、GPU 可见统计回读未实现。
+
 ## 7. 已知限制与注意事项
 
 1. **DWG 读写**：读取支持 pre-R13、R13–R2000 与 R2007+ 容器，R13（AC1012）及更早版本按 pre-R2000 布局解析；写出默认 R12（AC1009），可通过 `DwgVersion=R2000` / `R2004` 选择 AC1015 / AC1018；R2007+ 写回仍不支持。
@@ -414,9 +447,10 @@ osg::ref_ptr<osg::Node> instanced = osgDB::readNodeFile("model.rvt", opt2.get())
    `FORWARD_SCENE_MASK`；未设置 `PipelineMask` 的节点会被当作 forward 处理，
    3D BIM 模型务必显式设为 `DEFERRED_SCENE_MASK | SHADOW_CASTER_MASK`。
 9. **SketchUp SKP**：仅支持 VFF 2021+ 容器（读/写）；经典 pre-2021 MFC 容器明确报 `skp.legacy`；纹理/UV、场景页、尺寸/曲线、引导线/剖面未完整搬运。
-10. **Fragments 写出 / 自动转换**：只写三角壳（线/点/文字跳过并告警）；非刚体 part 矩阵会烘焙为独立原型；
-    缓存文件名包含源文件大小、mtime 与源读取选项哈希，源文件或选项变化会自动生成新缓存（旧缓存不自动清理）；
-    传入 `FragmentsAutoConvert=1` 时只有含三角面的非 2D 场景才会转换，否则保留直读结果。
+10. **Fragments 写出 / 自动转换**：只写三角壳（线/点/文字跳过并告警），无三角几何的元素以 semantic-only item
+    保留语义；含缩放/错切的 part 线性部分烘焙进原型、平移保留 double 精度；缓存文件名包含源文件大小、mtime 与
+    源读取选项哈希，源文件或选项变化会自动生成新缓存（旧缓存不自动清理）；传入 `FragmentsAutoConvert=1` 时只有
+    含三角面的非 2D 且几何元素占比 ≥10% 的场景才会转换，否则保留直读结果。
 
 ## 8. 参考
 

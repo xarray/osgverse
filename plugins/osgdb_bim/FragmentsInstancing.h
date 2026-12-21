@@ -1,8 +1,13 @@
 #ifndef OSGDB_BIM_FRAGMENTS_INSTANCING_HPP
 #define OSGDB_BIM_FRAGMENTS_INSTANCING_HPP
 
+#include <osg/Geometry>
 #include <osg/Group>
+#include <osg/Matrix>
+#include <osg/MatrixTransform>
+#include <osg/StateSet>
 #include <cstddef>
+#include <vector>
 
 namespace bim_plugin
 {
@@ -36,6 +41,31 @@ struct FragmentsInstancingStats
     created). Returns valid=false without modifying the scene when instancing
     is not enabled. */
 FragmentsInstancingStats buildFragmentsInstancingLayer(osg::Group* root, bool verbose = true);
+
+/** One collected batch: a prototype geometry shared by one or more part nodes with
+    the same material signature, plus the part transforms relative to the scene root
+    (worldMatrices) and to the cell/root holder (matrices). */
+struct FragmentsBatchItem
+{
+    FragmentsBatchItem()
+        : geometry(NULL), holder(NULL), materialState(NULL), doubleSided(false), transparent(false)
+    { color[0] = color[1] = color[2] = 0.0f; color[3] = 1.0f; }
+
+    osg::Geometry* geometry;
+    osg::Group* holder;
+    osg::StateSet* materialState;
+    float color[4];
+    bool doubleSided;
+    bool transparent;
+    std::vector<osg::Matrixd> matrices;       //!< relative to holder (cell/root)
+    std::vector<osg::Matrixd> worldMatrices;  //!< relative to the scene root
+    std::vector<osg::ref_ptr<osg::MatrixTransform>> parts;
+};
+
+/** Collects the same part/batch information used by buildFragmentsInstancingLayer()
+    without modifying the scene; shared by the A/B and GPU-driven layers. */
+void collectFragmentsBatches(osg::Group* root, std::vector<FragmentsBatchItem>& batches,
+                             size_t* partCount = NULL);
 
 } // namespace bim_plugin
 

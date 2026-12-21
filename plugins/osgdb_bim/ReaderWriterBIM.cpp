@@ -16,6 +16,7 @@
 #include <bim/BimWriter.h>
 
 #include "FragmentsInstancing.h"
+#include "FragmentsGpuDriven.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -99,6 +100,9 @@
 //                        osg::LOD (<=0 = always visible)
 //   FragmentsInstancing=1 : Fragments: build GPU-instanced render batches
 //                        (requires Pipeline instancing enabled, see FragmentsInstancing.h)
+//   FragmentsGpuDriven=1 : Fragments: build the GPU-driven compute-culled indirect
+//                        draw layer (forward rendering, desktop GL 4.6; falls back to
+//                        the standard scene when unavailable)
 //   FragmentsAutoConvert=1 : RVT/NWD/NWC/...: convert the read 3D scene to a
 //                        cached .frag file and read it back through the
 //                        Fragments reader (so FragmentsCellSize /
@@ -314,6 +318,17 @@ bool fragmentsAutoConvertEnabled(const osgDB::Options* options)
 {
     bool enabled = false;
     return getBoolOption(options, "FragmentsAutoConvert", enabled) && enabled;
+}
+
+bool shouldAutoConvertScene(const bim::Scene& scene)
+{
+    const bim::SceneStats& stats = scene.stats();
+    if (stats.triangles == 0 || scene.is2D()) return false;
+    // Avoid turning a mostly geometryless source (e.g. RVT files where only a
+    // tiny fraction of elements has decoded geometry) into a huge metadata-only
+    // .frag; keep the direct scene in that case.
+    if (stats.elements > 0 && stats.elementsWithGeometry * 10 < stats.elements) return false;
+    return true;
 }
 
 std::string sanitizeCacheStem(const std::string& stem)
@@ -1176,6 +1191,10 @@ public:
         supportsOption("FragmentsCellDistance", "Fragments: hide cells beyond this distance via osg::LOD (<=0 = always visible)");
         supportsOption("FragmentsInstancing", "Fragments: build GPU-instanced render batches "
                                               "(requires Pipeline instancing enabled). Default: 0");
+        supportsOption("FragmentsGpuDriven", "Fragments: build the GPU-driven compute-culled "
+                                             "indirect draw layer (forward rendering, GL 4.6). Default: 0");
+        supportsOption("FragmentsGpuCulling", "FragmentsGpuDriven: frustum-cull instances in the "
+                                              "compute pass. Default: 1");
         supportsOption("FragmentsAutoConvert", "RVT/NWD/NWC/...: auto-convert the read 3D scene to a "
                                                "cached .frag and read it back through the Fragments reader. Default: 0");
         supportsOption("FragmentsCacheDir", "FragmentsAutoConvert: directory for cached .frag files "
@@ -1346,11 +1365,37 @@ protected:
         if (getBoolOption(options, "MetadataJson", value)) withJson = value;
         if (withJson) attachElementMetadata(result.scene);
 
+        // Optional GPU-driven render layer for Fragments: compute culling + per-batch
+        // instance compaction + multi-draw indirect. Forward rendering only; when the
+        // layer cannot be prepared the B-plan instancing layer below is still tried.
+        bool gpuDriven = false, gpuDrivenBuilt = false;
+        if (result.scene.info().format == bim::SourceFormat::Fragments &&
+            getBoolOption(options, "FragmentsGpuDriven", gpuDriven) && gpuDriven)
+        {
+            double maxDistance = 0.0;
+            std::string distText = options ? options->getPluginStringData("FragmentsCellDistance") : std::string();
+            if (!distText.empty()) maxDistance = atof(distText.c_str());
+            bool gpuCulling = true, gpuCullingFlag = false;
+            if (getBoolOption(options, "FragmentsGpuCulling", gpuCullingFlag)) gpuCulling = gpuCullingFlag;
+            bim_plugin::FragmentsGpuDrivenStats stats =
+                bim_plugin::buildFragmentsGpuDrivenLayer(result.scene.root(), maxDistance, gpuCulling, true);
+            result.scene.setExtra("fragments.gpuDriven.valid", stats.valid ? "1" : "0");
+            result.scene.setExtra("fragments.gpuDriven.parts", std::to_string(stats.parts));
+            result.scene.setExtra("fragments.gpuDriven.batches", std::to_string(stats.batches));
+            result.scene.setExtra("fragments.gpuDriven.instances", std::to_string(stats.instances));
+            result.scene.setExtra("fragments.gpuDriven.groups", std::to_string(stats.groups));
+            result.scene.setExtra("fragments.gpuDriven.prototypes", std::to_string(stats.prototypes));
+            result.scene.setExtra("fragments.gpuDriven.vertices", std::to_string(stats.vertices));
+            result.scene.setExtra("fragments.gpuDriven.triangles", std::to_string(stats.triangles));
+            result.scene.setExtra("fragments.gpuDriven.skippedParts", std::to_string(stats.skippedParts));
+            gpuDrivenBuilt = stats.valid;
+        }
+
         // Optional B-plan render layer for Fragments: merge repeated prototype
         // samples into instanced osg::Geometry batches. The semantic tree stays
         // intact and is used by writers/picking; the default path remains A.
         bool instancing = false;
-        if (result.scene.info().format == bim::SourceFormat::Fragments &&
+        if (!gpuDrivenBuilt && result.scene.info().format == bim::SourceFormat::Fragments &&
             getBoolOption(options, "FragmentsInstancing", instancing) && instancing)
         {
             bim_plugin::FragmentsInstancingStats stats =
@@ -1415,8 +1460,13 @@ protected:
             }
 
             if (!readSceneDirect(fileName, options, ro, result)) return false;
-            if (result.scene.stats().triangles > 0 && !result.scene.is2D())
+            if (shouldAutoConvertScene(result.scene))
                 convertSceneToFragments(result, options, fileName, cachePath, haveCachePath);
+            else if (fragmentsAutoConvertEnabled(options))
+                OSG_INFO << "[ReaderWriterBIM] " << fileName
+                         << ": auto-convert skipped (triangles=" << result.scene.stats().triangles
+                         << ", geometry elements=" << result.scene.stats().elementsWithGeometry
+                         << "/" << result.scene.stats().elements << ")" << std::endl;
             return true;
         }
         return readSceneDirect(fileName, options, ro, result);
@@ -1437,7 +1487,7 @@ protected:
         reportDiagnostics(result);
         if (fragmentsAutoConvertEnabled(options)
             && result.scene.info().format != bim::SourceFormat::Fragments
-            && result.scene.stats().triangles > 0 && !result.scene.is2D())
+            && shouldAutoConvertScene(result.scene))
         {
             const std::string sourceFile = source.name.empty() ? std::string("stream") : source.name;
             convertSceneToFragments(result, options, sourceFile, std::string(), false);

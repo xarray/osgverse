@@ -12,6 +12,7 @@
 #include <osg/Polytope>
 #include <osg/Plane>
 #include <osgDB/ReadFile>
+#include <pipeline/GpuDriven.h>
 #include <pipeline/ShaderLibrary.h>
 #include <algorithm>
 #include <cmath>
@@ -90,6 +91,9 @@ typedef osg::GLsync NaniteGLsync;
 
 namespace osgVerse
 {
+    // C++14 requires an out-of-class definition when MAX_INSTANCES is odr-used (std::min)
+    const int NaniteFallbackRenderer::MAX_INSTANCES;
+
     static osg::Vec4 hsvToColor(float h, float s = 0.72f, float v = 0.98f)
     {
         h = h - std::floor(h);
@@ -162,93 +166,6 @@ namespace osgVerse
         // matches the camera currently being rendered (no one-frame lag).
         float viewportHeight;
     };
-
-    static std::string joinNaniteShaderPath(const std::string& dir, const std::string& name)
-    {
-        if (dir.empty()) return name;
-        if (dir[dir.size() - 1] == '/') return dir + name;
-        return dir + "/" + name;
-    }
-
-    static bool readNaniteShaderFile(const std::string& path, std::string& out)
-    {
-        std::ifstream file(path.c_str(), std::ios::in | std::ios::binary);
-        if (!file.is_open()) return false;
-        std::ostringstream ss; ss << file.rdbuf();
-        out = ss.str();
-        return !out.empty();
-    }
-
-    static bool hasNaniteGpuFunctions(osg::GLExtensions* ext)
-    {
-        return ext && ext->glCreateShader && ext->glShaderSource && ext->glCompileShader &&
-               ext->glGetShaderiv && ext->glGetShaderInfoLog && ext->glDeleteShader &&
-               ext->glCreateProgram && ext->glAttachShader && ext->glLinkProgram &&
-               ext->glGetProgramiv && ext->glGetProgramInfoLog && ext->glUseProgram &&
-               ext->glGetUniformLocation && ext->glUniform1i && ext->glUniform1f &&
-               ext->glUniform3fv && ext->glUniform4fv && ext->glUniform1fv &&
-               ext->glUniformMatrix4fv && ext->glGenBuffers && ext->glBindBuffer &&
-               ext->glBufferData && ext->glBufferSubData && ext->glBindBufferBase &&
-               ext->glDispatchCompute && ext->glMemoryBarrier && ext->glMultiDrawElementsIndirect &&
-               ext->glGenVertexArrays && ext->glBindVertexArray && ext->glEnableVertexAttribArray &&
-               ext->glVertexAttribPointer && ext->glMapBufferRange && ext->glUnmapBuffer &&
-               ext->glFenceSync && ext->glClientWaitSync && ext->glDeleteSync;
-    }
-
-    static GLuint compileNaniteShader(osg::GLExtensions* ext, GLenum type,
-                                      const std::string& source, const std::string& name)
-    {
-        GLuint shader = ext->glCreateShader(type);
-        if (shader == 0) return 0;
-        const GLchar* src = source.c_str();
-        ext->glShaderSource(shader, 1, &src, NULL);
-        ext->glCompileShader(shader);
-
-        GLint ok = 0; ext->glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-        if (ok == GL_FALSE)
-        {
-            GLchar log[2048]; GLsizei len = 0;
-            ext->glGetShaderInfoLog(shader, 2048, &len, log);
-            OSG_WARN << "[Nanite] GPU shader compile failed (" << name << "): "
-                     << std::string(log, len > 0 ? size_t(len) : 0) << std::endl;
-            ext->glDeleteShader(shader);
-            return 0;
-        }
-        return shader;
-    }
-
-    static GLuint linkNaniteProgram(osg::GLExtensions* ext,
-                                    const std::vector<std::pair<GLenum, std::string> >& stages,
-                                    const std::string& name)
-    {
-        GLuint program = ext->glCreateProgram();
-        if (program == 0) return 0;
-        std::vector<GLuint> shaders;
-        for (size_t i = 0; i < stages.size(); ++i)
-        {
-            GLuint shader = compileNaniteShader(ext, stages[i].first, stages[i].second, name);
-            if (shader == 0)
-            {
-                for (size_t j = 0; j < shaders.size(); ++j) ext->glDeleteShader(shaders[j]);
-                return 0;
-            }
-            ext->glAttachShader(program, shader);
-            shaders.push_back(shader);
-        }
-
-        ext->glLinkProgram(program);
-        GLint ok = 0; ext->glGetProgramiv(program, GL_LINK_STATUS, &ok);
-        for (size_t j = 0; j < shaders.size(); ++j) ext->glDeleteShader(shaders[j]);
-        if (ok == GL_FALSE)
-        {
-            GLchar log[2048]; GLsizei len = 0;
-            ext->glGetProgramInfoLog(program, 2048, &len, log);
-            OSG_WARN << "[Nanite] GPU program link failed (" << name << "): "
-                     << std::string(log, len > 0 ? size_t(len) : 0) << std::endl;
-            return 0;
-        }
-        return program;
-    }
 
     class NaniteGpuDrawable : public osg::Drawable
     {
@@ -357,7 +274,7 @@ namespace osgVerse
     bool NaniteGpuDrawable::initializeGL(osg::State& state, ContextResources& res) const
     {
         osg::GLExtensions* ext = state.get<osg::GLExtensions>();
-        if (!hasNaniteGpuFunctions(ext))
+        if (!GpuDriven::isSupported(ext))
         {
             _data->failureReason = "OpenGL 4.3+ not available";
             OSG_WARN << "[Nanite] GPU-driven renderer needs OpenGL 4.3+ (compute shaders, "
@@ -366,9 +283,9 @@ namespace osgVerse
         }
 
         std::string vsSrc, fsSrc, csSrc;
-        if (!readNaniteShaderFile(joinNaniteShaderPath(_data->shaderDir, "nanite/gpu.vert.glsl"), vsSrc) ||
-            !readNaniteShaderFile(joinNaniteShaderPath(_data->shaderDir, "nanite/gpu.frag.glsl"), fsSrc) ||
-            !readNaniteShaderFile(joinNaniteShaderPath(_data->shaderDir, "nanite/gpu_cull.comp.glsl"), csSrc))
+        if (!GpuDriven::readShaderFile(GpuDriven::joinPath(_data->shaderDir, "nanite/gpu.vert.glsl"), vsSrc) ||
+            !GpuDriven::readShaderFile(GpuDriven::joinPath(_data->shaderDir, "nanite/gpu.frag.glsl"), fsSrc) ||
+            !GpuDriven::readShaderFile(GpuDriven::joinPath(_data->shaderDir, "nanite/gpu_cull.comp.glsl"), csSrc))
         {
             _data->failureReason = "GPU shaders not found";
             OSG_WARN << "[Nanite] Failed to load GPU-driven shaders under " << _data->shaderDir
@@ -379,11 +296,11 @@ namespace osgVerse
         std::vector<std::pair<GLenum, std::string> > gfxStages;
         gfxStages.push_back(std::make_pair(GLenum(GL_VERTEX_SHADER), vsSrc));
         gfxStages.push_back(std::make_pair(GLenum(GL_FRAGMENT_SHADER), fsSrc));
-        res.graphicsProg = linkNaniteProgram(ext, gfxStages, "nanite gpu graphics");
+        res.graphicsProg = GpuDriven::linkProgram(ext, gfxStages, "nanite gpu graphics");
 
         std::vector<std::pair<GLenum, std::string> > cullStages;
         cullStages.push_back(std::make_pair(GLenum(GL_COMPUTE_SHADER), csSrc));
-        res.computeProg = linkNaniteProgram(ext, cullStages, "nanite gpu cull");
+        res.computeProg = GpuDriven::linkProgram(ext, cullStages, "nanite gpu cull");
         if (!res.graphicsProg || !res.computeProg)
         {
             _data->failureReason = "GPU shader compile/link failed";
@@ -734,21 +651,7 @@ namespace osgVerse
 
     void NaniteFallbackRenderer::requestGpuContext(const char* version)
     {
-#if VERSE_NANITE_GPU_SUPPORTED
-        osg::DisplaySettings* ds = osg::DisplaySettings::instance();
-        if (ds != NULL)
-        {
-            ds->setGLContextVersion(version != NULL ? version : "4.3");
-#if !defined(OSG_GL3_AVAILABLE)
-            // GL2-only OSG builds still use fixed-function states in their pipelines, so a
-            // compatibility profile is required; it still exposes OpenGL 4.3 compute/SSBO
-            // on desktop drivers (same approach as the NIS compute upscaler).
-            ds->setGLContextProfileMask(0x00000002);
-#endif
-        }
-#else
-        (void)version;
-#endif
+        GpuDriven::requestContext(version);
     }
 
     NaniteFallbackRenderer::NaniteFallbackRenderer(
@@ -997,9 +900,9 @@ namespace osgVerse
     bool NaniteFallbackRenderer::loadCpuProgram()
     {
         osg::Shader* vs = osgDB::readShaderFile(
-            osg::Shader::VERTEX, joinNaniteShaderPath(_shaderDir, "nanite/fallback.vert.glsl"));
+            osg::Shader::VERTEX, GpuDriven::joinPath(_shaderDir, "nanite/fallback.vert.glsl"));
         osg::Shader* fs = osgDB::readShaderFile(
-            osg::Shader::FRAGMENT, joinNaniteShaderPath(_shaderDir, "nanite/fallback.frag.glsl"));
+            osg::Shader::FRAGMENT, GpuDriven::joinPath(_shaderDir, "nanite/fallback.frag.glsl"));
         if (!vs || !fs)
         {
             OSG_WARN << "[Nanite] Failed to load fallback shaders under " << _shaderDir
