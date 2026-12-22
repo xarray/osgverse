@@ -14,6 +14,8 @@ SET(LIBRARY_FILES
     PclReadPinPoint.cpp
     PclReadSimple.cpp
     PclReadE57.cpp
+    PclReadPtx.cpp
+    PclReadCopc.cpp
     PclExport.cpp
 )
 

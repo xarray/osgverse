@@ -243,11 +243,16 @@ Document openPcd(const std::string& path, const ReadOptions& options)
     int nx = fieldIndex(fields, "normal_x"), ny = fieldIndex(fields, "normal_y"), nz = fieldIndex(fields, "normal_z");
 
     int colorField = -1;
+    bool colorHasAlpha = false;
     for (size_t f = 0; f < fields.size(); ++f)
     {
         if (fields[f].name != "rgb" && fields[f].name != "rgba") continue;
         if (fields[f].count == 1 && ((fields[f].type == 'F' && fields[f].size == 4) ||
-                                     (fields[f].type == 'U' && fields[f].size == 4))) colorField = (int)f;
+                                     (fields[f].type == 'U' && fields[f].size == 4)))
+        {
+            colorField = (int)f;
+            colorHasAlpha = (fields[f].name == "rgba");
+        }
     }
 
     uint64_t dataStart = (uint64_t)in.tellg();
@@ -352,7 +357,8 @@ Document openPcd(const std::string& path, const ReadOptions& options)
             }
             point.hasColor = true;
             point.color = Color((uint8_t)((bits >> 16) & 0xFF), (uint8_t)((bits >> 8) & 0xFF),
-                                (uint8_t)(bits & 0xFF));
+                                (uint8_t)(bits & 0xFF),
+                                colorHasAlpha ? (uint8_t)((bits >> 24) & 0xFF) : (uint8_t)255);
         }
         if (iField >= 0) { point.hasIntensity = true; point.intensity = (float)values[fields[iField].start]; }
         if (nx >= 0 && ny >= 0 && nz >= 0 && finite(values[fields[nx].start]) &&

@@ -31,16 +31,39 @@ Bounds Document::overallBounds() const
 
 void Document::readAllPoints(std::vector<Point>& result, const ReadOptions& options) const
 {
+    const bool filtered = options.hasBounds || options.hasClassification;
     ReadOptions local(options);
+    if (filtered) local.maxPoints = -1;
+    long long outCount = (long long)result.size();
     for (size_t i = 0; i < scans.size(); ++i)
     {
         if (local.maxPoints >= 0)
         {
-            long long remaining = local.maxPoints - (long long)result.size();
+            long long remaining = local.maxPoints - outCount;
             if (remaining <= 0) break;
             local.maxPoints = remaining;
         }
+        size_t before = result.size();
         scans[i]->readPoints(result, local);
+        if (!filtered)
+        {
+            outCount = (long long)result.size();
+            continue;
+        }
+        size_t write = before;
+        for (size_t j = before; j < result.size(); ++j)
+        {
+            Point point = result[j];
+            if (options.hasBounds && !options.boundsFilter.contains(point.position)) continue;
+            if (options.hasClassification &&
+                (!point.hasClassification || point.classification != options.classificationFilter)) continue;
+            point.index = (uint64_t)outCount;
+            result[write++] = point;
+            ++outCount;
+            if (options.maxPoints >= 0 && outCount >= options.maxPoints) break;
+        }
+        result.resize(write);
+        if (options.maxPoints >= 0 && outCount >= options.maxPoints) break;
     }
 }
 

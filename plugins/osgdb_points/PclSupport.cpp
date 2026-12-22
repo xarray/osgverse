@@ -392,8 +392,17 @@ bool inflateRaw(const unsigned char* data, size_t length, size_t maxOutput,
     {
         if (result.size() >= maxOutput)
         {
-            ok = false;
-            break;
+            unsigned char extra = 0;
+            stream.next_out = &extra;
+            stream.avail_out = 1;
+            status = inflate(&stream, Z_NO_FLUSH);
+            if (stream.avail_out == 0 || (status != Z_OK && status != Z_STREAM_END))
+            {
+                ok = false;
+                break;
+            }
+            if (stream.avail_in == 0 && status != Z_STREAM_END) { ok = false; break; }
+            continue;
         }
         size_t oldSize = result.size();
         size_t chunk = std::min(InflateChunkSize, maxOutput - oldSize);
@@ -445,8 +454,17 @@ bool inflateGzip(const unsigned char* data, size_t length, size_t maxOutput,
     {
         if (result.size() >= maxOutput)
         {
-            ok = false;
-            break;
+            unsigned char extra = 0;
+            stream.next_out = &extra;
+            stream.avail_out = 1;
+            status = inflate(&stream, Z_NO_FLUSH);
+            if (stream.avail_out == 0 || (status != Z_OK && status != Z_STREAM_END))
+            {
+                ok = false;
+                break;
+            }
+            if (stream.avail_in == 0 && status != Z_STREAM_END) { ok = false; break; }
+            continue;
         }
         size_t oldSize = result.size();
         size_t chunk = std::min(InflateChunkSize, maxOutput - oldSize);

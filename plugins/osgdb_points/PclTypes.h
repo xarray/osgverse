@@ -33,7 +33,9 @@ enum class FileKind
     EdgeWise,
     Sbf,
     CcBin,
-    E57
+    E57,
+    Ptx,
+    CopcStream
 };
 
 class PclError : public std::runtime_error
@@ -70,6 +72,18 @@ struct Bounds
                    -std::numeric_limits<double>::infinity()) {}
     Bounds(const Vec3& vmin, const Vec3& vmax) : min(vmin), max(vmax) {}
     bool empty() const { return min.x > max.x || min.y > max.y || min.z > max.z; }
+    bool contains(const Vec3& p) const
+    {
+        return p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y &&
+               p.z >= min.z && p.z <= max.z;
+    }
+    bool intersects(const Bounds& other) const
+    {
+        if (empty() || other.empty()) return false;
+        return min.x <= other.max.x && max.x >= other.min.x &&
+               min.y <= other.max.y && max.y >= other.min.y &&
+               min.z <= other.max.z && max.z >= other.min.z;
+    }
     void expand(const Vec3& p)
     {
         if (empty()) { min = p; max = p; return; }
@@ -91,11 +105,18 @@ struct Point
     Color color;
     Vec3 normal;
     float intensity;
-    uint8_t classification;
-    bool hasColor, hasNormal, hasIntensity, hasClassification;
+    uint8_t classification, classificationFlags;
+    bool hasColor, hasNormal, hasIntensity, hasClassification, hasClassificationFlags;
+    bool hasGridIndex, hasReturnInfo, hasTimeStamp, hasRange;
+    int64_t rowIndex, columnIndex;
+    int32_t returnIndex, returnCount;
+    double timeStamp, range;
     uint64_t index;
-    Point() : intensity(0.0f), classification(0), hasColor(false), hasNormal(false),
-              hasIntensity(false), hasClassification(false), index(0) {}
+    Point() : intensity(0.0f), classification(0), classificationFlags(0), hasColor(false),
+              hasNormal(false), hasIntensity(false), hasClassification(false),
+              hasClassificationFlags(false), hasGridIndex(false), hasReturnInfo(false),
+              hasTimeStamp(false), hasRange(false), rowIndex(0), columnIndex(0),
+              returnIndex(0), returnCount(0), timeStamp(0.0), range(0.0), index(0) {}
 };
 
 struct Transform
@@ -159,11 +180,18 @@ struct ReadOptions
     long long maxPoints;
     unsigned int subsampleStep;
     bool applyTransform, strict, excludeFilteredPoints;
+    bool hasBounds, hasClassification, hasBlocks;
+    Bounds boundsFilter;
+    uint8_t classificationFilter;
+    long long blockStart, blockCount;
+    int maxDegreeOfParallelism;
     std::string textColumns, textDelimiter, textCommentPrefix;
     double textCoordinateScale;
     double edgeWiseCoordinateScale, maxCoordinateMagnitude, panoramaRadius;
     ReadOptions() : maxPoints(-1), subsampleStep(1), applyTransform(true), strict(false),
-                    excludeFilteredPoints(false), textCommentPrefix("#"), textCoordinateScale(1.0),
+                    excludeFilteredPoints(false), hasBounds(false), hasClassification(false),
+                    hasBlocks(false), classificationFilter(0), blockStart(0), blockCount(-1),
+                    maxDegreeOfParallelism(1), textCommentPrefix("#"), textCoordinateScale(1.0),
                     edgeWiseCoordinateScale(0.128 / 32768.0), maxCoordinateMagnitude(5000.0),
                     panoramaRadius(1.0) {}
 };
@@ -206,11 +234,22 @@ struct Panorama
 {
     std::string id, name;
     std::string projection, imageType, imagePath;
+    std::string description, associatedScanId;
+    std::string sensorVendor, sensorModel, sensorSerialNumber;
     int width, height;
     Vec3 position;
     double quaternion[4]; // w, x, y, z
+    double pixelWidth, pixelHeight, focalLength, principalPointX, principalPointY, radius;
+    bool hasPixelWidth, hasPixelHeight, hasFocalLength, hasPrincipalPointX;
+    bool hasPrincipalPointY, hasRadius, hasMask;
+    std::string maskImageType;
     std::vector<unsigned char> imageData;
-    Panorama() : width(0), height(0)
+    std::vector<unsigned char> maskData;
+    Panorama() : width(0), height(0), pixelWidth(0.0), pixelHeight(0.0), focalLength(0.0),
+                 principalPointX(0.0), principalPointY(0.0), radius(0.0),
+                 hasPixelWidth(false), hasPixelHeight(false), hasFocalLength(false),
+                 hasPrincipalPointX(false), hasPrincipalPointY(false), hasRadius(false),
+                 hasMask(false)
     {
         quaternion[0] = 1.0;
         quaternion[1] = quaternion[2] = quaternion[3] = 0.0;

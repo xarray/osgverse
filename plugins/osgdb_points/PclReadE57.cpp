@@ -273,6 +273,17 @@ private:
     }
 };
 
+struct E57ExtraField
+{
+    int stream;
+    int bits;
+    bool isInteger, scaled;
+    long long minimum;
+    double scale, offset;
+    E57ExtraField() : stream(-1), bits(0), isInteger(false), scaled(false),
+                      minimum(0), scale(1.0), offset(0.0) {}
+};
+
 struct E57Layout
 {
     int streamCount;
@@ -293,11 +304,15 @@ struct E57Layout
     bool intensityScaled, intensityUnsigned;
     double intensityScale, intensityOffset;
     int invalid[4], invalidBits[4];
+    int timeInvalid, timeInvalidBits;
+    double colorLow[3], colorHigh[3];
+    E57ExtraField rowIndex, columnIndex, returnIndex, returnCount, timeStampField;
     std::string unsupportedReason;
 
     E57Layout() : streamCount(0), useSpherical(false), intensity(-1), intensitySize(1),
                   intensityBits(0), intensityMinimum(0), intensityScaled(true),
-                  intensityUnsigned(true), intensityScale(1.0 / 255.0), intensityOffset(0.0)
+                  intensityUnsigned(true), intensityScale(1.0 / 255.0), intensityOffset(0.0),
+                  timeInvalid(-1), timeInvalidBits(0)
     {
         for (int i = 0; i < 3; ++i)
         {
@@ -310,6 +325,7 @@ struct E57Layout
             coordinateScale[i] = sphericalScale[i] = 1.0;
             coordinateOffset[i] = sphericalOffset[i] = 0.0;
             colorMax[i] = 255;
+            colorLow[i] = 0.0; colorHigh[i] = 255.0;
         }
         for (int i = 0; i < 4; ++i) { invalid[i] = -1; invalidBits[i] = 0; }
     }
@@ -319,16 +335,11 @@ struct E57Layout
 
 int integerBitWidth(long long minimum, long long maximum)
 {
-    if (maximum < minimum) return 0;
-    unsigned long long range = (unsigned long long)(maximum - minimum) + 1;
+    if (maximum <= minimum) return 0;
+    unsigned long long span = (unsigned long long)maximum - (unsigned long long)minimum;
     int bits = 0;
-    unsigned long long capacity = 1;
-    while (capacity < range && bits < 64)
-    {
-        capacity <<= 1;
-        ++bits;
-    }
-    return bits > 0 ? bits : 1;
+    while (span && bits < 64) { span >>= 1; ++bits; }
+    return bits;
 }
 
 int integerByteSize(long long minimum, long long maximum, bool& isUnsigned)
@@ -424,6 +435,57 @@ bool tryIntensityField(XmlNode* field, int& size, int& bits, long long& minimum,
     bits = integerBitWidth(minimum, maxValue);
     scale = 1.0 / (double)maxValue;
     return true;
+}
+
+bool parseNumericField(XmlNode* field, E57ExtraField& target)
+{
+    int size = floatSize(field);
+    if (size)
+    {
+        target.isInteger = false; target.bits = size * 8;
+        target.minimum = 0; target.scale = 1.0; target.offset = 0.0;
+        return true;
+    }
+    long long minimum = 0, maximum = 0;
+    bool isUnsigned = true;
+    double scale = 1.0, offset = 0.0;
+    size = scaledIntegerSize(field, scale, offset, isUnsigned, minimum, maximum);
+    if (size)
+    {
+        target.isInteger = true; target.scaled = true;
+        target.bits = integerBitWidth(minimum, maximum);
+        target.minimum = minimum; target.scale = scale; target.offset = offset;
+        return true;
+    }
+    if (integerSize(field, minimum, maximum, isUnsigned))
+    {
+        target.isInteger = true; target.scaled = false;
+        target.bits = integerBitWidth(minimum, maximum);
+        target.minimum = minimum; target.scale = 1.0; target.offset = 0.0;
+        return true;
+    }
+    return false;
+}
+
+void applyColorLimits(E57Layout& layout, XmlNode* scanNode)
+{
+    XmlNode* limits = child(scanNode, "colorLimits");
+    if (!limits) return;
+    static const char* MinNames[] = { "colorRedMinimum", "colorGreenMinimum", "colorBlueMinimum" };
+    static const char* MaxNames[] = { "colorRedMaximum", "colorGreenMaximum", "colorBlueMaximum" };
+    for (int c = 0; c < 3; ++c)
+    {
+        XmlNode* minNode = child(limits, MinNames[c]);
+        XmlNode* maxNode = child(limits, MaxNames[c]);
+        if (!minNode || !maxNode) return;
+    }
+    for (int c = 0; c < 3; ++c)
+    {
+        double low = parseNumber(childText(limits, MinNames[c]).c_str(), 0.0);
+        double high = parseNumber(childText(limits, MaxNames[c]).c_str(), 0.0);
+        if (!(high > low)) { for (int k = 0; k < 3; ++k) layout.color[k] = -1; return; }
+        layout.colorLow[c] = low; layout.colorHigh[c] = high;
+    }
 }
 
 E57Layout makeLayout(XmlNode* points)
@@ -537,6 +599,28 @@ E57Layout makeLayout(XmlNode* points)
                 layout.intensityScale = scale; layout.intensityOffset = offset;
             }
         }
+        else if (name == "isTimeStampInvalid")
+        {
+            long long minimum = 0, maximum = 0; bool isUnsigned = true;
+            if (layout.timeInvalid < 0 && integerSize(field, minimum, maximum, isUnsigned) == 1)
+            {
+                layout.timeInvalid = i;
+                layout.timeInvalidBits = integerBitWidth(minimum, maximum);
+            }
+        }
+        else if (name == "rowIndex" || name == "columnIndex" || name == "returnIndex" ||
+                 name == "returnCount" || name == "timeStamp")
+        {
+            E57ExtraField& target = (name == "rowIndex") ? layout.rowIndex :
+                ((name == "columnIndex") ? layout.columnIndex :
+                 ((name == "returnIndex") ? layout.returnIndex :
+                  ((name == "returnCount") ? layout.returnCount : layout.timeStampField)));
+            if (target.stream < 0 && parseNumericField(field, target))
+            {
+                if (name != "timeStamp" && !target.isInteger) target = E57ExtraField();
+                else target.stream = i;
+            }
+        }
     }
 
     bool hasCartesian = true, hasSpherical = true;
@@ -561,6 +645,12 @@ E57Layout makeLayout(XmlNode* points)
         {
             for (int k = 0; k < 3; ++k) layout.color[k] = -1;
             break;
+        }
+    if (layout.hasColor())
+        for (int c = 0; c < 3; ++c)
+        {
+            layout.colorLow[c] = (double)layout.colorMinimum[c];
+            layout.colorHigh[c] = (double)layout.colorMax[c];
         }
     return layout;
 }
@@ -588,6 +678,26 @@ double readFieldNumber(const unsigned char* data, int start, int bits, int index
     }
     uint64_t raw = readBitField(data, (size_t)start, index, bits);
     return ((double)raw + (double)minimum) * scale + offset;
+}
+
+bool readExtraValue(const E57ExtraField& field, const std::vector<int>& starts,
+                    const std::vector<int>& streamRecords, const unsigned char* packet,
+                    int index, double& result)
+{
+    if (field.stream < 0 || index >= streamRecords[(size_t)field.stream]) return false;
+    if (!field.isInteger)
+    {
+        result = readFieldNumber(packet, starts[(size_t)field.stream], field.bits,
+                                 index, false, 0, 1.0, 0.0);
+    }
+    else
+    {
+        uint64_t raw = readBitField(packet, (size_t)starts[(size_t)field.stream],
+                                    index, field.bits);
+        double integerValue = (double)((long long)((uint64_t)field.minimum + raw));
+        result = field.scaled ? integerValue * field.scale + field.offset : integerValue;
+    }
+    return true;
 }
 
 class E57PointScan : public Scan
@@ -695,6 +805,19 @@ public:
                 if (_layout.invalid[k] >= 0)
                     streamRecords[(size_t)_layout.invalid[k]] = recordsForField(
                         lengths[(size_t)_layout.invalid[k]], _layout.invalidBits[k], true, "validity");
+            const E57ExtraField* extras[] = { &_layout.rowIndex, &_layout.columnIndex,
+                &_layout.returnIndex, &_layout.returnCount, &_layout.timeStampField };
+            for (size_t k = 0; k < sizeof(extras) / sizeof(extras[0]); ++k)
+            {
+                const E57ExtraField& extra = *extras[k];
+                if (extra.stream < 0) continue;
+                streamRecords[(size_t)extra.stream] = recordsForField(
+                    lengths[(size_t)extra.stream], extra.bits,
+                    extra.isInteger, "point attribute");
+            }
+            if (_layout.timeInvalid >= 0)
+                streamRecords[(size_t)_layout.timeInvalid] = recordsForField(
+                    lengths[(size_t)_layout.timeInvalid], _layout.timeInvalidBits, true, "validity");
 
             int records = recordsInPacket(lengths);
             long long take = std::min<long long>(records, pointCount - consumed);
@@ -760,6 +883,53 @@ public:
                     point.position = Vec3(x, y, z);
                 }
                 if (!finite(point.position)) continue;
+                point.hasRange = true;
+                point.range = _layout.useSpherical ? std::fabs(
+                    readFieldNumber(&packet[0], starts[(size_t)_layout.spherical[0]],
+                        _layout.sphericalBits[0], (int)i, _layout.sphericalScaled[0],
+                        _layout.sphericalMinimum[0], _layout.sphericalScale[0],
+                        _layout.sphericalOffset[0])) :
+                    std::sqrt(point.position.x * point.position.x +
+                              point.position.y * point.position.y +
+                              point.position.z * point.position.z);
+
+                double rowValue = 0.0, columnValue = 0.0, returnValue = 0.0, returnCountValue = 0.0;
+                bool hasRow = readExtraValue(_layout.rowIndex, starts, streamRecords,
+                                             &packet[0], (int)i, rowValue);
+                bool hasColumn = readExtraValue(_layout.columnIndex, starts, streamRecords,
+                                                &packet[0], (int)i, columnValue);
+                bool hasReturn = readExtraValue(_layout.returnIndex, starts, streamRecords,
+                                                &packet[0], (int)i, returnValue);
+                bool hasReturnCount = readExtraValue(_layout.returnCount, starts, streamRecords,
+                                                     &packet[0], (int)i, returnCountValue);
+                if (hasRow && hasColumn)
+                {
+                    point.hasGridIndex = true;
+                    point.rowIndex = (int64_t)llround(rowValue);
+                    point.columnIndex = (int64_t)llround(columnValue);
+                }
+                if (hasReturn || hasReturnCount)
+                {
+                    point.hasReturnInfo = true;
+                    if (hasReturn) point.returnIndex = (int32_t)llround(returnValue);
+                    if (hasReturnCount) point.returnCount = (int32_t)llround(returnCountValue);
+                }
+                double timeValue = 0.0;
+                if (readExtraValue(_layout.timeStampField, starts, streamRecords,
+                                   &packet[0], (int)i, timeValue))
+                {
+                    bool timeInvalidFlag = false;
+                    if (_layout.timeInvalid >= 0 && (int)i < streamRecords[(size_t)_layout.timeInvalid] &&
+                        honorsFlags(lengths, _layout.timeInvalid, records, _layout.timeInvalidBits))
+                        timeInvalidFlag = readBitField(&packet[0],
+                            (size_t)starts[(size_t)_layout.timeInvalid], (int)i,
+                            _layout.timeInvalidBits) != 0;
+                    if (!timeInvalidFlag)
+                    {
+                        point.hasTimeStamp = true;
+                        point.timeStamp = timeValue;
+                    }
+                }
 
                 int colorInvalidStream = _layout.invalid[2];
                 int colorInvalidBits = colorInvalidStream >= 0 ? _layout.invalidBits[colorInvalidStream] : 0;
@@ -780,7 +950,11 @@ public:
                         double raw = (double)readBitField(&packet[0], (size_t)starts[(size_t)_layout.color[c]],
                                                           (int)i, _layout.colorBits[c]) +
                                      (double)_layout.colorMinimum[c];
-                        rgb[c] = (unsigned char)roundToEven(raw * 255.0 / (double)_layout.colorMax[c]);
+                        double scaled = (raw - _layout.colorLow[c]) * 255.0 /
+                                        (_layout.colorHigh[c] - _layout.colorLow[c]);
+                        if (scaled < 0.0) scaled = 0.0;
+                        if (scaled > 255.0) scaled = 255.0;
+                        rgb[c] = (unsigned char)roundToEven(scaled);
                     }
                     point.hasColor = true;
                     point.color = Color(rgb[0], rgb[1], rgb[2]);
@@ -831,15 +1005,16 @@ private:
 
     int recordsForField(int length, int bits, bool packed, const char* what) const
     {
-        if (bits <= 0)
-            throw PclError(unsupported(std::string("E57 ") + what + " field has no valid bit width."));
         if (!packed)
         {
+            if (bits <= 0)
+                throw PclError(unsupported(std::string("E57 ") + what + " field has no valid bit width."));
             int bytes = bits / 8;
             if (bytes <= 0 || length % bytes != 0)
                 throw PclError(corrupt(std::string("E57 ") + what + " stream holds a partial record."));
             return length / bytes;
         }
+        if (bits == 0) return std::numeric_limits<int>::max();
         // Packet streams are byte-aligned, so a bit-packed field may end with padding bits.
         uint64_t totalBits = (uint64_t)length * 8;
         return (int)(totalBits / (uint64_t)bits);
@@ -946,23 +1121,36 @@ void readPoseFields(XmlNode* parent, Vec3& position, double quaternion[4])
 
 std::string panoramaName(XmlNode* image, int index);
 
+bool optionalDoubleChild(XmlNode* parent, const char* name, double& value)
+{
+    XmlNode* node = child(parent, name);
+    if (!node) return false;
+    std::string text = trim(childText(parent, name));
+    value = text.empty() ? 0.0 : parseNumber(text.c_str(), 0.0);
+    return true;
+}
+
 void readPanoramas(XmlNode* root, PagedReader& reader, Document& document)
 {
     XmlNode* images = child(root, "images2D");
     if (!images) return;
-    static const char* RepresentationNames[] = {
-        "sphericalRepresentation", "visualReferenceRepresentation",
-        "pinholeRepresentation", "cylindricalRepresentation"
+    static const char* GeometricNames[] = {
+        "pinholeRepresentation", "sphericalRepresentation", "cylindricalRepresentation"
     };
     int index = 0;
     for (XmlNode* image = images->first_node(); image; image = image->next_sibling(), ++index)
     {
         XmlNode* representation = NULL;
         std::string projection;
-        for (size_t r = 0; r < sizeof(RepresentationNames) / sizeof(RepresentationNames[0]); ++r)
+        for (size_t r = 0; r < sizeof(GeometricNames) / sizeof(GeometricNames[0]); ++r)
         {
-            representation = child(image, RepresentationNames[r]);
-            if (representation) { projection = RepresentationNames[r]; break; }
+            representation = child(image, GeometricNames[r]);
+            if (representation) { projection = GeometricNames[r]; break; }
+        }
+        if (!representation)
+        {
+            representation = child(image, "visualReferenceRepresentation");
+            if (representation) projection = "visualReferenceRepresentation";
         }
         if (!representation) continue;
         XmlNode* blob = child(representation, "jpegImage");
@@ -979,12 +1167,37 @@ void readPanoramas(XmlNode* root, PagedReader& reader, Document& document)
             panorama.name = childText(image, "name");
             if (panorama.id.empty()) panorama.id = "image-" + numberText((unsigned long long)index);
             if (panorama.name.empty()) panorama.name = panorama.id;
+            panorama.description = childText(image, "description");
+            panorama.associatedScanId = childText(image, "associatedData3DGuid");
+            panorama.sensorVendor = childText(image, "sensorVendor");
+            panorama.sensorModel = childText(image, "sensorModel");
+            panorama.sensorSerialNumber = childText(image, "sensorSerialNumber");
             panorama.projection = projection;
             panorama.imageType = imageType;
-            panorama.width = (int)parseIntegerText(childText(representation, "imageWidth").c_str(), 0);
-            panorama.height = (int)parseIntegerText(childText(representation, "imageHeight").c_str(), 0);
+            panorama.width = (int)parseIntegerText(trim(childText(representation, "imageWidth")).c_str(), 0);
+            panorama.height = (int)parseIntegerText(trim(childText(representation, "imageHeight")).c_str(), 0);
+            panorama.hasPixelWidth = optionalDoubleChild(representation, "pixelWidth", panorama.pixelWidth);
+            panorama.hasPixelHeight = optionalDoubleChild(representation, "pixelHeight", panorama.pixelHeight);
+            panorama.hasFocalLength = optionalDoubleChild(representation, "focalLength", panorama.focalLength);
+            panorama.hasPrincipalPointX = optionalDoubleChild(representation, "principalPointX",
+                                                              panorama.principalPointX);
+            panorama.hasPrincipalPointY = optionalDoubleChild(representation, "principalPointY",
+                                                              panorama.principalPointY);
+            panorama.hasRadius = optionalDoubleChild(representation, "radius", panorama.radius);
             readPoseFields(image, panorama.position, panorama.quaternion);
             panorama.imageData = reader.readBlob(fileOffset, length);
+            XmlNode* mask = child(representation, "imageMask");
+            if (mask)
+            {
+                uint64_t maskOffset = 0, maskLength = 0;
+                if (parseOffset(attribute(mask, "fileOffset"), maskOffset) &&
+                    parseCount(attribute(mask, "length"), maskLength))
+                {
+                    panorama.maskData = reader.readBlob(maskOffset, maskLength);
+                    panorama.maskImageType = "png";
+                    panorama.hasMask = true;
+                }
+            }
             document.panoramas.push_back(panorama);
         }
         catch (const std::exception& e)
@@ -1029,6 +1242,18 @@ Document openE57(const std::string& path, const ReadOptions& options)
     document.metadata["PageSize"] = "1024";
     std::string guid = childText(root, "guid");
     if (!guid.empty()) document.metadata["ProjectGuid"] = guid;
+    std::string coordinateMetadata = childText(root, "coordinateMetadata");
+    if (!coordinateMetadata.empty())
+    {
+        document.coordinateSystem = coordinateMetadata;
+        document.metadata["CoordinateMetadata"] = coordinateMetadata;
+    }
+    XmlNode* creation = child(root, "creationDateTime");
+    if (creation)
+    {
+        double gps = parseNumber(trim(childText(creation, "dateTimeValue")).c_str(), 0.0);
+        document.metadata["CreationDateTimeGPS"] = std::to_string(gps);
+    }
 
     XmlNode* data3D = child(root, "data3D");
     if (data3D)
@@ -1065,6 +1290,7 @@ Document openE57(const std::string& path, const ReadOptions& options)
             if (fileOffset && fileOffset >= document.fileSize)
                 throw PclError(corrupt("E57 point data offset lies outside the file."));
 
+            applyColorLimits(layout, scanNode);
             ScanPtr scan(new E57PointScan(path, 1024, fileOffset, (long long)count, layout, reason));
             scan->id = scanGuid;
             scan->name = scanName;
@@ -1081,6 +1307,38 @@ Document openE57(const std::string& path, const ReadOptions& options)
                 scan->bounds = Bounds(Vec3(xmin, ymin, zmin), Vec3(xmax, ymax, zmax));
             }
             scan->transform = parsePose(scanNode);
+            if (layout.streamCount > 0)
+            {
+                scan->properties["HasGridIndices"] = (layout.rowIndex.stream >= 0 &&
+                    layout.columnIndex.stream >= 0) ? "1" : "0";
+                scan->properties["HasTimeStamps"] = layout.timeStampField.stream >= 0 ? "1" : "0";
+                scan->properties["HasReturnIndices"] = layout.returnIndex.stream >= 0 ? "1" : "0";
+                scan->properties["IsSpherical"] = layout.useSpherical ? "1" : "0";
+            }
+            XmlNode* indexBounds = child(scanNode, "indexBounds");
+            if (indexBounds)
+            {
+                long long rmin = parseIntegerText(trim(childText(indexBounds, "rowMinimum")).c_str(), 0);
+                long long rmax = parseIntegerText(trim(childText(indexBounds, "rowMaximum")).c_str(), 0);
+                long long cmin = parseIntegerText(trim(childText(indexBounds, "columnMinimum")).c_str(), 0);
+                long long cmax = parseIntegerText(trim(childText(indexBounds, "columnMaximum")).c_str(), 0);
+                scan->properties["RowMinimum"] = std::to_string(rmin);
+                scan->properties["RowMaximum"] = std::to_string(rmax);
+                scan->properties["ColumnMinimum"] = std::to_string(cmin);
+                scan->properties["ColumnMaximum"] = std::to_string(cmax);
+            }
+            XmlNode* acqStart = child(scanNode, "acquisitionStart");
+            if (acqStart)
+            {
+                double gps = parseNumber(trim(childText(acqStart, "dateTimeValue")).c_str(), 0.0);
+                scan->properties["AcquisitionStartGPS"] = std::to_string(gps);
+            }
+            XmlNode* acqEnd = child(scanNode, "acquisitionEnd");
+            if (acqEnd)
+            {
+                double gps = parseNumber(trim(childText(acqEnd, "dateTimeValue")).c_str(), 0.0);
+                scan->properties["AcquisitionEndGPS"] = std::to_string(gps);
+            }
             document.scans.push_back(scan);
             if (!reason.empty()) document.addWarning("E57 scan '" + scanName + "': " + reason);
         }

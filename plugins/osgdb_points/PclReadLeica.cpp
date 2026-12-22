@@ -1,9 +1,8 @@
 // Leica LGS / LGSx / PTG readers, ported from PclIO (MIT) sources:
 // src/PclIO/Formats/Leica/LegacyLgsScan.cs, LgsxDocument.cs and Formats/Ptg/*.cs.
 // Only the format logic is ported; the shared point model comes from PclTypes.h.
-// Limitations relative to the C# readers: blocks are decoded sequentially (no
-// MaxDegreeOfParallelism / Blocks range options exist in ReadOptions), the
-// v22 96-bit Morton code uses a small byte-array type instead of UInt128, and
+// LGSx honors the Blocks range and MaxDegreeOfParallelism options; the v22
+// 96-bit Morton code uses a small byte-array type instead of UInt128, and
 // legacy LGS points ignore applyTransform just as the original reader does.
 // LGSx channel flags, point counts and incomplete-data warnings are collected
 // eagerly when the document opens (the shared Scan API has no lazy metadata);
@@ -15,13 +14,16 @@
 #include "PclSupport.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <fstream>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1469,18 +1471,127 @@ public:
         std::vector<BlockSpan> selected;
         for (size_t i = 0; i < chain.size(); ++i)
             if (belongsToScan(chain[i].start)) selected.push_back(chain[i]);
+        if (options.hasBlocks)
+        {
+            long long start = std::max(0LL, options.blockStart);
+            if (start >= (long long)selected.size()) selected.clear();
+            else
+            {
+                long long count = options.blockCount < 0 ? ((long long)selected.size() - start) :
+                                  options.blockCount;
+                if (count < 0) count = 0;
+                if (start + count > (long long)selected.size())
+                    count = (long long)selected.size() - start;
+                selected = std::vector<BlockSpan>(selected.begin() + (size_t)start,
+                                                  selected.begin() + (size_t)(start + count));
+            }
+        }
+        if (selected.empty())
+        {
+            reportIncompleteData(state, options.strict, NULL);
+            return;
+        }
 
         uint64_t allowance = std::numeric_limits<uint64_t>::max();
         if (fileLength <= (allowance - (1ULL << 30)) / 64ULL)
             allowance = (1ULL << 30) + fileLength * 64ULL;
         long long decodedLimit = allowance > (uint64_t)std::numeric_limits<long long>::max() ?
             std::numeric_limits<long long>::max() : (long long)allowance;
-        long long decodedBytes = 0;
         unsigned int step = subsampleStep(options);
         long long limit = options.maxPoints < 0 ? std::numeric_limits<long long>::max() : options.maxPoints;
+        bool applyTransform = options.applyTransform && _hasTranslation;
+
+        if (options.maxDegreeOfParallelism > 1 && selected.size() > 1)
+        {
+            struct BlockOutcome
+            {
+                std::vector<Point> points;
+                long long decodedBytes, skippedStreams, unusableBlocks, incompleteBlocks, dropped;
+                bool valid, usable;
+                BlockOutcome() : decodedBytes(0), skippedStreams(0), unusableBlocks(0),
+                                 incompleteBlocks(0), dropped(0), valid(false), usable(false) {}
+            };
+            std::vector<BlockOutcome> outcomes(selected.size());
+            std::atomic<size_t> nextBlock(0);
+            std::mutex errorMutex;
+            std::string errorMessage;
+            bool hasError = false;
+            unsigned int threadCount = std::min<unsigned int>((unsigned int)options.maxDegreeOfParallelism,
+                                                              (unsigned int)selected.size());
+            threadCount = std::max(1u, threadCount);
+            std::vector<std::thread> workers;
+            for (unsigned int t = 0; t < threadCount; ++t)
+            {
+                workers.push_back(std::thread([&]()
+                {
+                    try
+                    {
+                        std::ifstream local(_path.c_str(), std::ios::in | std::ios::binary);
+                        if (!local) throw PclError("Cannot open point cloud file: " + _path);
+                        while (true)
+                        {
+                            size_t i = nextBlock.fetch_add(1);
+                            if (i >= selected.size()) break;
+                            { std::lock_guard<std::mutex> lock(errorMutex); if (hasError) break; }
+                            DecodeResult decoded = decodeBlock(local, fileLength,
+                                                               selected[i].start, selected[i].length);
+                            BlockOutcome& outcome = outcomes[i];
+                            outcome.decodedBytes = decoded.decodedBytes;
+                            outcome.skippedStreams = decoded.skippedStreams;
+                            outcome.unusableBlocks = decoded.unusableBlocks;
+                            outcome.incompleteBlocks = decoded.incompleteBlocks;
+                            if (!decoded.block.hasLayout && decoded.block.frames.size() < 4)
+                            {
+                                outcome.valid = true;
+                                continue;
+                            }
+                            UnpackState localUnpack;
+                            unpackBlock(decoded.block, step, applyTransform, _transform, limit,
+                                        localUnpack, outcome.points);
+                            outcome.dropped = localUnpack.dropped;
+                            outcome.usable = true;
+                            outcome.valid = true;
+                        }
+                    }
+                    catch (const std::exception& e)
+                    {
+                        std::lock_guard<std::mutex> lock(errorMutex);
+                        if (!hasError) { hasError = true; errorMessage = e.what(); }
+                    }
+                }));
+            }
+            for (size_t t = 0; t < workers.size(); ++t) workers[t].join();
+            if (hasError) throw PclError(errorMessage);
+
+            long long decodedBytes = 0, yielded = 0;
+            for (size_t i = 0; i < outcomes.size(); ++i)
+            {
+                const BlockOutcome& outcome = outcomes[i];
+                state.skippedStreams += outcome.skippedStreams;
+                state.unusableBlocks += outcome.unusableBlocks;
+                state.incompleteBlocks += outcome.incompleteBlocks;
+                state.dropped += outcome.dropped;
+                decodedBytes += outcome.decodedBytes;
+                if (decodedBytes > decodedLimit)
+                    throw PclError(corrupt("the point data decompresses to more than the accepted total size."));
+                if (!outcome.valid || !outcome.usable) continue;
+                ++state.blocksRead;
+                for (size_t k = 0; k < outcome.points.size() && yielded < limit; ++k)
+                {
+                    Point point = outcome.points[k];
+                    point.index = (uint64_t)yielded;
+                    result.push_back(point);
+                    ++yielded;
+                }
+                if (yielded >= limit) break;
+            }
+            if (yielded < limit) reportIncompleteData(state, options.strict, NULL);
+            return;
+        }
+
+        long long decodedBytes = 0;
         UnpackState unpack;
         bool complete = true;
-
         for (size_t i = 0; i < selected.size(); ++i)
         {
             DecodeResult decoded = decodeBlock(in, fileLength, selected[i].start, selected[i].length);
@@ -1493,7 +1604,6 @@ public:
             if (!decoded.block.hasLayout && decoded.block.frames.size() < 4) continue;
 
             ++state.blocksRead;
-            bool applyTransform = options.applyTransform && _hasTranslation;
             unpackBlock(decoded.block, step, applyTransform, _transform, limit, unpack, result);
             if (unpack.hitLimit) { complete = false; break; }
         }

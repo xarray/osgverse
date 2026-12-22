@@ -2,17 +2,49 @@
 
 #include <osgDB/ConvertUTF>
 
+#include <fstream>
+
 #include "3rdparty/laszip/laszip_api.h"
 
 namespace pclio
 {
 namespace
 {
-std::string coordinateSystemFromHeader(laszip_header* header)
+std::string coordinateSystemFromEvlr(const std::string& path, laszip_header* header)
 {
-    if (!header || !header->vlrs) return std::string();
+    if (!header || header->number_of_extended_variable_length_records == 0) return std::string();
+    if (header->start_of_first_extended_variable_length_record == 0) return std::string();
+    std::ifstream in(path.c_str(), std::ios::in | std::ios::binary);
+    if (!in) return std::string();
+    uint64_t position = header->start_of_first_extended_variable_length_record;
+    for (unsigned int i = 0; i < header->number_of_extended_variable_length_records; ++i)
+    {
+        in.clear();
+        in.seekg((std::streamoff)position, std::ios::beg);
+        unsigned char head[60];
+        if (!in.read((char*)head, 60)) break;
+        std::string userId = asciiZ((const char*)head, 16);
+        unsigned short recordId = readU16(head + 16);
+        uint64_t length = readU64(head + 20);
+        position += 60;
+        if (length > (64ull << 20)) break;
+        if (userId == "LASF_Projection" && recordId == 2112 && length > 0)
+        {
+            std::vector<unsigned char> data((size_t)length);
+            in.read((char*)&data[0], (std::streamsize)length);
+            if ((size_t)in.gcount() == (size_t)length)
+                return asciiZ((const char*)&data[0], data.size());
+        }
+        position += length;
+    }
+    return std::string();
+}
+
+std::string coordinateSystemFromHeader(laszip_header* header, const std::string& path)
+{
+    if (!header) return std::string();
     std::string wkt, epsg;
-    for (unsigned int i = 0; i < header->number_of_variable_length_records; ++i)
+    for (unsigned int i = 0; header->vlrs && i < header->number_of_variable_length_records; ++i)
     {
         laszip_vlr_struct& vlr = header->vlrs[i];
         if (asciiZ(vlr.user_id, 16) != "LASF_Projection") continue;
@@ -39,6 +71,7 @@ std::string coordinateSystemFromHeader(laszip_header* header)
             }
         }
     }
+    if (wkt.empty()) wkt = coordinateSystemFromEvlr(path, header);
     return epsg.empty() ? wkt : epsg;
 }
 }
@@ -84,7 +117,7 @@ Document readLaszipFile(const std::string& path, FileKind kind, const ReadOption
     scan->properties["Format"] = "ASPRS LAS/LAZ";
     scan->properties["PointDataFormat"] = std::to_string((int)header->point_data_format);
     document.scans.push_back(scan);
-    document.coordinateSystem = coordinateSystemFromHeader(header);
+    document.coordinateSystem = coordinateSystemFromHeader(header, path);
     document.metadata["SystemIdentifier"] = asciiZ(header->system_identifier, 32);
     document.metadata["GeneratingSoftware"] = asciiZ(header->generating_software, 32);
     document.metadata["Version"] = std::to_string((int)header->version_major) + "." +
@@ -112,8 +145,18 @@ Document readLaszipFile(const std::string& path, FileKind kind, const ReadOption
         result.hasIntensity = true;
         result.intensity = (float)point->intensity / 65535.0f;
         result.hasClassification = true;
-        result.classification = (uint8_t)(header->point_data_format >= 6 ?
-            point->extended_classification : (point->classification & 0x1F));
+        result.hasClassificationFlags = true;
+        if (header->point_data_format >= 6)
+        {
+            result.classification = point->extended_classification;
+            result.classificationFlags = (uint8_t)(point->extended_classification_flags & 0x0F);
+        }
+        else
+        {
+            result.classification = (uint8_t)(point->classification & 0x1F);
+            result.classificationFlags = (uint8_t)((point->synthetic_flag ? 1 : 0) |
+                (point->keypoint_flag ? 2 : 0) | (point->withheld_flag ? 4 : 0));
+        }
         if (scan->hasColors)
         {
             result.hasColor = true;

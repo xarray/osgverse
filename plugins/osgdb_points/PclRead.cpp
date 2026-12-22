@@ -328,6 +328,47 @@ FileKind detectLeicaKind(std::istream& stream, const std::string& extension)
 }
 }
 
+bool isPtxHeader(const std::vector<unsigned char>& data)
+{
+    if (data.size() < 16) return false;
+    if (std::find(data.begin(), data.end(), '\0') != data.end()) return false;
+    std::string text((const char*)&data[0], data.size());
+    std::istringstream in(text);
+    std::string line;
+    int nonEmpty = 0;
+    while (nonEmpty < 10 && readAsciiLine(in, line))
+    {
+        line = trim(line);
+        if (line.empty()) continue;
+        std::vector<std::string> tokens = splitWhitespace(line);
+        if (nonEmpty < 2)
+        {
+            long long value = 0;
+            if (tokens.size() != 1 || !parseInteger(tokens[0], value) || value < 0) return false;
+        }
+        else if (nonEmpty < 6)
+        {
+            if (tokens.size() != 3) return false;
+            for (size_t i = 0; i < 3; ++i)
+            {
+                double number = 0.0;
+                if (!parseDouble(tokens[i], number)) return false;
+            }
+        }
+        else
+        {
+            if (tokens.size() != 4) return false;
+            for (size_t i = 0; i < 4; ++i)
+            {
+                double number = 0.0;
+                if (!parseDouble(tokens[i], number)) return false;
+            }
+        }
+        ++nonEmpty;
+    }
+    return nonEmpty == 10;
+}
+
 FileKind detectKind(std::istream& stream, const std::string& extension)
 {
     std::string ext = normalizeExtension(extension);
@@ -367,6 +408,7 @@ FileKind detectKind(std::istream& stream, const std::string& extension)
         if (ext == ".laz") return isLazHeader(data) ? FileKind::Laz : FileKind::Unknown;
         return FileKind::Las;
     }
+    if (ext == ".ptx" && isPtxHeader(data)) return FileKind::Ptx;
     if (isPcdHeader(data)) return FileKind::Pcd;
     if (isPlyHeader(data)) return FileKind::Ply;
     if (isPtsHeader(data, ext)) return FileKind::Pts;
@@ -403,26 +445,29 @@ FileKind detectKind(const std::string& path)
 Document open(const std::string& path, const ReadOptions& options)
 {
     FileKind kind = detectKind(path);
+    ReadOptions readerOptions(options);
+    if (options.hasBounds || options.hasClassification) readerOptions.maxPoints = -1;
     switch (kind)
     {
-    case FileKind::Las: return openLas(path, options);
-    case FileKind::Laz: return openLaz(path, options);
-    case FileKind::Copc: return openLaz(path, options);
-    case FileKind::Xyz: return openXyz(path, options);
-    case FileKind::Pts: return openPts(path, options);
-    case FileKind::Ply: return openPly(path, options);
-    case FileKind::Pcd: return openPcd(path, options);
-    case FileKind::RecapScan: return openRecapScan(path, options);
-    case FileKind::RecapProject: return openRecapProject(path, options);
-    case FileKind::LeicaLgs: return openLeicaLgs(path, options);
-    case FileKind::LeicaLgsx: return openLeicaLgsx(path, options);
-    case FileKind::LeicaPtg: return openLeicaPtg(path, options);
-    case FileKind::FaroFls: return openFaro(path, options);
-    case FileKind::PinPoint: return openPinPoint(path, options);
-    case FileKind::EdgeWise: return openEdgeWise(path, options);
-    case FileKind::Sbf: return openSbf(path, options);
-    case FileKind::CcBin: return openCcBin(path, options);
-    case FileKind::E57: return openE57(path, options);
+    case FileKind::Las: return openLas(path, readerOptions);
+    case FileKind::Laz: return openLaz(path, readerOptions);
+    case FileKind::Copc: return openCopc(path, readerOptions);
+    case FileKind::Xyz: return openXyz(path, readerOptions);
+    case FileKind::Pts: return openPts(path, readerOptions);
+    case FileKind::Ptx: return openPtx(path, readerOptions);
+    case FileKind::Ply: return openPly(path, readerOptions);
+    case FileKind::Pcd: return openPcd(path, readerOptions);
+    case FileKind::RecapScan: return openRecapScan(path, readerOptions);
+    case FileKind::RecapProject: return openRecapProject(path, readerOptions);
+    case FileKind::LeicaLgs: return openLeicaLgs(path, readerOptions);
+    case FileKind::LeicaLgsx: return openLeicaLgsx(path, readerOptions);
+    case FileKind::LeicaPtg: return openLeicaPtg(path, readerOptions);
+    case FileKind::FaroFls: return openFaro(path, readerOptions);
+    case FileKind::PinPoint: return openPinPoint(path, readerOptions);
+    case FileKind::EdgeWise: return openEdgeWise(path, readerOptions);
+    case FileKind::Sbf: return openSbf(path, readerOptions);
+    case FileKind::CcBin: return openCcBin(path, readerOptions);
+    case FileKind::E57: return openE57(path, readerOptions);
     default: break;
     }
     throw PclError("Unsupported or unrecognized point cloud file: " + path);

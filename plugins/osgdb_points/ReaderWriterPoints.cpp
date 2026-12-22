@@ -61,6 +61,7 @@
 #include <osg/Quat>
 #include <osg/StateSet>
 #include <osg/Texture2D>
+#include <osg/UserDataContainer>
 #include <osg/Version>
 #include <osg/ValueObject>
 #include <osgDB/FileNameUtils>
@@ -109,13 +110,69 @@ ReadOptions optionsFromOSG(const osgDB::Options* options)
     if (!value.empty()) result.maxCoordinateMagnitude = std::atof(value.c_str());
     value = options->getPluginStringData("PanoramaRadius");
     if (!value.empty()) result.panoramaRadius = std::atof(value.c_str());
+    value = options->getPluginStringData("Bounds");
+    if (!value.empty())
+    {
+        std::string normalized = value;
+        for (size_t i = 0; i < normalized.size(); ++i)
+            if (normalized[i] == ',') normalized[i] = ' ';
+        std::vector<std::string> tokens = splitWhitespace(normalized);
+        if (tokens.size() == 6)
+        {
+            double v[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+            bool ok = true;
+            for (size_t i = 0; i < 6; ++i)
+                if (!parseDouble(tokens[i], v[i])) { ok = false; break; }
+            if (ok)
+            {
+                result.hasBounds = true;
+                result.boundsFilter = Bounds(Vec3(v[0], v[1], v[2]), Vec3(v[3], v[4], v[5]));
+            }
+        }
+    }
+    value = options->getPluginStringData("Classification");
+    if (!value.empty())
+    {
+        long long code = 0;
+        if (parseInteger(trim(value), code) && code >= 0 && code <= 255)
+        {
+            result.hasClassification = true;
+            result.classificationFilter = (uint8_t)code;
+        }
+    }
+    value = options->getPluginStringData("Blocks");
+    if (!value.empty())
+    {
+        std::string normalized = trim(value);
+        size_t sep = normalized.find_first_of(":,");
+        std::string startText = sep == std::string::npos ? normalized : normalized.substr(0, sep);
+        std::string countText = sep == std::string::npos ? std::string() : normalized.substr(sep + 1);
+        long long start = 0, count = -1;
+        if (parseInteger(trim(startText), start) && start >= 0 &&
+            (countText.empty() || (parseInteger(trim(countText), count) && count >= 0)))
+        {
+            result.hasBlocks = true;
+            result.blockStart = start;
+            result.blockCount = countText.empty() ? -1 : count;
+        }
+    }
+    value = options->getPluginStringData("MaxDegreeOfParallelism");
+    if (!value.empty())
+    {
+        int threads = std::atoi(value.c_str());
+        if (threads > 1) result.maxDegreeOfParallelism = threads;
+    }
     return result;
 }
 
 ExportOptions exportOptionsFromOSG(const osgDB::Options* options)
 {
     ExportOptions result;
-    result.readOptions = optionsFromOSG(options);
+    // Reader options select points from the source cloud. They must not be
+    // applied a second time to the points collected from the OSG scene.
+    ReadOptions parsed = optionsFromOSG(options);
+    result.readOptions = ReadOptions();
+    result.readOptions.edgeWiseCoordinateScale = parsed.edgeWiseCoordinateScale;
     if (!options) return result;
     std::string value = options->getPluginStringData("Version");
     if (!value.empty()) result.version = std::atoi(value.c_str());
@@ -136,10 +193,20 @@ ExportOptions exportOptionsFromOSG(const osgDB::Options* options)
     }
     value = options->getPluginStringData("WriteCoordinateSystem");
     result.writeCoordinateSystem = (value == "1" || lowerCase(value) == "true");
+    result.wkt = options->getPluginStringData("WKT");
+    if (result.wkt.empty()) result.wkt = options->getPluginStringData("CoordinateSystem");
     value = options->getPluginStringData("PlyFormat");
     if (!value.empty()) result.plyFormat = value;
     value = options->getPluginStringData("PcdFormat");
     if (!value.empty()) result.pcdFormat = value;
+    value = options->getPluginStringData("PcdDoublePrecision");
+    result.pcdDoublePrecision = (value == "1" || lowerCase(value) == "true");
+    value = options->getPluginStringData("PcdAlpha");
+    result.pcdIncludeAlpha = (value == "1" || lowerCase(value) == "true");
+    value = options->getPluginStringData("PtsSignedIntensity");
+    result.ptsSignedIntensity = (value == "1" || lowerCase(value) == "true");
+    value = options->getPluginStringData("E57ByteIntensity");
+    result.e57ByteIntensity = (value == "1" || lowerCase(value) == "true");
     return result;
 }
 
@@ -147,8 +214,11 @@ class PointsCollector : public osg::NodeVisitor
 {
 public:
     PointsCollector() : osg::NodeVisitor(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN),
-                        _matrix(osg::Matrixd::identity()) {}
+                        _matrix(osg::Matrixd::identity()), sourceKind(0), hasSourceInfo(false) {}
     std::vector<Point> points;
+    std::string coordinateSystem, sourceVersion, sourcePointDataFormat;
+    int sourceKind;
+    bool hasSourceInfo;
 
     virtual void apply(osg::MatrixTransform& node)
     {
@@ -201,6 +271,18 @@ protected:
     void collect(const osg::Geometry* geometry)
     {
         if (!geometry || geometry->getNumPrimitiveSets() == 0) return;
+        std::string cs;
+        if (geometry->getUserValue("VersePointCoordinateSystem", cs) && !cs.empty())
+            coordinateSystem = cs;
+        int kind = 0;
+        if (geometry->getUserValue("VersePointSourceKind", kind))
+        {
+            sourceKind = kind;
+            hasSourceInfo = true;
+        }
+        if (geometry->getUserValue("VersePointSourceVersion", cs)) sourceVersion = cs;
+        if (geometry->getUserValue("VersePointSourcePointDataFormat", cs))
+            sourcePointDataFormat = cs;
         const osg::Array* vertices = geometry->getVertexArray();
         if (!vertices) return;
         unsigned int count = (unsigned int)vertices->getNumElements();
@@ -225,6 +307,11 @@ protected:
         const osg::Vec3ubArray* ca3ub = dynamic_cast<const osg::Vec3ubArray*>(colors);
         const osg::Array* normals = geometry->getNormalArray();
         const osg::Vec3Array* na3 = dynamic_cast<const osg::Vec3Array*>(normals);
+        const osg::UserDataContainer* udc = geometry->getUserDataContainer();
+        const osg::Vec2ubArray* classArray = udc ? dynamic_cast<const osg::Vec2ubArray*>(
+            udc->getUserObject("VersePointClassification")) : NULL;
+        const osg::FloatArray* intensityArray = udc ? dynamic_cast<const osg::FloatArray*>(
+            udc->getUserObject("VersePointIntensity")) : NULL;
 
         for (size_t i = 0; i < indices.size(); ++i)
         {
@@ -272,6 +359,19 @@ protected:
                 const osg::Vec3& n = (*na3)[index];
                 point.hasNormal = true;
                 point.normal = Vec3(n.x(), n.y(), n.z());
+            }
+            if (classArray && index < classArray->size())
+            {
+                const osg::Vec2ub& c = (*classArray)[index];
+                point.hasClassification = true;
+                point.hasClassificationFlags = true;
+                point.classification = c.x();
+                point.classificationFlags = c.y();
+            }
+            if (intensityArray && index < intensityArray->size())
+            {
+                point.hasIntensity = true;
+                point.intensity = (*intensityArray)[index];
             }
             point.index = (uint64_t)points.size();
             points.push_back(point);
@@ -375,6 +475,33 @@ osg::Node* createPanoramaNode(const Panorama& panorama, double radius)
                           panorama.position.y, panorama.position.z));
     stateset->setUserValue("VersePanoramaQuaternion", osg::Vec4d(panorama.quaternion[0],
                           panorama.quaternion[1], panorama.quaternion[2], panorama.quaternion[3]));
+    if (!panorama.description.empty())
+        stateset->setUserValue("VersePanoramaDescription", panorama.description);
+    if (!panorama.associatedScanId.empty())
+        stateset->setUserValue("VersePanoramaAssociatedScan", panorama.associatedScanId);
+    if (!panorama.sensorVendor.empty())
+        stateset->setUserValue("VersePanoramaSensorVendor", panorama.sensorVendor);
+    if (!panorama.sensorModel.empty())
+        stateset->setUserValue("VersePanoramaSensorModel", panorama.sensorModel);
+    if (!panorama.sensorSerialNumber.empty())
+        stateset->setUserValue("VersePanoramaSensorSerial", panorama.sensorSerialNumber);
+    if (panorama.hasPixelWidth)
+        stateset->setUserValue("VersePanoramaPixelWidth", panorama.pixelWidth);
+    if (panorama.hasPixelHeight)
+        stateset->setUserValue("VersePanoramaPixelHeight", panorama.pixelHeight);
+    if (panorama.hasFocalLength)
+        stateset->setUserValue("VersePanoramaFocalLength", panorama.focalLength);
+    if (panorama.hasPrincipalPointX)
+        stateset->setUserValue("VersePanoramaPrincipalPointX", panorama.principalPointX);
+    if (panorama.hasPrincipalPointY)
+        stateset->setUserValue("VersePanoramaPrincipalPointY", panorama.principalPointY);
+    if (panorama.hasRadius)
+        stateset->setUserValue("VersePanoramaRadius", panorama.radius);
+    if (panorama.hasMask)
+    {
+        stateset->setUserValue("VersePanoramaHasMask", true);
+        stateset->setUserValue("VersePanoramaMaskType", panorama.maskImageType);
+    }
     geometry->setStateSet(stateset.get());
 
     osg::ref_ptr<osg::Geode> geode = new osg::Geode;
@@ -403,17 +530,41 @@ osg::Node* buildScene(const Document& document, const ReadOptions& options)
         osg::ref_ptr<osg::Vec3Array> vertices = new osg::Vec3Array;
         osg::ref_ptr<osg::Vec3Array> normals = new osg::Vec3Array;
         osg::ref_ptr<osg::Vec4ubArray> colors = new osg::Vec4ubArray;
+        osg::ref_ptr<osg::Vec2ubArray> classArray = new osg::Vec2ubArray;
+        osg::ref_ptr<osg::FloatArray> intensityArray = new osg::FloatArray;
         vertices->reserve(points.size()); normals->reserve(points.size()); colors->reserve(points.size());
-        bool hasColors = false, hasNormals = false;
+        classArray->reserve(points.size()); intensityArray->reserve(points.size());
+        bool hasColors = false, hasNormals = false, hasGrid = false;
+        bool hasClassification = false, hasIntensity = false;
+        int64_t firstRow = 0, lastRow = 0, firstColumn = 0, lastColumn = 0;
+        size_t rowCount = 0, columnCount = 0;
         for (size_t i = 0; i < points.size(); ++i)
         {
             const Point& point = points[i];
+            if (point.hasGridIndex)
+            {
+                if (!hasGrid)
+                {
+                    hasGrid = true;
+                    firstRow = lastRow = point.rowIndex;
+                    firstColumn = lastColumn = point.columnIndex;
+                }
+                else
+                {
+                    if (point.rowIndex < firstRow) firstRow = point.rowIndex;
+                    if (point.rowIndex > lastRow) lastRow = point.rowIndex;
+                    if (point.columnIndex < firstColumn) firstColumn = point.columnIndex;
+                    if (point.columnIndex > lastColumn) lastColumn = point.columnIndex;
+                }
+            }
             vertices->push_back(osg::Vec3((float)point.position.x, (float)point.position.y,
                                           (float)point.position.z));
+            colors->push_back(osg::Vec4ub(255, 255, 255, 255));
             if (point.hasColor)
             {
                 hasColors = true;
-                colors->push_back(osg::Vec4ub(point.color.r, point.color.g, point.color.b, point.color.a));
+                (*colors)[colors->size() - 1] = osg::Vec4ub(point.color.r, point.color.g,
+                                                            point.color.b, point.color.a);
             }
             if (point.hasNormal)
             {
@@ -421,12 +572,57 @@ osg::Node* buildScene(const Document& document, const ReadOptions& options)
                 normals->push_back(osg::Vec3((float)point.normal.x, (float)point.normal.y,
                                              (float)point.normal.z));
             }
+            classArray->push_back(osg::Vec2ub(point.hasClassification ? point.classification : 0,
+                                              point.hasClassificationFlags ? point.classificationFlags : 0));
+            if (point.hasClassification || point.hasClassificationFlags) hasClassification = true;
+            intensityArray->push_back(point.hasIntensity ? point.intensity : 0.0f);
+            if (point.hasIntensity) hasIntensity = true;
         }
 
         osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
         geometry->setName(document.filePath);
         geometry->setUseDisplayList(false);
         geometry->setUseVertexBufferObjects(true);
+        if (hasGrid)
+        {
+            rowCount = (size_t)(lastRow >= firstRow ? (lastRow - firstRow + 1) : 0);
+            columnCount = (size_t)(lastColumn >= firstColumn ? (lastColumn - firstColumn + 1) : 0);
+            geometry->setUserValue("VersePointHasGrid", true);
+            geometry->setUserValue("VersePointGridRows", (unsigned int)rowCount);
+            geometry->setUserValue("VersePointGridColumns", (unsigned int)columnCount);
+            geometry->setUserValue("VersePointFirstRow", (double)firstRow);
+            geometry->setUserValue("VersePointFirstColumn", (double)firstColumn);
+        }
+        if (!document.coordinateSystem.empty())
+            geometry->setUserValue("VersePointCoordinateSystem", document.coordinateSystem);
+        geometry->setUserValue("VersePointSourceKind", (int)document.kind);
+        std::map<std::string, std::string>::const_iterator versionItr =
+            document.metadata.find("Version");
+        if (versionItr != document.metadata.end())
+            geometry->setUserValue("VersePointSourceVersion", versionItr->second);
+        if (!document.scans.empty())
+        {
+            std::map<std::string, std::string>::const_iterator pointFormat =
+                document.scans[0]->properties.find("PointDataFormat");
+            if (pointFormat != document.scans[0]->properties.end())
+                geometry->setUserValue("VersePointSourcePointDataFormat", pointFormat->second);
+            std::map<std::string, std::string>::const_iterator rowMin =
+                document.scans[0]->properties.find("RowMinimum");
+            std::map<std::string, std::string>::const_iterator rowMax =
+                document.scans[0]->properties.find("RowMaximum");
+            std::map<std::string, std::string>::const_iterator colMin =
+                document.scans[0]->properties.find("ColumnMinimum");
+            std::map<std::string, std::string>::const_iterator colMax =
+                document.scans[0]->properties.find("ColumnMaximum");
+            if (rowMin != document.scans[0]->properties.end())
+                geometry->setUserValue("VersePointDeclaredRowMinimum", rowMin->second);
+            if (rowMax != document.scans[0]->properties.end())
+                geometry->setUserValue("VersePointDeclaredRowMaximum", rowMax->second);
+            if (colMin != document.scans[0]->properties.end())
+                geometry->setUserValue("VersePointDeclaredColumnMinimum", colMin->second);
+            if (colMax != document.scans[0]->properties.end())
+                geometry->setUserValue("VersePointDeclaredColumnMaximum", colMax->second);
+        }
         geometry->setVertexArray(vertices.get());
 #if OSG_VERSION_GREATER_THAN(3, 1, 8)
         if (hasColors && colors->size() == vertices->size())
@@ -446,6 +642,16 @@ osg::Node* buildScene(const Document& document, const ReadOptions& options)
         }
 #endif
         geometry->addPrimitiveSet(new osg::DrawArrays(GL_POINTS, 0, (GLsizei)vertices->size()));
+        if (hasClassification && classArray->size() == vertices->size())
+        {
+            classArray->setName("VersePointClassification");
+            geometry->getOrCreateUserDataContainer()->addUserObject(classArray.get());
+        }
+        if (hasIntensity && intensityArray->size() == vertices->size())
+        {
+            intensityArray->setName("VersePointIntensity");
+            geometry->getOrCreateUserDataContainer()->addUserObject(intensityArray.get());
+        }
         osg::ref_ptr<osg::Geode> geode = new osg::Geode;
         geode->addDrawable(geometry.get());
         root->addChild(geode.get());
@@ -492,9 +698,14 @@ public:
         supportsExtension("data", "SBF binary point cloud data");
         supportsExtension("bin", "CloudCompare CC BIN point cloud");
         supportsExtension("e57", "ASTM E57 point cloud and panorama");
+        supportsExtension("ptx", "Leica Cyclone PTX point grid");
         supportsOption("MaxPoints=<n>", "Maximum number of points to read");
         supportsOption("SubsampleStep=<n>", "Read every n-th point");
         supportsOption("NoTransform=1", "Keep coordinates in the file's own system");
+        supportsOption("Bounds=<xmin> <ymin> <zmin> <xmax> <ymax> <zmax>", "Inclusive crop box in output coordinates");
+        supportsOption("Classification=<n>", "Only read points with this classification code");
+        supportsOption("Blocks=<start>[:<count>]", "Read a range of point blocks (LGSx)");
+        supportsOption("MaxDegreeOfParallelism=<n>", "Decode independent point blocks with up to n threads");
         supportsOption("TextColumns=x,y,z,...", "Explicit delimited text column layout");
         supportsOption("Version=2|4", "LAS version when writing");
         supportsOption("PointFormat=2|6|7|8", "LAS point format when writing");
@@ -506,6 +717,11 @@ public:
         supportsOption("MaxCoordinateMagnitude=<v>", "PinPoint coordinate plausibility limit");
         supportsOption("PlyFormat=ascii|binary_little_endian|binary_big_endian", "PLY export format");
         supportsOption("PcdFormat=ascii|binary", "PCD export format");
+        supportsOption("PcdDoublePrecision=1", "Write PCD coordinates and normals as double precision");
+        supportsOption("PcdAlpha=1", "Write packed rgba fields instead of rgb");
+        supportsOption("PtsSignedIntensity=1", "Preserve signed PTS intensity values in -2048..2047");
+        supportsOption("E57ByteIntensity=1", "Write E57 intensity as scaled 8-bit instead of float32");
+        supportsOption("WriteCoordinateSystem=1", "Write the coordinate system record (LAS 1.2 GeoTIFF / E57 metadata)");
         supportsOption("PanoramaRadius=<v>", "Radius of imported FARO/E57 panorama spheres");
     }
 
@@ -518,8 +734,9 @@ public:
         if (fileName.empty()) return ReadResult::FILE_NOT_HANDLED;
         try
         {
-            Document document = pclio::open(fileName, optionsFromOSG(options));
-            osg::Node* node = buildScene(document, optionsFromOSG(options));
+            ReadOptions readOptions = optionsFromOSG(options);
+            Document document = pclio::open(fileName, readOptions);
+            osg::Node* node = buildScene(document, readOptions);
             if (!node) return ReadResult::ERROR_IN_READING_FILE;
             return node;
         }
@@ -538,17 +755,26 @@ public:
         if (fileName.empty()) return WriteResult::FILE_NOT_HANDLED;
         if (ext != "las" && ext != "laz" && ext != "xyz" && ext != "pts" && ext != "json" &&
             ext != "ply" && ext != "pcd" && ext != "c3db" && ext != "c3ptx" &&
-            ext != "sbf" && ext != "srf" && ext != "smf")
+            ext != "sbf" && ext != "srf" && ext != "smf" && ext != "e57")
             return WriteResult::FILE_NOT_HANDLED;
 
         PointsCollector collector;
         const_cast<osg::Node&>(node).accept(collector);
         Document document;
         document.filePath = fileName;
+        document.coordinateSystem = collector.coordinateSystem;
         std::shared_ptr<CachedScan> scan(new CachedScan);
         scan->id = "0"; scan->name = stemName(fileName);
         scan->pointCount = (long long)collector.points.size();
         scan->points = collector.points;
+        if (collector.hasSourceInfo)
+        {
+            document.kind = (FileKind)collector.sourceKind;
+            if (!collector.sourceVersion.empty())
+                document.metadata["Version"] = collector.sourceVersion;
+            if (!collector.sourcePointDataFormat.empty())
+                scan->properties["PointDataFormat"] = collector.sourcePointDataFormat;
+        }
         document.scans.push_back(scan);
 
         size_t skipped = 0;
@@ -560,7 +786,7 @@ public:
             else if (ext == "xyz")
                 exportXyz(document, fileName, exportOptions.readOptions, skipped);
             else if (ext == "pts")
-                exportPts(document, fileName, exportOptions.readOptions, skipped);
+                exportPts(document, fileName, exportOptions, skipped);
             else if (ext == "ply")
                 exportPly(document, fileName, exportOptions, skipped);
             else if (ext == "pcd")
@@ -571,6 +797,8 @@ public:
                 exportSbf(document, fileName, exportOptions, skipped);
             else if (ext == "srf" || ext == "smf")
                 exportPinPoint(document, fileName, exportOptions, skipped);
+            else if (ext == "e57")
+                exportE57(document, fileName, exportOptions, skipped);
             else
             {
                 long long maxSamples = 0;
