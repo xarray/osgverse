@@ -967,6 +967,7 @@ int main(int argc, char** argv)
     if (arguments.read("--no-moving-traffic")) movingCars = 0;
     double movingRadius = 420.0;
     arguments.read("--moving-radius", movingRadius);
+    bool noIdm = arguments.read("--no-idm");
     bool noSignals = arguments.read("--no-signals");
     int pedCount = 90;
     arguments.read("--peds", pedCount);
@@ -1280,7 +1281,7 @@ int main(int argc, char** argv)
     // Dynamic presentation layers: kinematic moving traffic with spinning wheels,
     // animated signal lamps, articulated walkers and elevated trains.
     ValdradaTrafficSystem dynamicTraffic(movingCars, movingRadius, movingRadius * 1.55,
-                                         movingCars > 0, !noSignals);
+                                         movingCars > 0, !noSignals, !noIdm);
     // Photoreal walkers from the peds24 assets (CARLA bodies + baked clip
     // skeletal animation, CPU skinning); falls back to procedural mannequins
     // when the assets are missing or --no-crowd is given.

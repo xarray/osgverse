@@ -10,6 +10,7 @@
 
 #include "valdrada_traffic.h"
 #include "valdrada_roadnav.h"
+#include "ctl1/Ctl1Signals.h"
 #include <osg/Geode>
 #include <osg/Group>
 #include <osg/MatrixTransform>
@@ -20,7 +21,7 @@ class ValdradaTrafficSystem
 {
 public:
     ValdradaTrafficSystem(int maxCars, double spawnRadius, double despawnRadius,
-                          bool movingEnabled, bool signalsEnabled);
+                          bool movingEnabled, bool signalsEnabled, bool idmEnabled = true);
     ~ValdradaTrafficSystem();
 
     /** Advance by dt seconds for a camera/streaming centre (world x east, y north). */
@@ -40,11 +41,14 @@ private:
         long long endNode;
         int endDir;
         unsigned int lastEdgeId;
+        int lane;
+        bool atSignalStop, atLeaderStop;
         osg::Vec3 pos;
         osg::Vec2 dir;
         Car() : s(0.0f), speed(8.0f), targetSpeed(8.0f), spin(0.0f), steer(0.0f),
                 yaw(0.0f), wheelRadius(0.34f), length(4.6f), endNode(-1), endDir(1),
-                lastEdgeId(0), pos(0.0f, 0.0f, 0.0f), dir(0.0f, 1.0f) {}
+                lastEdgeId(0), lane(0), atSignalStop(false), atLeaderStop(false),
+                pos(0.0f, 0.0f, 0.0f), dir(0.0f, 1.0f) {}
     };
 
     bool spawnCar(Car& car, double cx, double cy);
@@ -60,10 +64,12 @@ private:
     osg::ref_ptr<osg::Group> _lampRoot;
     unsigned int _builtLampRevision;
     std::vector<Car> _cars;
+    std::vector<osgVerse::Ctl1SignalRecord> _signalRecords;
     int _maxCars;
     double _spawnRadius, _despawnRadius;
-    bool _movingEnabled, _signalsEnabled;
-    double _time;
+    bool _movingEnabled, _signalsEnabled, _idmEnabled;
+    double _time, _lastSimLogTime;
+    int _stoppedAtSignal, _stoppedByLeader;
     unsigned int _rng;
     unsigned int _builtSignalRevision;
     int _signalCount;

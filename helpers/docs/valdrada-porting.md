@@ -256,6 +256,10 @@ DLL 要同步到 `sdk\bin`（和 `osg-build\compat_x64\sdk\bin` 的插件目录�
 * 2026-12-23 第二阶段（绘制层遗留）：`LoadSceneGLTF`/`LoadTextureKTX` 重建后 `osgVerse_Valdrada` 通过；日志 `[Crowd] template ... atlas=2048x1024 (7 cells)`、`[Crowd] loaded 6 templates (24 albedo layers, 5 hair layers, clip 's_neutral_walk')`、`crowd layer: 6 templates`、`lamp glow: N luminaires`；街景截图（`-1225 -2699 4.3`→`-1238 -2690 4.3`，`--peds 24 --ped-radius 22`）可见 6 种写实男女行人（夹克/牛仔裤/肤色/背包/发丝）自然迈步；`--no-crowd` 回退程序化关节人形正常；`--time-of-day night|golden|dusk` 与默认 day 截图无回归（夜景路灯/车辆光晕可读、亮度正常）。
 * 坑：①`std_pbr_lighting.frag.glsl` 对 DiffuseMap 采样值再做 `pow(..., 2.2)`，图集/贴图必须存**原始 sRGB**；若提前线性化，深色衣料会被压成纯黑并被蓝色天空高光主导（看起来像"深蓝噪点"）。②peds24 的 refT/refR/IBM 与 GLB 网格都在 glTF Y-up/+Z 前空间，蒙皮须在 glTF 空间计算后再旋转到 Z-up/+Y 前；不能先套加载器根的 Y→Z 矩阵。③`LoadTextureKTX.h` 需自带 `<osgDB/Options>` 才能被应用单独包含。
 
-**下一阶段（仿真，待开始）**：绘制层遗留（环境预设、路灯/车灯 glow、写实 peds24 人群）已完成；剩下的绘制项
-只有建筑窗光、天气雨雪与坐姿人群。接下来把运动学车流替换为 IDM 跟驰/换道/避撞与信号停止线相位联动，行人信号
-过街与避让，以及 ATRK/协议回放。
+**仿真第一阶段（2026-12-23 已开始）**：绘制层遗留（环境预设、路灯/车灯 glow、写实 peds24 人群）已完成；剩下的
+绘制项只有建筑窗光、天气雨雪与坐姿人群。`ValdradaTrafficSystem` 已接入 IDM 纵向控制（前车 60m 锥内找领航车 +
+信号停止线虚拟前车；红必停、黄可停则停；`--no-idm` 回退运动学）与信号停止线联动：道路图 `Ctl1RoadNode::signal`
+与边端点几乎不连通（176 个信号节点仅 1 个有出边），因此信号路口改用 `Ctl1Signals` kind 5 灯杆的 24m 邻域判定；
+相位按车头朝向取 NS/EW 40s 周期。验证日志 `[Valdrada][Sim]`：EW 红灯期间 stopped(signal)=2、队列渐长
+（avgSpeed 9.2→4.4），t=20 转绿后归零并恢复 9.0。剩余仿真：换道/避碰/路口让行、行人信号过街与避让、
+ATRK/协议回放。

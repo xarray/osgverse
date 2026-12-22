@@ -90,9 +90,10 @@ namespace
 }
 
 ValdradaTrafficSystem::ValdradaTrafficSystem(int maxCars, double spawnRadius, double despawnRadius,
-                                             bool movingEnabled, bool signalsEnabled)
+                                             bool movingEnabled, bool signalsEnabled, bool idmEnabled)
     : _maxCars(maxCars), _spawnRadius(spawnRadius), _despawnRadius(despawnRadius),
-      _movingEnabled(movingEnabled), _signalsEnabled(signalsEnabled), _time(0.0),
+      _movingEnabled(movingEnabled), _signalsEnabled(signalsEnabled), _idmEnabled(idmEnabled),
+      _time(0.0), _lastSimLogTime(-10.0), _stoppedAtSignal(0), _stoppedByLeader(0),
       _rng(0x9E3779B9u), _builtSignalRevision(0xffffffffu), _signalCount(0),
       _builtLampRevision(0xffffffffu)
 {
@@ -157,6 +158,7 @@ bool ValdradaTrafficSystem::spawnCar(Car& car, double cx, double cy)
         car.endNode = dir > 0 ? e.nodeB : e.nodeA;
         car.endDir = dir;
         car.lastEdgeId = e.id;
+        car.lane = lane;
         car.targetSpeed = osg::clampBetween(e.speed * (float)(0.72f + 0.35f * rand01()), 6.0f, 17.0f);
         car.speed = car.targetSpeed;
         car.path.sample(car.s, car.pos, car.dir);
@@ -250,6 +252,7 @@ bool ValdradaTrafficSystem::extendCar(Car& car, const osgVerse::Ctl1RoadGraphMan
     car.endNode = pick.dir > 0 ? ne.nodeB : ne.nodeA;
     car.endDir = pick.dir;
     car.lastEdgeId = ne.id;
+    car.lane = lane;
     car.targetSpeed = osg::clampBetween(ne.speed * (float)(0.72f + 0.35f * rand01()), 6.0f, 17.0f);
     return true;
 }
@@ -259,6 +262,12 @@ void ValdradaTrafficSystem::update(double dt, double centerX, double centerY)
     dt = osg::clampBetween(dt, 0.0, 0.1);
     _time += dt;
     osgVerse::Ctl1RoadGraphManager* graph = osgVerse::Ctl1RoadGraphManager::instance();
+    if (_signalsEnabled)
+    {
+        unsigned int rev = osgVerse::Ctl1SignalManager::instance()->getRevision();
+        if (rev != _builtSignalRevision) rebuildSignals();
+        updateSignals(_time);
+    }
 
     if (_movingEnabled && _maxCars > 0)
     {
@@ -283,8 +292,91 @@ void ValdradaTrafficSystem::update(double dt, double centerX, double centerY)
                 if (!extendCar(car, graph))
                 { spawnCar(car, centerX, centerY); continue; }
             }
-            car.speed += (car.targetSpeed - car.speed) * (float)osg::minimum(1.0, dt * 1.3);
-            float ds = car.speed * (float)dt;
+            // ---- IDM longitudinal control: car-following + signal stop line ----
+            float ds = 0.0f;
+            bool mustStopAtLine = false; float stopCenterMax = 0.0f;
+            if (_idmEnabled)
+            {
+                const float A = 1.8f, B = 2.2f, T = 1.1f, s0 = 2.2f;
+                float v0 = osg::maximum(car.targetSpeed, 0.1f);
+                float v = car.speed;
+                float accel = A * (1.0f - powf(v / v0, 4.0f));   // free-road term
+                car.atSignalStop = false; car.atLeaderStop = false;
+                // Leader on the same lane: nearest vehicle ahead in the heading cone.
+                float bestGap = 1e9f, leadV = 0.0f;
+                for (size_t j = 0; j < _cars.size(); ++j)
+                {
+                    if (j == i) continue;
+                    const Car& o = _cars[j];
+                    if (o.inst.proto < 0 || o.path.pts.size() < 2) continue;
+                    float rx = o.pos.x() - car.pos.x(), ry = o.pos.y() - car.pos.y();
+                    float ahead = rx * car.dir.x() + ry * car.dir.y();
+                    if (ahead <= 0.0f || ahead > 60.0f) continue;
+                    float lat = fabsf(rx * car.dir.y() - ry * car.dir.x());
+                    if (lat > 2.1f) continue;
+                    float align = o.dir.x() * car.dir.x() + o.dir.y() * car.dir.y();
+                    if (align < 0.35f) continue;
+                    float gap = ahead - 0.5f * (car.length + o.length);
+                    if (gap < bestGap) { bestGap = gap; leadV = o.speed; }
+                }
+                if (bestGap < 1e8f)
+                {
+                    float dv = v - leadV;
+                    float sStar = s0 + osg::maximum(0.0f, v * T + v * dv / (2.0f * sqrtf(A * B)));
+                    float g = osg::maximum(bestGap, 0.35f);
+                    accel -= A * (sStar / g) * (sStar / g);
+                    if (g < 10.0f && v < 1.0f) car.atLeaderStop = true;
+                }
+                // Signal stop line: red always stops, amber stops when feasible.
+                if (_signalsEnabled && !_signalRecords.empty())
+                {
+                    // The compiled graph's node signal flags are largely detached from
+                    // the edge endpoints, so a signalized approach is one whose edge end
+                    // lies next to a placed vehicle signal mast (kind 5).
+                    osg::Vec3 endPos = car.path.pts.back();
+                    bool nearSig = false;
+                    for (size_t k = 0; k < _signalRecords.size(); ++k)
+                    {
+                        const osgVerse::Ctl1SignalRecord& sr = _signalRecords[k];
+                        if (sr.kind != 5) continue;
+                        float ex = sr.pos.x() - endPos.x(), ey = sr.pos.y() - endPos.y();
+                        if (ex * ex + ey * ey < 24.0f * 24.0f) { nearSig = true; break; }
+                    }
+                    if (nearSig)
+                    {
+                        bool ew = fabsf(car.dir.x()) > fabsf(car.dir.y());
+                        double c = fmod(_time, 40.0); if (c < 0.0) c += 40.0;
+                        int st = ew ? ((c >= 20.0 && c < 35.0) ? 2 : ((c >= 35.0 && c < 38.0) ? 1 : 0))
+                                    : ((c < 15.0) ? 2 : ((c < 18.0) ? 1 : 0));
+                        float stopS = car.path.length - 1.5f;
+                        float stopCenter = stopS - 0.5f * car.length;
+                        float gap = stopCenter - car.s;
+                        if (st != 2 && gap > -0.3f && gap < 70.0f)
+                        {
+                            bool canStop = (st == 0) || (gap > v * v / (2.0f * 3.0f) + 1.0f);
+                            if (canStop)
+                            {
+                                mustStopAtLine = true; stopCenterMax = stopCenter;
+                                float sStar = s0 + v * T + v * v / (2.0f * sqrtf(A * B));
+                                float g = osg::maximum(gap, 0.35f);
+                                accel -= A * (sStar / g) * (sStar / g);
+                                if (gap < 1.5f && v < 1.0f) car.atSignalStop = true;
+                            }
+                        }
+                    }
+                }
+                accel = osg::clampBetween(accel, -6.0f, 2.2f);
+                car.speed = osg::clampBetween(car.speed + accel * (float)dt, 0.0f, car.targetSpeed * 1.05f);
+            }
+            else
+                car.speed += (car.targetSpeed - car.speed) * (float)osg::minimum(1.0, dt * 1.3);
+            ds = car.speed * (float)dt;
+            if (mustStopAtLine)
+            {
+                if (car.s < stopCenterMax + 0.05f && car.s + ds > stopCenterMax)
+                { ds = osg::maximum(0.0f, stopCenterMax - car.s); car.speed = 0.0f; }
+                if (fabsf(car.s - stopCenterMax) <= 0.15f) { ds = 0.0f; car.speed = 0.0f; }
+            }
             car.s += ds;
             if (car.s >= car.path.length)
             {
@@ -326,11 +418,21 @@ void ValdradaTrafficSystem::update(double dt, double centerX, double centerY)
         }
     }
 
-    if (_signalsEnabled)
+    if (_movingEnabled && _idmEnabled && _time - _lastSimLogTime >= 2.0)
     {
-        unsigned int rev = osgVerse::Ctl1SignalManager::instance()->getRevision();
-        if (rev != _builtSignalRevision) rebuildSignals();
-        updateSignals(_time);
+        _lastSimLogTime = _time;
+        _stoppedAtSignal = 0; _stoppedByLeader = 0; double vsum = 0.0; int vn = 0;
+        for (size_t i = 0; i < _cars.size(); ++i)
+        {
+            const Car& c = _cars[i];
+            if (c.inst.proto < 0 || c.path.pts.size() < 2) continue;
+            if (c.atSignalStop) ++_stoppedAtSignal;
+            if (c.atLeaderStop) ++_stoppedByLeader;
+            vsum += c.speed; ++vn;
+        }
+        OSG_NOTICE << "[Valdrada][Sim] t=" << _time << "s cars=" << vn
+                   << " stopped(signal=" << _stoppedAtSignal << ", leader=" << _stoppedByLeader
+                   << ") avgSpeed=" << (vn > 0 ? vsum / vn : 0.0) << std::endl;
     }
     unsigned int lampRev = osgVerse::Ctl1LampManager::instance()->getRevision();
     if (lampRev != _builtLampRevision) rebuildLamps();
@@ -382,6 +484,7 @@ void ValdradaTrafficSystem::rebuildSignals()
     }
     std::vector<osgVerse::Ctl1SignalRecord> recs;
     osgVerse::Ctl1SignalManager::instance()->getAll(recs);
+    _signalRecords = recs;
     _signalCount = (int)recs.size();
     if (recs.empty()) return;
 
