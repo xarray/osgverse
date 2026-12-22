@@ -35,6 +35,7 @@ static void APIENTRY twDebugCallback(GLenum source, GLenum type, GLuint id, GLen
 
 extern "C" void twInstallGLDebug()
 {
+#if !defined(VERSE_NO_NATIVE_WINDOW)
     const char* ver = (const char*)glGetString(GL_VERSION);
     const char* sl = (const char*)glGetString(GL_SHADING_LANGUAGE_VERSION);
     const char* ren = (const char*)glGetString(GL_RENDERER);
@@ -52,4 +53,5 @@ extern "C" void twInstallGLDebug()
     glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
     std::printf("[GLDEBUG] installed\n");
     std::fflush(stdout);
+#endif
 }

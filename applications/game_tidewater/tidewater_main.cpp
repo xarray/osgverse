@@ -47,8 +47,8 @@
 #include <osgUtil/CullVisitor>
 #include <osgViewer/Viewer>
 #include <osgViewer/GraphicsWindow>
-#ifdef _WIN32
-#include <osgViewer/api/Win32/GraphicsWindowWin32>
+#if defined(_WIN32) && !defined(VERSE_NO_NATIVE_WINDOW)
+#   include <osgViewer/api/Win32/GraphicsWindowWin32>
 #endif
 #ifdef _WIN32
 #include <windows.h>
@@ -4685,7 +4685,7 @@ int main(int argc, char** argv)
     {
         viewer.getCamera()->setGraphicsContext(gc.get());
         viewer.getCamera()->setViewport(new osg::Viewport(0, 0, kWinW, kWinH));
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(VERSE_NO_NATIVE_WINDOW)
         // A borderless window is created without focus and usually lands behind whatever is on
         // screen, which looks exactly like "it did not start". Raise it once, from inside the
         // process that owns it.
@@ -4724,7 +4724,7 @@ int main(int argc, char** argv)
 
     // TW_GLDBG=1 routes GL errors through KHR_debug, so the driver names the call that raised them
     // (a bare 'invalid operation' in the log does not say which state was rejected).
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(VERSE_NO_NATIVE_WINDOW)
     if (const char* gd = std::getenv("TW_GLDBG")) if (gd[0] == '1')
     {
         // wglGetProcAddress only resolves extension entry points for the *current* context.
@@ -4752,7 +4752,7 @@ int main(int argc, char** argv)
     // The borderless window's client area is exactly kWinW x kWinH, so the HDR target and the
     // camera viewport are the same rectangle by construction -- no probing, no black band.
     viewer.realize();
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(VERSE_NO_NATIVE_WINDOW)
     // OSG only calls setSyncToVBlank() when traits->vsync is true, so a false Traits leaves the
     // driver's default interval (1) in place. Set the interval explicitly on the realized window;
     // wglSwapIntervalEXT applies to the CURRENT context, so makeCurrent is required (without it
@@ -5831,7 +5831,7 @@ int main(int argc, char** argv)
     const char* swapOnlyEnv = std::getenv("TW_SWAPONLY");
     if (swapOnlyEnv && std::atoi(swapOnlyEnv) == 1)
     {
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(VERSE_NO_NATIVE_WINDOW)
         if (osgViewer::GraphicsWindowWin32* gw = dynamic_cast<osgViewer::GraphicsWindowWin32*>(
                 viewer.getCamera()->getGraphicsContext()))
         {

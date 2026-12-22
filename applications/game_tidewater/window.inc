@@ -62,7 +62,7 @@ namespace twWindow
 
 #ifdef TW_WINDOW_IMPL
 // ---------------------------------------------------------------------------- implementation
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(VERSE_NO_NATIVE_WINDOW)
 namespace twWindow
 {
 namespace
