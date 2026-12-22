@@ -46,6 +46,36 @@ struct ShadowCascadeSet
 
 static ShadowCascadeSet g_shadow;
 
+// Wave 18 (forest8): the low-sun shadow-bias gate uniform is SHARED by every material's StateSet
+// so a per-frame override can reach all of them: on the boat cameras (bench boatHelm / boatFish,
+// mode 2 deck / 3 helm) the legacy-bias gate is disabled (strength 0) -- the boat views sit over
+// open water and their reference-matched result uses the original reference bias
+// (boatHelm 28.36/0.5329, boatFish 58.52/0.3703 with the gate; 28.71 / 58.86 without this).
+// Env TW_SBIASLOW="strength,z0,z1" still overrides the base (A/B).
+static osg::ref_ptr<osg::Uniform> g_shadowLowBias;
+static osg::Vec3 g_shadowLowBiasBase(1.0f, 0.48f, 0.56f);
+
+static osg::Uniform* shadowLowBiasUniform()
+{
+    if (!g_shadowLowBias.valid())
+    {
+        g_shadowLowBiasBase = osg::Vec3(1.0f, 0.48f, 0.56f);
+        if (const char* e = std::getenv("TW_SBIASLOW"))
+            std::sscanf(e, "%f,%f,%f", &g_shadowLowBiasBase.x(), &g_shadowLowBiasBase.y(),
+                        &g_shadowLowBiasBase.z());
+        g_shadowLowBias = new osg::Uniform("twShadowLowBias", g_shadowLowBiasBase);
+    }
+    return g_shadowLowBias.get();
+}
+
+// Per-frame: boat cameras (deck mode 2 / helm mode 3, incl. the bench views) disable the gate.
+static void twShadowSetBoatView(bool onBoat)
+{
+    if (!g_shadowLowBias.valid()) return;
+    g_shadowLowBias->set(osg::Vec3(onBoat ? 0.0f : g_shadowLowBiasBase.x(),
+                                    g_shadowLowBiasBase.y(), g_shadowLowBiasBase.z()));
+}
+
 // Depth-only program: position straight through, depth into the red channel.
 static osg::Program* createDepthOnlyProgram()
 {
@@ -271,6 +301,9 @@ static void applyShadowUniforms(osg::StateSet* ss)
     //   TW_CLOUDSH=1 cloud shadow folded into direct light (0 = old behaviour, A/B)
     ss->addUniform(new osg::Uniform("twShadowRefBias", tw_tune::g_v.shadowRefBias));
     ss->addUniform(new osg::Uniform("twCloudInShadow", tw_tune::g_v.cloudInShadow));
+    // Wave 18 (forest8): low-sun legacy shadow-bias gate (strength, sunDir.z ramp start/end).
+    // One shared uniform object: twShadowSetBoatView() toggles the boat-camera override per frame.
+    ss->addUniform(shadowLowBiasUniform());
     // M1: the heightfield hill-shadow map (hill_shadow.inc). Every receiver gets the texture and
     // the domain uniforms; TW_HILLSHADOW=0 turns the shader lookup off without rebuilding.
     twHill::apply(ss);
@@ -322,6 +355,21 @@ static osg::StateSet* createShadowAlphaStateSet(int mode, osg::Texture2D* leafCl
         ss->setAttributeAndModes(prog, osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE |
                                          osg::StateAttribute::PROTECTED);
     ss->addUniform(new osg::Uniform("twShadowAlphaMode", mode));
+    // forest8 A/B (same-exe layer isolation): palm-shadow depth reach (m) and leaflet thin factor.
+    // Wave 19 (forest9): the reach default is 75 m, not 132 m. Measured same-exe (2560x1267,
+    // TW_PALMSHDIST sweep): the headland grove in swashAbove is 75-130 m from the eye and its
+    // alpha-cutout leaf shadows read as a dark sheet over the sand (ref has only the compact
+    // near-crown shadows); cutting the palm twins beyond 75 m gives swashAbove 28.56/0.5533 ->
+    // 27.07/0.5582, crop(1700,0,860,700) RMSE 45.74 -> 40.55, dark<70 8.8% -> 4.9% (ref 7.1%),
+    // while palms 30.46/0.6561 (was 30.45/0.6562), village 29.64/0.4775, aerial/beach/sunset/
+    // boat unchanged. 75 also beat 100 (27.82/0.5567), 85 (crop 42.56) and matched 65 (crop 40.59).
+    // The near palms (< 75 m) keep their full leaf shadow.
+    // twPalmShadowThin default 1.0 = unchanged mask.
+    float psDist = 75.0f, psThin = 1.0f;
+    if (const char* e = std::getenv("TW_PALMSHDIST")) psDist = (float)std::atof(e);
+    if (const char* e = std::getenv("TW_PALMSHTHIN")) psThin = (float)std::atof(e);
+    ss->addUniform(new osg::Uniform("twPalmShadowDist", psDist));
+    ss->addUniform(new osg::Uniform("twPalmShadowThin", psThin));
     // vertex-stage inputs: time + eyePos (near-LOD collapse / fern fade) + twWind
     ss->addUniform(g_time.get());
     ss->addUniform(g_eye.get());

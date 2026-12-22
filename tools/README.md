@@ -9,7 +9,7 @@
 
 | 路径 | 作用 |
 |---|---|
-| `build.ps1` | 串行锁构建 `osgVerse_Game_TideWater` 并同步 shader 树到 `build/verse/shaders/tidewater/` |
+| `build.ps1` | 串行锁构建 `osgVerse_Game_TideWater` 并同步 shader 树到 `build/shaders/tidewater/` |
 | `shot.ps1` | 用当前构建拍一张确定性的 review 静帧（`TW_DBGVIEW`/`TW_EYE`/`TW_TOD`/`TW_SHOT` 等），输出 BMP/PNG/日志 |
 | `assets/convert_audio.mjs` | `reference/public/audio` → `assets/audio`（43 ogg + 3 层 PCM WAV + CREDITS/README/manifest） |
 | `assets/make_whale_assets.mjs` | `reference/public/models/whale` → `assets/whale`（4 件） |
@@ -31,7 +31,7 @@
 | Chrome / Edge（WebGPU） | 实测 Chrome 158 headless（`--headless=new` + `--enable-unsafe-webgpu`）；`--chrome` 或 `CHROME_PATH` 覆盖 | 参考静帧抓取 |
 | GPU | 参考抓帧与移植渲染都需要真 GPU；远程桌面/无 GPU 环境会失败 | 参考抓取、截图、对拍 |
 | `reference/` | 上游 Tidewater 源码快照（MIT；`git clone` 上游放到仓库根，或 `--root`/`TW_REF_ROOT`）；需要 `reference/src/main.js` | 参考抓取、三个资产 bootstrap、oracle |
-| 移植端构建 | `build/verse/bin/osgVerse_Game_TideWater.exe`（`tools/build.ps1`）；OSG 3.6.5 在 `build/sdk`（插件 `osgPlugins-3.6.5`）；VS 18 / MSVC 14.51（旧验证用 MinGW-w64 UCRT + Ninja 也可） | port 截图/对拍 |
+| 移植端构建 | `build/bin/osgVerse_Game_TideWater.exe`（`tools/build.ps1`）；OSG 3.6.5 在 `build/sdk`（插件 `osgPlugins-3.6.5`）；VS 18 / MSVC 14.51（旧验证用 MinGW-w64 UCRT + Ninja 也可） | port 截图/对拍 |
 | `bmp2png.cjs`（仓库根） | 本地工具、**未入库**（根 `.gitignore` 忽略）；`shot.ps1` 的 PNG 转换用它。缺失时 `.bmp` 仍在，只是不再生成 `.png`；`compare.mjs` 直接读 BMP | `shot.ps1` 的 `.png` 输出 |
 
 `tools/ref_capture` 的参考抓取只在 Windows 上验证过（`taskkill`、默认路径）；Linux/macOS 需改 `--chrome`/`--ffmpeg` 并自备进程清理。
@@ -45,14 +45,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/build.ps1 -Target osgV
 ```
 
 - 参数：`-Target`（默认 `osgVerse_Game_TideWater`）、`-SyncOnly`、`-Quiet`。
-- 先同步 `assets/shaders/tidewater/*` → `build/verse/shaders/tidewater/`，再 `cmake --build build/verse --config Release --target …`；
-  成功输出 `BUILD OK exe=<bytes> <mtime> <path>`。构建树需先按 app README 配置好（`build/verse` 已存在）。
+- 先同步 `assets/shaders/tidewater/*` → `build/shaders/tidewater/`，再 `cmake --build build --config Release --target …`；
+  成功输出 `BUILD OK exe=<bytes> <mtime> <path>`。构建树需先按 app README 配置好（`build` 已存在）。
 - **串行锁**：用 `tmp/build.lock` 目录锁让并行 agent 不撞 MSBuild；最多等 900 s（每 5 s 重试），超时抛 `timed out waiting for build lock`。
   锁在 `finally` 释放。**`shot.ps1` 复用同一把锁**（运行 demo 时持有，构建会等 demo 结束；demo 间串行，避免 `LNK1104` 与 FPS 互相干扰）。
   `build.ps1`/`shot.ps1` 获取锁后写 `tmp/build.lock/owner`（`<PID> <tag> <time>`）；等待时若 owner PID 已死，或 owner-less 锁超过 240 s 且无 build/demo 进程，
   会自动清锁重试。手动脚本若直接占用该锁，也建议写 `owner`；确认无进程运行时可手动删除残留 `tmp/build.lock`。
 - **增量构建坑**：历史上出现过 exe 时间戳没变 / `.inc` 改动没重编（MSBuild 增量 + 并发、或旧进程占用 exe 导致 `LNK1104`）。
-  构建后检查 `BUILD OK` 里的 exe 时间戳；怀疑没生效时先确认没有残留 `osgVerse_Game_TideWater.exe`，删 `build/verse/bin/osgVerse_Game_TideWater.exe` 与对应 `tidewater_main.obj` 再编。
+  构建后检查 `BUILD OK` 里的 exe 时间戳；怀疑没生效时先确认没有残留 `osgVerse_Game_TideWater.exe`，删 `build/bin/osgVerse_Game_TideWater.exe` 与对应 `tidewater_main.obj` 再编。
 - MSVC 会打印 `D9002: ignoring unknown option '-ffp-contract=off'`（CMake 为 GCC 设的选项，MSVC 忽略；不影响构建）。
 - 若改了 C++/`.inc`：`tools/build.ps1`；若只改 GLSL：`-SyncOnly` 即可（但新 shader 需重跑以编译验证）。
 
@@ -83,7 +83,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/shot.ps1 -Out tmp/m0/w
 - 输出日志尾部会打印 `missing|whale model|scanned props|groups,|individuals|audio: … started|fish generated|final fps|steady fps|TW_DBGVIEW|fixed dt|shot:` 中最后 8 行；完整日志在 `<Out>.log`。
 - **`TW_T0` 注意**：单帧 `--shot` 默认固定 `dt=1/60`、warmup/capture=120、`T0=0.26`；`TW_SEQ` 运动序列在**未设 `TW_T0`** 时用 `T0 = simTime`（帧号×dt）。
   `shot.ps1` 默认设 `TW_T0=0.26`，所以 **TW_SEQ 运动序列要么直接跑 exe（不设 `TW_T0`），要么用 `-NoT0`**（M0 后补；例：`tools/shot.ps1 -NoT0 -Out tmp/m0/seq -Res 960x540 -ExtraEnv "TW_SEQ=3;TW_SEQ_EVERY=30"`）。
-- 直接跑 exe 的示例（在 `build/verse/bin` 下，`PATH` 含 `build/verse/bin` 与 `build/sdk/bin`，设 `OSG_LIBRARY_PATH=build/sdk/bin/osgPlugins-3.6.5` 与 `TW_ASSET_DIR`）：
+- 直接跑 exe 的示例（在 `build/bin` 下，`PATH` 含 `build/bin` 与 `build/sdk/bin`，设 `OSG_LIBRARY_PATH=build/sdk/bin/osgPlugins-3.6.5` 与 `TW_ASSET_DIR`）：
   `osgVerse_Game_TideWater.exe --shot "<abs path>\seq.bmp"`；`TW_SEQ=3;TW_SEQ_EVERY=30;TW_SEQ_START=120`。
 - 交互运行：`powershell -NoProfile -ExecutionPolicy Bypass -File run_tidewater.ps1 -Res 1600x900`（旧脚本；设置 `PATH`/`OSG_LIBRARY_PATH`/`TW_ASSET_DIR`/`TW_RES` 后启动 exe，`--shot` 可作额外参数传入）。
   **执行策略**：未加 `-ExecutionPolicy Bypass` 时，受控机器可能拒绝运行 `.ps1`（`run_tidewater.ps1` / `tools/*.ps1` 同理）；用
@@ -120,7 +120,7 @@ node tools/assets/repack_props.mjs --src DIR --out DIR --ffmpeg EXE
 - 云形状 `assets/clouds/cloudshape64.raw`：取上游 `reference/public/clouds/baseShape64.bin` 的 mip0（提取说明见 `assets/clouds/README.md`；
   或由上游 `reference/tools_gen_clouds.mjs` 重生成 `baseShape64.bin` 后提取）；缺失时 `gen/tw_gen_cloud.h` 生成兜底。
   `cloudmap_2048.raw`/`weather_1024.raw` 由运行时生成，无需 bootstrap。
-- 生成类资产（20 文件 163.3 MiB）不需要 bootstrap：首次运行自动生成到 `build/verse/bin/gen_cache/`；`--bake-assets <dir>` 导出。
+- 生成类资产（20 文件 163.3 MiB）不需要 bootstrap：首次运行自动生成到 `build/bin/gen_cache/`；`--bake-assets <dir>` 导出。
 - keyart/开始界面资产（`reference/public/ui/keyart*.jpg`）属 M2，当前不转换。
 - **M1 工作区新增（非 M0）**：`tools/assets/bake_village_maps.mjs`（从参考 `TextureBaker.js` 烘焙村落 14 张 PBR map 到 `assets/village/`，需 `reference/` 里 `npm install` 的 `webgpu`；清单 `village_maps.manifest.json`）。它不属于 M0 三个 bootstrap 脚本，验收随 M1 村落材质任务。
 - 恢复后自检：`scanned props loaded: 14 meshes`、`whale model: 3469416 B`、`audio: 3/3 layers started`、`Fish: 18 species, 62 groups, 1996 individuals`；
@@ -168,7 +168,7 @@ node tools/ref_capture/make_refshots.mjs                                        
 
 ```bat
 call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
-cd /d osgverse\applications\tidewater_demo\tools
+cd /d applications\game_tidewater\tools
 cl /nologo /std:c++17 /O2 /EHsc /I.. fish_check.cpp /Fe:fish_check.exe
 ```
 
@@ -183,7 +183,7 @@ cl /nologo /std:c++17 /O2 /EHsc /I.. fish_check.cpp /Fe:fish_check.exe
 | `无法加载文件 … 因为在此系统上禁止运行脚本` / `running scripts is disabled` | PowerShell 执行策略。用 `powershell -NoProfile -ExecutionPolicy Bypass -File <script>`（或 `pwsh -ExecutionPolicy Bypass -File`）；不要改系统策略。`run_tidewater.ps1`、`tools/*.ps1` 都适用。 |
 | `timed out waiting for build lock` / 构建一直等 | `tmp/build.lock` 被另一个构建占用或上次异常中断残留。等并行构建结束；确认无构建进程后删除 `tmp/build.lock` 再试。不要同时手动跑 `cmake --build` 绕过锁。 |
 | `LNK1104 无法打开 osgVerse_Game_TideWater.exe` | 旧的 demo 进程仍占用 exe。等它退出/关闭窗口后重试；确认没有残留 `osgVerse_Game_TideWater.exe`。 |
-| 构建显示成功但画面没变 / `.inc` 改动没生效 | MSBuild 增量/并发问题（见 `../helpers/docs/fidelity/m0/props.md` §7）。核对 exe 时间戳；删 `build/verse/bin/osgVerse_Game_TideWater.exe` 与 `tidewater_main.obj` 强制重编；确认 `build/verse/shaders/tidewater/` 已同步。 |
+| 构建显示成功但画面没变 / `.inc` 改动没生效 | MSBuild 增量/并发问题（见 `../helpers/docs/fidelity/m0/props.md` §7）。核对 exe 时间戳；删 `build/bin/osgVerse_Game_TideWater.exe` 与 `tidewater_main.obj` 强制重编；确认 `build/shaders/tidewater/` 已同步。 |
 | 参考抓取/对拍端口占用（5190 / 5191 / 9223） | `capture_ref` 会明确报错，不会杀别人的进程。清掉旧 `refharness`/`ref_server` 与 `chrome-ref*` 残留，或 `--debug-port`/`--port`/`--collector` 换端口；详见 `tools/ref_capture/README.md`。 |
 | 重抓参考后与 `refshots`/基线差 RMSE≈0.66（SSIM≈0.9982） | GPU 繁忙时参考默认云路径的均匀小变体（~+0.42/255），不是抓坏；安静环境重抓即可。`?oldClouds` 不受影响。噪声地板 ~0.7 RMSE，远小于 port 差异 27–35。 |
 | Chrome 起不来 / `navigator.gpu` false / 抓不到 `.bgra` | 需要真 GPU 会话与支持 WebGPU 的 Chrome/Edge；首次/清缓存后 shader 编译 1–2 分钟，调大 `--timeout`；`--headed` 看页面；确认 `reference/src/main.js` 存在。 |

@@ -59,3 +59,11 @@ INSTALL(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/shaders/tidewater" DESTINATION "sh
 INSTALL(FILES "${CMAKE_CURRENT_SOURCE_DIR}/download_assets.py" DESTINATION ${INSTALL_BINDIR})
 TARGET_COMPILE_DEFINITIONS(${EXE_NAME} PRIVATE
     TW_ASSET_DOWNLOADER_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}/download_assets.py")
+
+# The scanned props load through osgVerse's verse_mesh plugin with a .obj.verse_mesh pseudo extension.
+# Building the demo alone used to skip the plugin (tools/build.ps1 builds only this target), which
+# silently left all 14 props unloaded. Build it as a dependency when the plugin directory is enabled.
+IF(TARGET osgdb_verse_mesh)
+    ADD_DEPENDENCIES(${EXE_NAME} osgdb_verse_mesh)
+ENDIF()
+

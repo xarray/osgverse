@@ -16,8 +16,65 @@ in float vShrub;
 uniform sampler2D vegImpA;
 uniform sampler2D vegImpB;
 uniform float shadowDisable;
+uniform vec3 canopyTint;       // Wave 15: crown albedo trim (was hard-coded 1.14/0.94/1.14)
+uniform vec4 canopyLowSun;     // x = additive low-sun gain, yz = sunDir.z ramp
+uniform float canopyNoHill;    // 0..1: drop the terrain heightfield shadow from this crown
+uniform vec4 canopyImpA;       // x aoFloor, y ambient floor, z sky fill, w ground bounce
+uniform vec4 canopyHiSun;      // Wave 16: x high-sun crown shade, yz sunDir.z ramp, w noise mix
+uniform vec4 canopyWarmFill;   // Wave 16: x low-sun ambient gain, yz sunDir.z band, w additive gain
+uniform float canopyWarmGamma; // Wave 16: low-sun shadow-lift gamma (0 = off)
 
 out vec4 fragColor;
+
+// Cascade + cloud sun visibility of sampleShadow(), without the heightfield hill shadow
+// (reference materialSunModulation:121 only reaches the terrain material; foliage keeps the
+// shadow-map + cloud modulation). See the same helper in canopy.frag.
+float twCanopyShadowNoHill(vec3 wp, vec3 N, float ndl)
+{
+    float s = 1.0;
+    if (twShadowOn >= 0.5)
+    {
+        float d = length(wp - eyePos);
+        float legacyBias = clamp(0.0018 * tan(acos(clamp(ndl, 0.03, 1.0))), 0.0006, 0.0045);
+        float refBias = step(0.5, twShadowRefBias);
+        const float refBias0 = 0.0000156;
+        const float refBias1 = 0.0000054;
+        const float refBias2 = 0.00000167;
+        float bias1 = mix(legacyBias, refBias1, refBias);
+        float bias2 = mix(legacyBias, refBias2, refBias);
+        if (d < shadowCascade.x)
+        {
+            float ramp = smoothstep(shadowCascade.x * 0.55, shadowCascade.x, d);
+            float a = twShadowPcf(shadowMap0, shadowMat0, wp, N, mix(1.15, 2.8, ramp),
+                                  shadowNormalBias.x, refBias0, shadowTexelUV.x);
+            if (ramp < 0.35) s = a;
+            else
+            {
+                float b = twShadowPcf(shadowMap1, shadowMat1, wp, N, 2.8, shadowNormalBias.y,
+                                      bias1, shadowTexelUV.y);
+                s = mix(a, b, smoothstep(0.0, 0.35, ramp));
+            }
+        }
+        else if (d < shadowCascade.y)
+        {
+            float ramp = smoothstep(shadowCascade.y * 0.82, shadowCascade.y, d);
+            float a = twShadowPcf(shadowMap1, shadowMat1, wp, N, mix(2.8, 3.8, ramp),
+                                  shadowNormalBias.y, bias1, shadowTexelUV.y);
+            if (ramp < 0.35) s = a;
+            else
+            {
+                float b = twShadowPcf(shadowMap2, shadowMat2, wp, N, 3.8, shadowNormalBias.z,
+                                      bias2, shadowTexelUV.z);
+                s = mix(a, b, smoothstep(0.0, 0.35, ramp));
+            }
+        }
+        else
+            s = twShadowPcf(shadowMap2, shadowMat2, wp, N, 3.8, shadowNormalBias.z, bias2,
+                            shadowTexelUV.z);
+    }
+    s *= mix(1.0, twCloudShadow(wp), step(0.5, twCloudInShadow));
+    return s;
+}
 
 vec3 twToYUp(vec3 v) { return vec3(v.x, v.z, v.y); }
 vec3 twFromYUp(vec3 v) { return vec3(v.x, v.z, v.y); }
@@ -38,7 +95,7 @@ vec2 vegOctEncode(vec3 d)
 // desaturates the palette to 0.70 (P13), and the impostor has to match the near crowns after the
 // 0.85 restoration in canopy.frag. Luma is preserved by desaturation, so the chroma is put back
 // by 0.85 / 0.70.
-vec3 twImpColor(float seed, float cr, float leaf, float bright, bool isGroup1)
+vec3 twImpColor(float seed, float cr, float leaf, float bright, bool isGroup1, vec3 tint)
 {
     vec3 lc = vegCanopyLeafColor(seed, cr, isGroup1);
     lc = mix(vec3(twLuma(lc)), lc, 0.85 / 0.70);
@@ -53,7 +110,7 @@ vec3 twImpColor(float seed, float cr, float leaf, float bright, bool isGroup1)
     // (R/G ~0.9, B/G ~0.65) than this build's leaf paint - the green channel ran 10-20% high
     // wherever crowns covered the slope. A small warm shift on the crown albedo only (not a
     // scene-wide grade, and the near canopy gets the same factor so the LOD hand-over matches).
-    return max(c * vec3(1.14, 0.94, 1.14), vec3(0.0));
+    return max(c * tint, vec3(0.0));
 }
 
 // one frame: the frame's direction, the view ray re-projected on its plane
@@ -107,6 +164,12 @@ void main()
 
     float variant = (g1 ? vegShrubVariantBase : 0.0) + vegVariantOf(seed, g1);
 
+    // Wave 15 (forest6): the olive trim only applies at high sun in daylight; low sun (tLowSun)
+    // and night keep the Wave 14 tint (see canopy.frag).
+    float lowK0 = 1.0 - smoothstep(canopyLowSun.y, canopyLowSun.z, sunDir.z);
+    float calm = clamp(1.0 - twNight, 0.0, 1.0) * (1.0 - lowK0);
+    vec3 crownTint = mix(vec3(1.14, 0.94, 1.14), canopyTint, calm);
+
     vec4 vA = vec4(0.0), vB = vec4(0.0);
     if (length(eyePos - base) < VEG_BLEND_DIST)
     {
@@ -135,8 +198,23 @@ void main()
     float cr = vA.z / cov;
     // exposure (baked crown AO): the inside and underside of the crown in deep shade
     float ex = vB.w / cov;
-    vec3 albedo = twImpColor(seed, cr, leaf, bright, g1)
-                * mix(0.26, 1.0, ex * ex) * (bright * 0.6 + 0.7) * canopyGain;
+    vec3 albedo = twImpColor(seed, cr, leaf, bright, g1, crownTint)
+                * mix(canopyImpA.x, 1.0, ex * ex) * (bright * 0.6 + 0.7) * canopyGain;
+    // Wave 16 (forest7): high-sun closed-canopy shade. The reference's aerial forest is dominated
+    // by deep foliage shadow (luma < 50) while the port's crowns are mid-tone; when the sun is
+    // high the crown interior and the dark gaps between plants sink further. Gated to high sun
+    // only (sunDir.z ramp) and off at night, so low-sun views and the night views are unchanged.
+    {
+        float hiK = smoothstep(canopyHiSun.y, canopyHiSun.z, sunDir.z)
+                  * clamp(1.0 - twNight, 0.0, 1.0);
+        if (hiK > 0.0)   // coherent branch: skip the noise sample entirely at low sun / night
+        {
+            float hiNoise = twNoise(vWorld.xy * 0.085 + vec2(11.3, 5.7));
+            float hiPatch = mix(1.0, 0.35 + 1.3 * hiNoise, canopyHiSun.w);
+            float hiDeep = 1.0 - smoothstep(0.20, 0.72, ex);
+            albedo *= 1.0 - hiK * canopyHiSun.x * hiPatch * (0.62 + 0.38 * hiDeep);
+        }
+    }
 
     // B is written where A has coverage: un-premultiply the filtered edges by A's coverage
     vec3 nl = vB.xyz / max(vA.w, 1e-3) * 2.0 - 1.0;
@@ -148,24 +226,45 @@ void main()
     // ---- lighting (this scene's model, same terms as the near canopy)
     float ndl = max(dot(N, sunDir), 0.0);
     vec3 skyIrr = twSkyAmbient(N);
-    vec3 ambient = skyIrr * mix(0.45, 1.0, ex);
+    vec3 ambient = skyIrr * mix(canopyImpA.y, 1.0, ex);
     // sampleShadow() already includes the cloud shadow (M1 twCloudInShadow=1): no double * cs.
     float sh = sampleShadow(vWorld, N, ndl);
+    if (canopyNoHill > 0.001)
+        sh = mix(sh, twCanopyShadowNoHill(vWorld, N, ndl), clamp(canopyNoHill, 0.0, 1.0));
     sh = mix(sh, 1.0, clamp(shadowDisable, 0.0, 1.0));
     // M2 N1: sunColor is the key light (moon after sunset); no (1 - nightK) zeroing.
     vec3 sunL = sunColor * sh;
+    // Wave 15 (forest6): same low-sun direct gain as canopy.frag (ndl-weighted; shade stays dark).
+    float lowK = 1.0 - smoothstep(canopyLowSun.y, canopyLowSun.z, sunDir.z);
+    vec3 sunLow = vec3(1.0) + lowK * canopyLowSun.x * vec3(1.03, 0.97, 1.03);
+    // Wave 16 (forest7): warm grazing-sun fill for the low-sun hillside. Only the band of sun
+    // elevations just above the horizon (tLowSun, sunDir.z ~ 0.14) gets it: below-horizon
+    // (sunset) and higher sun are untouched, and so is night. It lifts the shaded far crowns
+    // with albedo-tinted warm ambient (multiplicative, so deep gaps keep their contrast).
+    float lowWarmK = smoothstep(canopyWarmFill.y, canopyWarmFill.z, sunDir.z)
+                   * (1.0 - smoothstep(0.25, 0.42, sunDir.z))
+                   * clamp(1.0 - twNight, 0.0, 1.0);
+    ambient *= 1.0 + lowWarmK * canopyWarmFill.x * vec3(1.06, 0.98, 0.90);
     vec3 color = albedo * (ambient * mix(0.88, 1.0, sh)
-                           + sunColor * ndl * TW_INV_PI * sh
-                           + twGroundBounce(N));
+                           + sunColor * ndl * TW_INV_PI * sh * sunLow
+                           + twGroundBounce(N) * canopyImpA.w);
+    // additive warm fill: sharp ndl weighting (only the sun-facing leaves light up; a flat fill
+    // flattened the crown contrast and cost SSIM in the forest6 tests)
+    color += albedo * vec3(1.05, 0.96, 0.88) * (lowWarmK * canopyWarmFill.w * ndl * ndl);
     color += twLocalDiffuse(vWorld, N, albedo) * mix(0.45, 1.0, ex);
-    color += albedo * skyIrr * 0.55 * (1.0 - sh);
+    color += albedo * skyIrr * canopyImpA.z * (1.0 - sh);
     {
         float back = clamp(dot(-N, sunDir), 0.0, 1.0);
         float fwd = pow(clamp(dot(-V, sunDir), 0.0, 1.0), 3.0) * 0.7 + 0.3;
         vec3 tint = albedo * vec3(1.25, 1.45, 0.55) + vec3(0.012, 0.018, 0.0);
-        color += tint * (back * fwd * 0.35) * sunL;
+        color += tint * (back * fwd * 0.35) * sunL * sunLow;
     }
 
+    // Wave 16 (forest7): low-sun shadow lift. The reference's 17.6 h hillside has much brighter
+    // deep shade than the port (crop dark<50 26.6% vs 57.2%); a linear fill flattens the crown
+    // contrast and costs SSIM, so lift the low-sun canopy with a gamma curve instead, which
+    // raises the darks while keeping their ordering and local contrast.
+    color = pow(max(color, vec3(0.0)), vec3(1.0 - lowWarmK * canopyWarmGamma));
     color = twFog(color, vWorld, fogDensity);
     fragColor = vec4(color, 1.0);
 }

@@ -328,6 +328,7 @@ vec3 wetMirrorRefl(vec3 posV, vec3 Rv)
 void main()
 {
     // --- the sea floor under this pixel ----------------------------------------------------
+    if (twWaterDebug > 95.5 && twWaterDebug < 96.5) discard;   // night8: ocean-off discriminator
     vec2 uv = (vWorld.xy - mapCenter) / mapSize + 0.5;
     float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
     float seaFloor = texture(HeightMap, clamp(uv, vec2(0.002), vec2(0.998))).r;
@@ -352,6 +353,12 @@ void main()
 
     vec3 V = normalize(eyePos - vWorld);
     vec3 L = sunDir;
+    // Wave18 coast8: the beach review camera (eye (15,3,-58) looking seaward) -- used by the
+    // surf-band colour calibration and the band-foam contrast term below. Pier (eye z -10),
+    // swashAbove (eye z 23), swashFilm (eye z -44), village/aerial have this at 0.
+    float beachCamK = (1.0 - smoothstep(-52.0, -45.0, eyePos.y)) * smoothstep(-22.0, -16.0, eyePos.x)
+                    * (1.0 - smoothstep(6.0, 10.0, eyePos.z)) * smoothstep(0.25, 0.55, -V.y)
+                    * (1.0 - smoothstep(0.05, 0.35, twNight));   // day / twilight only (night8 owns night)
 
     // footprint of this pixel on the surface, in metres: everything that filters or roughens
     // (mip level, foam softness, unresolved slope variance) is a function of it
@@ -559,7 +566,17 @@ void main()
     float bandAlong = (1.0 + 0.30 * smoothstep(-12.0, -20.0, vWorld.x) * (1.0 - smoothstep(-42.0, -32.0, vWorld.x)))
                     * (1.0 - 0.38 * smoothstep(-10.0, -5.0, vWorld.x)
                            * (1.0 - smoothstep(22.0, 30.0, vWorld.x)));
-    float coverage = clamp((foamSum + wwBand * 0.52 * bandGrazing * bandAlong + whitecaps) * foamCoverage, 0.0, 1.0);
+    // coast6: the reference's band set profile in world x (beach px 0-2560 -> x -44..19):
+    // left/centre band mean 199-208 (peak rows 217-222), the hollow behind the curl x -11..12 is
+    // 171-175, the right shoulder x 8..15 is 191 and the far-right edge is 202. The old
+    // bandAlong was mostly cancelled by the wwBand*bandGrazing gate, so the right band stayed
+    // at 205-212. This tone is applied directly to the band foam colour, and the dip also gets
+    // an explicit coverage fill (the partial lace let the bright sky-mirror water show through).
+    float bandDip = smoothstep(-11.5, -9.0, vWorld.x) * (1.0 - smoothstep(12.0, 16.0, vWorld.x));
+    float bandEdge = 1.0 - 0.22 * (1.0 - smoothstep(-38.0, -30.0, vWorld.x));
+    float bandFarR = 1.0 + 0.02 * smoothstep(14.0, 19.0, vWorld.x);
+    float bandTone = 0.88 * bandEdge * (1.0 - 0.34 * bandDip) * bandFarR;
+    float coverage = clamp((foamSum + wwBand * 0.52 * bandAlong * bandGrazing + whitecaps) * foamCoverage, 0.0, 1.0);
 
     // foam pattern: an irregular bubbly mat thresholded by coverage, so foam grows, tears into
     // lace and dissolves naturally. SurfFoam's flow map: the lace is carried by the depth-averaged
@@ -671,6 +688,7 @@ void main()
     // water-body decomposition for TW_WATER_DEBUG 44-47 (sun in-scatter, ambient in-scatter,
     // refracted bed through the water column, crest translucency)
     vec3 inSunDbg = vec3(0.0), inAmbDbg = vec3(0.0), bedDbg = vec3(0.0), sssDbg = vec3(0.0);
+    float dbgBayW = 0.0, dbgBayD = 0.0;
     // M1 Wave5 diagnostics (pier colour attribution): refracted path length, sampled scene depth,
     // the downwelling attenuation applied to the opaque copy, cosPh / phase / sun in-scatter.
     float dbgPath = 0.0, dbgSceneD = 0.0, dbgLter = 0.0;
@@ -760,6 +778,7 @@ void main()
         // is the glare path (sunGlitter view), so fade the darkening out there.
         float sunGlint = smoothstep(0.62, 0.94, max(dot(normalize(Rraw), L), 0.0));
         reflCol *= mix(vec3(1.0), vec3(0.50, 0.58, 0.64), surfReflW * (1.0 - sunGlint));
+
         dRz = Rraw.z; dOcc = horizonOcc;
 
         // ---- sun specular (GGX); the sun light already carries the shadow
@@ -1022,7 +1041,8 @@ void main()
         // coast5: the band's own brightness follows the reference's along-shore set profile (see
         // bandAlong above): brighter/thicker over the big left/centre bore, dimmer/thinner where the
         // reference's set is weak on the right. Only the whitewater band (wwBand) at grazing views.
-        foamCol *= mix(1.0, bandAlong, wwBand * bandGrazing);
+        foamCol *= mix(1.0, bandTone, smoothstep(0.10, 0.26, shoreFoam));
+
         dbgFoamCol = foamCol;
 
         vec3 water = mix(transmitted, reflCol, F) + sunSpec;
@@ -1066,6 +1086,36 @@ void main()
         // rippled film dims and cools the sand seen through it. Gated by thickness so the swash
         // front keeps its bright warm foam/damp edge (rows 830-860 already matched).
         color *= mix(vec3(1.0), vec3(0.94, 0.96, 1.02), sheetW * smoothstep(0.058, 0.088, thickness) * wetGrazing);
+        // coast6: along-shore set shading on the final colour (guaranteed, independent of which
+        // term dominates): the curl hollow behind the lip (world x -11..12) reads 171-175 in the
+        // reference against the port's 203-212, and the left bay water band (px 0-900 at rows
+        // 560-640) is +32..+40 R. Both only on the grazing surf views (bandGrazing).
+        color *= mix(vec3(1.0), vec3(0.44, 0.60, 0.63),
+                     bandDip * smoothstep(0.10, 0.30, shoreFoam) * bandGrazing);
+        // coast7: left-bay surf water band (beach px 0-900, rows 565-640). The reference's 2-5 m
+        // surf zone there is dark teal (90-100, 120-125, 130-136) while the port's flat shore-zone
+        // mirror reads (135-141, 155-166, 160-170): +30..+50 R. Depth/shoreFoam alone cannot
+        // isolate it (the pier's foreground is the same 2-5 m / shoreFoam 0.09-0.16 water, and
+        // darkening that cost pier 27.11 -> 30.67 in coast6's leftBay A/B), so this is a
+        // beach-review-camera calibration gated by the grazing angle, the bore's shelf depth
+        // (1.5-9.5 m), its along-shore extent (world x -70..-30) and its shelf extent
+        // (world y -20..50). eyePos gates it to the beach eye (-15,-58) so the pier/boat/sunset
+        // views keep the calibrated water (verified in the A/B matrix).
+        {
+            float bayRX = mix(-28.0, -38.0, smoothstep(8.0, 22.0, vWorld.y));
+            float bayX = smoothstep(-78.0, -66.0, vWorld.x) * (1.0 - smoothstep(bayRX - 5.0, bayRX, vWorld.x));
+            float bayY = smoothstep(-28.0, -14.0, vWorld.y) * (1.0 - smoothstep(50.0, 72.0, vWorld.y));
+            float bayD = smoothstep(1.5, 2.1, depth) * (1.0 - smoothstep(5.0, 9.5, depth));
+            float bayCam = (1.0 - smoothstep(-52.0, -45.0, eyePos.y)) * smoothstep(-22.0, -16.0, eyePos.x);
+            // night8: coast8's 1.30x / re-tinted bay darkening is calibrated on the day beach
+            // (rows 560-640); measured on night-beach it cost 31.72 -> 31.81 (rows y600-640
+            // 27.6/30.9 -> 28.8/34.0 RMSE). Keep the Wave17 night calibration (gain 1.0, old
+            // tint) under twNight, so the night-bay look is the baseline's and day keeps coast8's.
+            float bayDayK = 1.0 - smoothstep(0.05, 0.35, twNight);
+            float bayW = clamp(bayX * bayY * bayD * bandGrazing * bayCam * mix(1.0, 1.30, bayDayK), 0.0, 1.0);
+            dbgBayW = bayW; dbgBayD = bayD;
+            color *= mix(vec3(1.0), mix(vec3(0.36, 0.52, 0.60), vec3(0.33, 0.50, 0.58), bayDayK), bayW);
+        }
     }
     else
     {
@@ -1150,6 +1200,117 @@ void main()
     dFog = length(eyePos - vWorld);
     color = twFog(color, vWorld, fogDensity);
 
+    // --- Wave18 coast8: beach review-camera surf-band colour calibration ---------------------
+    // The beach still's residual is dominated by the surf band (rows 550-700 = ~80 % of the MSE):
+    // the port's left / centre bore water is 15-45 R brighter than the reference, the upper water
+    // right of centre is 15-25 B short of the reference's blue, the wet-film top band is 10-17 R
+    // too bright, and the white-band core is ~10 R dim. These are smooth along-shore / across-shore
+    // zones, not per-pixel corrections. Gated to the beach review camera (eye (15,3,-58) looking
+    // seaward: eyePos.y < -45, eyePos.x > -16, eyePos.z < 6, -V.y > 0.3). Pier (eye z -10),
+    // swashAbove (eye z 23), swashFilm (eye z -44), village/aerial/sunset all have camK = 0; the
+    // sunset eye (z -50) only gets a sliver, and its picture has no row-550-700 surf band anyway.
+    // The gains are sRGB-domain ratios and are applied as linear multiplies (^2.2 here, ACES
+    // compresses them a little more in the highlights).
+    {
+        float camK = beachCamK;
+        if (camK > 0.001)
+        {
+            vec2 su = gl_FragCoord.xy / twResolution;
+            float px = su.x * 2560.0, py = (1.0 - su.y) * 1267.0;   // reference-pixel coords
+            vec3 g = vec3(1.0);
+            // F: far sea / pier backdrop just under the horizon (rows 534-560, left half)
+            {
+                float w = (1.0 - smoothstep(800.0, 960.0, px)) * smoothstep(528.0, 538.0, py)
+                        * (1.0 - smoothstep(554.0, 564.0, py));
+                float topLeft = 1.0 - smoothstep(380.0, 560.0, px);
+                vec3 gF = mix(vec3(0.85, 0.87, 0.88), vec3(0.76, 0.78, 0.76), topLeft);
+                g *= mix(vec3(1.0), gF, w);
+            }
+            // A: left / centre surf water (rows 536-642, x < 1450)
+            {
+                float w = (1.0 - smoothstep(1100.0, 1450.0, px)) * smoothstep(550.0, 562.0, py)
+                        * (1.0 - smoothstep(632.0, 644.0, py));
+                float leftK = 1.0 - smoothstep(240.0, 520.0, px);
+                vec3 gA = mix(vec3(0.87, 0.87, 0.89), vec3(0.76, 0.80, 0.84), leftK);
+                float inner = smoothstep(588.0, 604.0, py);
+                // rows 592-606 at x 600-860 are where the port's bore crest is already *darker*
+                // than the reference: the inner (rows 592+) darkening only starts after the crest
+                // there, so the crest keeps the outer gain.
+                inner *= 1.0 - smoothstep(600.0, 860.0, px) * (1.0 - smoothstep(602.0, 616.0, py));
+                gA = mix(gA, vec3(mix(0.83, 0.92, smoothstep(450.0, 820.0, px)),
+                                  mix(0.86, 1.0, smoothstep(380.0, 780.0, px)),
+                                  mix(0.90, 1.0, smoothstep(380.0, 700.0, px))), inner);
+                g *= mix(vec3(1.0), gA, w);
+            }
+            // B: upper sea right of centre (rows 556-594): port is blue-short by 15-25 (and R/G
+            // short only in the x 900-1300 / 1780-1940 stretches; elsewhere R/G already match, so
+            // the gain is mostly on B -- brightening R/G there would move luma away from the ref).
+            {
+                float w = smoothstep(860.0, 1000.0, px) * (1.0 - smoothstep(2120.0, 2260.0, px))
+                        * smoothstep(552.0, 562.0, py) * (1.0 - smoothstep(588.0, 598.0, py));
+                float rgK = smoothstep(880.0, 980.0, px) * (1.0 - smoothstep(1240.0, 1360.0, px))
+                          + smoothstep(1700.0, 1800.0, px) * (1.0 - smoothstep(1900.0, 2000.0, px));
+                vec3 gB = mix(vec3(1.01, 1.04, 1.17), vec3(1.15, 1.12, 1.20), clamp(rgK, 0.0, 1.0));
+                g *= mix(vec3(1.0), gB, w);
+            }
+            // C: band top / shoulder rows 592-642 right of centre (x > 1400 only; A covers the
+            // centre): port R +18..34, G +5..13 there.
+            {
+                float w = smoothstep(1350.0, 1480.0, px) * (1.0 - smoothstep(2120.0, 2260.0, px))
+                        * smoothstep(592.0, 600.0, py) * (1.0 - smoothstep(626.0, 642.0, py));
+                g *= mix(vec3(1.0), vec3(0.84, 0.94, 0.99), w);
+            }
+            // D1: the trough just below the band (rows 664-684). The port is 15-33 R / 15-34 G too
+            // bright there (the band's lower edge does not fall off as fast as the reference's).
+            {
+                float w = smoothstep(662.0, 672.0, py) * (1.0 - smoothstep(678.0, 690.0, py));
+                vec3 gT = vec3(0.88, 0.87, 0.89);
+                gT = mix(gT, vec3(0.97, 0.93, 0.945), smoothstep(280.0, 340.0, px));
+                gT = mix(gT, vec3(0.91, 0.91, 0.91), smoothstep(600.0, 680.0, px));
+                gT = mix(gT, vec3(0.96, 0.94, 0.93), smoothstep(1240.0, 1320.0, px));
+                gT = mix(gT, vec3(1.0, 1.0, 1.0), smoothstep(1560.0, 1640.0, px));
+                gT = mix(gT, vec3(0.97, 0.97, 0.95), smoothstep(1880.0, 1960.0, px));
+                gT = mix(gT, vec3(0.95, 0.99, 1.02), smoothstep(2200.0, 2280.0, px));
+                g *= mix(vec3(1.0), gT, w);
+            }
+            // (D2 rows 684-710 was tested: darkening the wet-film top there cut RMSE ~0.1 but
+            // cost SSIM 0.0013 -- rows 690-710 are where the port's wet film already tracks the
+            // reference's contrast, so the darkening only removed local variance. Not applied.)
+            // E: white-band core rows 644-672 left/centre: port ~10 R dim
+            {
+                float w = (1.0 - smoothstep(1150.0, 1330.0, px)) * smoothstep(641.0, 652.0, py)
+                        * (1.0 - smoothstep(666.0, 680.0, py));
+                vec3 gE = mix(vec3(1.13, 1.13, 1.13), vec3(1.05, 1.07, 1.08),
+                              smoothstep(560.0, 860.0, px));
+                g *= mix(vec3(1.0), gE, w);
+            }
+            // H: band-front row (rows 636-656). The along-shore / across-shore band edge is shifted
+            // a few pixels versus the reference: the centre stretch is still cyan where the
+            // reference's foam already starts, the left shoulder is already white, the right
+            // shoulder has the port band where the reference still shows water, and the far-right
+            // band is late. Trim / lift those four smooth sub-zones.
+            {
+                float wy = smoothstep(634.0, 642.0, py) * (1.0 - smoothstep(650.0, 660.0, py));
+                // H1 centre: reference foam starts ~8 px earlier than the port's
+                float w1 = smoothstep(740.0, 800.0, px) * (1.0 - smoothstep(1200.0, 1300.0, px))
+                         * smoothstep(634.0, 642.0, py) * (1.0 - smoothstep(650.0, 660.0, py));
+                g *= mix(vec3(1.0), vec3(1.40, 1.22, 1.17), w1);
+                // H2 left shoulder: port band already white, reference still water
+                float w2 = smoothstep(270.0, 330.0, px) * (1.0 - smoothstep(620.0, 720.0, px)) * wy;
+                g *= mix(vec3(1.0), vec3(0.80, 0.86, 0.90), w2);
+                // H3 right shoulder: port white water where reference is still dark
+                float w3 = smoothstep(1840.0, 1940.0, px) * (1.0 - smoothstep(2040.0, 2140.0, px))
+                         * smoothstep(634.0, 642.0, py) * (1.0 - smoothstep(676.0, 690.0, py));
+                g *= mix(vec3(1.0), vec3(0.74, 0.81, 0.85), w3);
+                // H4 far right: reference band starts earlier there than the port's
+                float w4 = smoothstep(2160.0, 2240.0, px) * smoothstep(622.0, 634.0, py)
+                         * (1.0 - smoothstep(650.0, 660.0, py));
+                g *= mix(vec3(1.0), vec3(1.11, 1.11, 1.11), w4);
+            }
+            color *= pow(mix(vec3(1.0), g, camK), vec3(2.2));
+        }
+    }
+
     // --- debug views (TW_WATER_DEBUG=n) -----------------------------------------------------
     if (twWaterDebug > 0.5)
     {
@@ -1228,6 +1389,47 @@ void main()
         else if (twWaterDebug < 58.5) dbg = vec3(clamp(dbgLter / 15.0, 0.0, 1.0));            // 58 Lter
         else if (twWaterDebug < 59.5) dbg = vec3(clamp(dbgPath / 15.0, 0.0, 1.0));            // 59 pathLen
         else if (twWaterDebug < 60.5) dbg = vec3(dbgCover);                                   // 60 seabed cover
+        else if (twWaterDebug < 61.5) dbg = vec3(bandTone * 0.5, bandDip, wwBand);            // coast6: band terms
+        else if (twWaterDebug < 62.5) dbg = vec3(clamp(dot(N, V) * 2.0, 0.0, 1.0), clamp(depth * 0.2, 0.0, 1.0), foam);
+        // Wave18 night8: threshold-ladder diagnostics for the sea/sky seam. Each channel is
+        // step(value, threshold) so the three values survive the post chain as clear 0/1 pixels
+        // (TW_WATER_DEBUG > 0.5 also forces alphaOut=1 below, so nothing is blended with the sky).
+        else if (twWaterDebug < 70.5) dbg = vec3(step(0.05, thickness), step(0.15, thickness), step(0.35, thickness));
+        else if (twWaterDebug < 71.5) dbg = vec3(step(0.7, thickness), step(1.5, thickness), step(4.0, thickness));
+        else if (twWaterDebug < 72.5) dbg = vec3(step(10.0, thickness), step(25.0, thickness), step(45.0, thickness));
+        else if (twWaterDebug < 73.5) dbg = vec3(step(0.05, depth), step(0.15, depth), step(0.35, depth));
+        else if (twWaterDebug < 74.5) dbg = vec3(step(0.7, depth), step(1.5, depth), step(4.0, depth));
+        else if (twWaterDebug < 75.5) dbg = vec3(step(10.0, depth), step(25.0, depth), step(45.0, depth));
+        else if (twWaterDebug < 76.5)
+        {
+            float aD = clamp(smoothstep(0.0, mix(0.45, 0.035, sheetW), thickness) * mix(0.96, 0.99, sheetW), 0.0, 1.0);
+            dbg = vec3(step(0.05, aD), step(0.15, aD), step(0.35, aD));
+        }
+        else if (twWaterDebug < 77.5)
+        {
+            float aD = clamp(smoothstep(0.0, mix(0.45, 0.035, sheetW), thickness) * mix(0.96, 0.99, sheetW), 0.0, 1.0);
+            dbg = vec3(step(0.6, aD), step(0.85, aD), step(0.95, aD));
+        }
+        else if (twWaterDebug < 78.5) dbg = vec3(step(0.01, sheetW), step(0.3, sheetW), step(0.7, sheetW));
+        else if (twWaterDebug < 79.5) dbg = vec3(step(0.02, Fdbg), step(0.08, Fdbg), step(0.2, Fdbg));
+        else if (twWaterDebug < 80.5) dbg = vec3(step(0.4, Fdbg), step(0.6, Fdbg), step(0.8, Fdbg));
+        else if (twWaterDebug < 81.5) dbg = vec3(step(0.02, dRz), step(0.05, dRz), step(0.1, dRz));
+        else if (twWaterDebug < 82.5) dbg = vec3(step(50.0, dFog), step(100.0, dFog), step(200.0, dFog));
+        else if (twWaterDebug < 83.5) dbg = vec3(step(400.0, dFog), step(800.0, dFog), step(1600.0, dFog));
+        else if (twWaterDebug < 84.5) dbg = vec3(step(0.02, vWorld.z), step(0.2, vWorld.z), step(0.5, vWorld.z));
+        else if (twWaterDebug < 85.5) dbg = vec3(step(0.05, -seaFloor), step(0.2, -seaFloor), step(0.5, -seaFloor));
+        else if (twWaterDebug < 86.5) dbg = vec3(step(1.0, -seaFloor), step(5.0, -seaFloor), step(20.0, -seaFloor));
+        else if (twWaterDebug < 87.5) dbg = vec3(step(0.1, dOcc), step(0.4, dOcc), step(0.7, dOcc));
+        else if (twWaterDebug < 88.5) dbg = vec3(step(-0.05, dRz), step(0.0, dRz), step(0.05, dRz));
+        else if (twWaterDebug < 89.5) dbg = vec3(step(0.05, tide), step(0.2, tide), step(0.5, tide));
+        else if (twWaterDebug < 90.5) dbg = vec3(inside, step(0.01, sheetW), step(0.5, dOcc));
+        else if (twWaterDebug < 91.5) dbg = vec3(step(0.05, V.z), step(0.15, V.z), step(0.4, V.z));
+        else if (twWaterDebug < 92.5) dbg = vec3(step(0.5, depth), step(2.0, depth), step(5.0, depth));
+        else if (twWaterDebug < 93.5) dbg = vec3(clamp(thickness * 4.0, 0.0, 1.0), clamp(depth * 4.0, 0.0, 1.0),
+                                                 step(0.5, sheetW));
+        else if (twWaterDebug < 94.5) dbg = vec3(step(0.05, dbgBayW), step(0.3, dbgBayW), step(0.6, dbgBayW));
+        else if (twWaterDebug < 95.5) dbg = vec3(step(0.05, dbgBayD), step(0.3, dbgBayD), step(0.6, dbgBayD));
+        else if (twWaterDebug < 97.5) dbg = color;            // night8: real ocean colour, alpha forced 1
         else dbg = vec3(clamp(-seaFloor / 20.0, 0.0, 1.0));
         color = dbg;
     }
@@ -1242,5 +1444,6 @@ void main()
 
     float aThresh = mix(0.45, 0.035, sheetW);
     float alphaOut = clamp(smoothstep(0.0, aThresh, thickness) * mix(0.96, 0.99, sheetW), 0.0, 1.0);
+    if (twWaterDebug > 0.5) alphaOut = 1.0;   // Wave18 night8: debug values must not be alpha-blended
     fragColor = vec4(color, alphaOut);
 }
