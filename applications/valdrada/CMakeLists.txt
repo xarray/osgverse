@@ -1,6 +1,6 @@
 SET(EXE_NAME osgVerse_Valdrada)
 SET(EXECUTABLE_FILES
-    valdrada_main.cpp valdrada_water.cpp valdrada_bridges.cpp valdrada_elevated.cpp valdrada_landmarks.cpp valdrada_park.cpp valdrada_sky.cpp valdrada_cppark.cpp valdrada_traffic.cpp valdrada_bryantpark.cpp valdrada_tsquare.cpp valdrada_w125.cpp valdrada_ads.cpp valdrada_bethesda.cpp valdrada_w125e.cpp valdrada_w125w.cpp
+    valdrada_main.cpp valdrada_water.cpp valdrada_bridges.cpp valdrada_elevated.cpp valdrada_landmarks.cpp valdrada_park.cpp valdrada_sky.cpp valdrada_cppark.cpp valdrada_traffic.cpp valdrada_dynamic.cpp valdrada_peds.cpp valdrada_crowd.cpp valdrada_trains.cpp valdrada_glow.cpp valdrada_bryantpark.cpp valdrada_tsquare.cpp valdrada_w125.cpp valdrada_ads.cpp valdrada_bethesda.cpp valdrada_w125e.cpp valdrada_w125w.cpp
     # Valdrada-only CTL1 city tile format: decoder/renderer, shared state and the in-process reader
     ctl1/Ctl1Shader.h ctl1/Ctl1Shader.cpp ctl1/Ctl1RoadGraph.h ctl1/Ctl1RoadGraph.cpp
     ctl1/Ctl1BuildingFilter.h ctl1/Ctl1BuildingFilter.cpp ctl1/Ctl1GroundFilter.h ctl1/Ctl1GroundFilter.cpp

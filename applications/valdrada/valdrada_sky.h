@@ -27,7 +27,10 @@ struct ValdradaSky
 };
 
 ValdradaSky createValdradaSky(osgVerse::Pipeline* pipeline, const std::string& shaderDir,
-                              const osg::Vec3& sunDirToSun, float skyGain, float radius = 15000.0f);
+                              const osg::Vec3& sunDirToSun, float skyGain, float radius = 15000.0f,
+                              float night = 0.0f,
+                              const osg::Vec3& glowLow = osg::Vec3(0.062f, 0.048f, 0.038f),
+                              const osg::Vec3& glowHigh = osg::Vec3(0.0125f, 0.0135f, 0.0178f));
 
 /** Keep the dome centred on the eye: an infinite sky has no parallax. */
 void updateValdradaSky(ValdradaSky& sky, const osg::Vec3d& eye);
@@ -38,6 +41,8 @@ void updateValdradaSky(ValdradaSky& sky, const osg::Vec3d& eye);
     surface blue. The image is float RGB in the pipeline's own equirect
     convention, so no extra registration is needed. */
 osg::Texture2D* createValdradaSkyEnvironment(const osg::Vec3& sunDirToSun, float skyGain,
-                                             int width = 256);
+                                             int width = 256, float night = 0.0f,
+                                             const osg::Vec3& glowLow = osg::Vec3(0.062f, 0.048f, 0.038f),
+                                             const osg::Vec3& glowHigh = osg::Vec3(0.0125f, 0.0135f, 0.0178f));
 
 #endif

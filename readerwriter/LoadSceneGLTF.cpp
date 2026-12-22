@@ -1544,6 +1544,21 @@ namespace osgVerse
                             skData.jointList1.resize(size * compNum);
                             copyBufferData(&skData.jointList1[0], &bufferData[offset], copySize, stride, size);
                         }
+                        // Also expose the decoded joint ids for application-side
+                        // (CPU) skinning of custom rigs (e.g. peds24 crowd bodies).
+                        osg::ref_ptr<osg::FloatArray> jIds = new osg::FloatArray(size * compNum);
+                        const size_t elemSize = (size_t)compSize * compNum;
+                        for (int vi = 0; vi < size; ++vi)
+                        {
+                            const unsigned char* src = bufferData + offset +
+                                (stride ? stride : elemSize) * (size_t)vi;
+                            for (int c = 0; c < compNum; ++c)
+                                (*jIds)[vi * compNum + c] = readGltfComponent(
+                                    src + (size_t)c * (size_t)compSize,
+                                    attrAccessor.componentType, attrAccessor.normalized);
+                        }
+                        jIds->setName("JointIds");
+                        geom->getOrCreateUserDataContainer()->addUserObject(jIds.get());
                     }
                 }
                 else if (attrib->first.find("WEIGHTS_") != std::string::npos && compSize == 4 && compNum == 4)
@@ -1553,6 +1568,26 @@ namespace osgVerse
                     {
                         skData.weightList.resize(size * compNum);
                         copyBufferData(&skData.weightList[0], &bufferData[offset], copySize, stride, size);
+                    }
+                }
+                else if (attrib->first.find("WEIGHTS_") != std::string::npos && compNum == 4 && compSize <= 4)
+                {
+                    // UBYTE/USHORT normalized weights (peds24 crowd bodies) for CPU skinning.
+                    if (atoi(attrib->first.substr(8).c_str()) == 0)
+                    {
+                        osg::ref_ptr<osg::FloatArray> wIds = new osg::FloatArray(size * compNum);
+                        const size_t elemSize = (size_t)compSize * compNum;
+                        for (int vi = 0; vi < size; ++vi)
+                        {
+                            const unsigned char* src = bufferData + offset +
+                                (stride ? stride : elemSize) * (size_t)vi;
+                            for (int c = 0; c < compNum; ++c)
+                                (*wIds)[vi * compNum + c] = readGltfComponent(
+                                    src + (size_t)c * (size_t)compSize,
+                                    attrAccessor.componentType, attrAccessor.normalized);
+                        }
+                        wIds->setName("JointWeights");
+                        geom->getOrCreateUserDataContainer()->addUserObject(wIds.get());
                     }
                 }
                 else if (attrib->first.find("KHR_gaussian_splatting:SH_DEGREE") != std::string::npos && compSize == 4 && compNum == 3)
@@ -1610,6 +1645,43 @@ namespace osgVerse
                     }
                     else
                         OSG_WARN << "[LoaderGLTF] Invalid _BATCHID component size "
+                                 << compSize << std::endl;
+                }
+                else if (((attrib->first.compare("_WHEEL") == 0 || attrib->first.compare("_LAMP") == 0 ||
+                           attrib->first.compare("_SLOT") == 0 || attrib->first.compare("_CLS") == 0 ||
+                           attrib->first.compare("_PART") == 0) && compNum == 1))
+                {
+                    // Per-vertex asset tags: vehicle wheel/lamp roles and crowd body
+                    // slot/class/part ids. KHR_mesh_quantization can store them as
+                    // byte/short/float, so decode every component size.
+                    const char* tagName = "WheelIds";
+                    if (attrib->first == "_LAMP") tagName = "LampRoles";
+                    else if (attrib->first == "_SLOT") tagName = "SlotIds";
+                    else if (attrib->first == "_CLS") tagName = "ClsIds";
+                    else if (attrib->first == "_PART") tagName = "PartIds";
+                    if (attrAccessor.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT && compSize == 4)
+                    {
+                        osg::ref_ptr<osg::FloatArray> tags = new osg::FloatArray(size);
+                        copyBufferData(&(*tags)[0], &bufferData[offset], copySize, stride, size);
+                        tags->setName(tagName);
+                        geom->getOrCreateUserDataContainer()->addUserObject(tags.get());
+                    }
+                    else if (compSize == 1 || compSize == 2 || compSize == 4)
+                    {
+                        osg::ref_ptr<osg::FloatArray> tags = new osg::FloatArray(size);
+                        const size_t elemSize = (size_t)compSize;
+                        for (int ti = 0; ti < size; ++ti)
+                        {
+                            const unsigned char* src = bufferData + offset +
+                                (stride ? stride : elemSize) * (size_t)ti;
+                            (*tags)[ti] = readGltfComponent(src, attrAccessor.componentType,
+                                                            attrAccessor.normalized);
+                        }
+                        tags->setName(tagName);
+                        geom->getOrCreateUserDataContainer()->addUserObject(tags.get());
+                    }
+                    else
+                        OSG_WARN << "[LoaderGLTF] Unsupported " << attrib->first << " component size "
                                  << compSize << std::endl;
                 }
                 else

@@ -19,6 +19,7 @@ namespace osgVerse { class Pipeline; }
 osg::Group* createValdradaWater(osgVerse::Pipeline* pipeline,
                                 const std::string& shaderDir, const osg::Vec3& sunDirToSun,
                                 osg::Uniform*& timeUniform, osg::Uniform*& eyeUniform,
+                                osg::Uniform*& nightUniform,
                                 const std::vector<osg::Vec4>& holes = std::vector<osg::Vec4>());
 
 #endif

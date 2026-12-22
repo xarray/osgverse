@@ -13,6 +13,7 @@ namespace osgVerse
     void Ctl1RoadGraphManager::addSegment(unsigned int tileId,
         const std::vector<Ctl1RoadEdge>& edges, const std::vector<Ctl1RoadNode>& nodes)
     {
+        std::lock_guard<std::recursive_mutex> lock(_mutex);
         removeSegment(tileId);
         std::vector<unsigned int> addedEdges;
         // Merge nodes: existing canonical key wins; new nodes are appended.
@@ -59,6 +60,7 @@ namespace osgVerse
 
     void Ctl1RoadGraphManager::removeSegment(unsigned int tileId)
     {
+        std::lock_guard<std::recursive_mutex> lock(_mutex);
         std::map<unsigned int, std::vector<unsigned int> >::iterator itr = _tileEdges.find(tileId);
         _tileNodes.erase(tileId);
         if (itr == _tileEdges.end()) return;
@@ -136,11 +138,13 @@ namespace osgVerse
 
     void Ctl1RoadGraphManager::clear()
     {
+        std::lock_guard<std::recursive_mutex> lock(_mutex);
         _edges.clear(); _nodes.clear(); _nodeIndex.clear(); _tileEdges.clear(); _tileNodes.clear();
     }
 
     const Ctl1RoadNode* Ctl1RoadGraphManager::findNode(long long key) const
     {
+        std::lock_guard<std::recursive_mutex> lock(_mutex);
         std::map<long long, unsigned int>::const_iterator itr = _nodeIndex.find(key);
         return itr == _nodeIndex.end() ? NULL : &_nodes[itr->second];
     }
@@ -148,6 +152,7 @@ namespace osgVerse
     bool Ctl1RoadGraphManager::sampleEdge(unsigned int edgeId, float d,
                                           osg::Vec3& pos, osg::Vec2& dir) const
     {
+        std::lock_guard<std::recursive_mutex> lock(_mutex);
         if (edgeId >= _edges.size()) return false;
         const Ctl1RoadEdge& e = _edges[edgeId];
         if (e.cum.size() != e.pts.size() || e.pts.size() < 2) return false;

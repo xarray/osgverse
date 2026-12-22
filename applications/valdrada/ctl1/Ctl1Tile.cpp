@@ -11,6 +11,8 @@
 #include "Ctl1Shader.h"
 #include "Ctl1BuildingFilter.h"
 #include "Ctl1GroundFilter.h"
+#include "Ctl1Signals.h"
+#include "Ctl1Lamps.h"
 #include "Ctl1Tile.h"
 #include <cfloat>
 #include <cmath>
@@ -1830,12 +1832,11 @@ namespace osgVerseCtl1
             furnCyl(p, 0, 0, 0.62f, 0.19f, 0.12f, red, 8);
             furnBox(p, 0.22f, 0, 0.55f, 0.28f, 0.10f, 0.10f, metal);
             break;
-        case 5: case 6: // SIGNAL_MAST / PED: mast + signal head
+        case 5: case 6: // SIGNAL_MAST / PED: mast + dark housing; the animated
+                        // lens faces are drawn by valdrada_dynamic from Ctl1Signals
             furnCyl(p, 0, 0, 0, 0.09f, 6.0f, dark, 7);
             furnBox(p, 0.5f, 0, 5.6f, 1.0f, 0.10f, 0.10f, dark);
             furnBox(p, 1.0f, 0, 4.7f, 0.36f, 0.30f, 1.0f, dark);
-            furnCyl(p, 1.0f, 0.16f, 5.1f, 0.08f, 0.02f, red, 6);
-            furnCyl(p, 1.0f, 0.16f, 4.7f, 0.08f, 0.02f, yellow, 6);
             break;
         case 16: // AWNING: a shop canopy slab
             furnBox(p, 0.55f, 0, 3.0f, 1.5f, 0.9f, 0.10f, red);
@@ -1898,6 +1899,37 @@ namespace osgVerseCtl1
         if (!rec || count < 20) return result;
         const size_t n = count / 20;
         const double ox = tile.origin[0], oz = tile.origin[1];
+
+        // Hand the signal masts/pedestrian signals to the dynamic layer so its
+        // lamps can follow the shared 40 s phase clock, and collect the street
+        // lamps for the night glow layer.
+        {
+            std::vector<osgVerse::Ctl1SignalRecord> sigs;
+            std::vector<osgVerse::Ctl1LampRecord> lamps;
+            for (size_t i = 0; i < n; ++i)
+            {
+                const unsigned char* p = rec + i * 20;
+                float x = *(const float*)(p + 4), y = *(const float*)(p + 8), z = *(const float*)(p + 12);
+                float rot = *(const float*)(p + 16);
+                if (p[0] == 5 || p[0] == 6)
+                {
+                    osgVerse::Ctl1SignalRecord s;
+                    s.pos.set((float)ox + x, -(float)oz - z, y);
+                    s.rot = rot; s.kind = p[0]; s.p0 = p[1];
+                    sigs.push_back(s);
+                }
+                else if (p[0] == 2 || p[0] == 3)
+                {
+                    osgVerse::Ctl1LampRecord l;
+                    l.pos.set((float)ox + x, -(float)oz - z, y);
+                    l.rot = rot; l.kind = p[0];
+                    lamps.push_back(l);
+                }
+            }
+            unsigned int tileId = (unsigned int)(tile.tx * 10000 + tile.tz);
+            osgVerse::Ctl1SignalManager::instance()->addSegment(tileId, sigs);
+            osgVerse::Ctl1LampManager::instance()->addSegment(tileId, lamps);
+        }
 
         int slots[3] = { -1, -1, -1 };
         // Pipeline's static flag lives in a static library, so this DLL would see a
@@ -2259,7 +2291,7 @@ namespace osgVerseCtl1
             e.rclass = rec.roadClass();
             e.segId = rec.segId;
             e.mouthA = rec.mouthA; e.mouthB = rec.mouthB;
-            e.park = rec.park != 0; e.level = rec.level == 255 ? -1 : (int)rec.level;
+            e.park = rec.park; e.level = rec.level == 255 ? -1 : (int)rec.level;
             if (rec.nameIdx < tile.names.size()) e.name = tile.names[rec.nameIdx];
 
             float cum = 0.0f;

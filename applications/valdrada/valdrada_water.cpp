@@ -11,6 +11,7 @@
 osg::Group* createValdradaWater(osgVerse::Pipeline* pipeline,
                                 const std::string& shaderDir, const osg::Vec3& sunDirToSun,
                                 osg::Uniform*& timeUniform, osg::Uniform*& eyeUniform,
+                                osg::Uniform*& nightUniform,
                                 const std::vector<osg::Vec4>& holes)
 {
     osg::Shader* vs = osgDB::readShaderFile(osg::Shader::VERTEX, shaderDir + "water.vert.glsl");
@@ -85,7 +86,9 @@ osg::Group* createValdradaWater(osgVerse::Pipeline* pipeline,
     timeUniform = new osg::Uniform("time", 0.0f);
     timeUniform->setDataVariance(osg::Object::DYNAMIC);
     ss->addUniform(timeUniform);
-    ss->addUniform(new osg::Uniform("night", 0.0f));
+    nightUniform = new osg::Uniform("night", 0.0f);
+    nightUniform->setDataVariance(osg::Object::DYNAMIC);
+    ss->addUniform(nightUniform);
     ss->addUniform(new osg::Uniform("fogDensity", 0.00011f));
     ss->addUniform(new osg::Uniform("rv35", 1.0f));
     ss->addUniform(new osg::Uniform("fogColor", osg::Vec3(0.72f, 0.70f, 0.66f)));

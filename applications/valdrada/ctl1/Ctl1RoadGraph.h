@@ -6,6 +6,7 @@
 #include <osg/Vec2>
 #include <osg/Vec3>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -34,14 +35,14 @@ namespace osgVerse
         unsigned int segId;
         std::string name;
         long long nodeA, nodeB;
-        bool park;
+        unsigned char park;   // 0 none, 1 one kerb, 2 both kerbs
         // CSCL marks non-vehicular records (pedestrian streets such as the
         // Broadway plaza, park paths) with bit 7 of rclass. They are kept for
         // the ground/furniture layers, but no traffic is ever placed on them.
         bool pedestrian;
         Ctl1RoadEdge() : id(0), length(0), width(0), speed(0), mouthA(0), mouthB(0),
                          lanes(1), level(0), oneway(0), rclass(0), segId(0),
-                         nodeA(-1), nodeB(-1), park(false), pedestrian(false) {}
+                         nodeA(-1), nodeB(-1), park(0), pedestrian(false) {}
     };
 
     struct Ctl1RoadNode
@@ -75,10 +76,15 @@ namespace osgVerse
         // Sample an edge at arc-length distance d; returns false if out of range.
         bool sampleEdge(unsigned int edgeId, float d, osg::Vec3& pos, osg::Vec2& dir) const;
 
+        // Serialises tile paging (add/removeSegment from the pager thread) against
+        // frame-side readers of getEdges()/getNodes().
+        std::recursive_mutex& mutex() const { return _mutex; }
+
     protected:
         Ctl1RoadGraphManager() {}
         virtual ~Ctl1RoadGraphManager() {}
 
+        mutable std::recursive_mutex _mutex;
         std::vector<Ctl1RoadEdge> _edges;
         std::vector<Ctl1RoadNode> _nodes;
         std::map<long long, unsigned int> _nodeIndex;

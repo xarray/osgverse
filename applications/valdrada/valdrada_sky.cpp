@@ -48,7 +48,8 @@ namespace
 }
 
 ValdradaSky createValdradaSky(osgVerse::Pipeline* pipeline, const std::string& shaderDir,
-                              const osg::Vec3& sunDirToSun, float skyGain, float radius)
+                              const osg::Vec3& sunDirToSun, float skyGain, float radius,
+                              float night, const osg::Vec3& glowLow, const osg::Vec3& glowHigh)
 {
     ValdradaSky result;
     osg::Shader* vs = osgDB::readShaderFile(osg::Shader::VERTEX, shaderDir + "atmosphere_sky.vert.glsl");
@@ -90,6 +91,9 @@ ValdradaSky createValdradaSky(osgVerse::Pipeline* pipeline, const std::string& s
     ss->addUniform(new osg::Uniform("mieDirectionalG", 0.9f));
     ss->addUniform(new osg::Uniform("skyGain", skyGain));
     ss->addUniform(new osg::Uniform("groundColor", osg::Vec3(0.16f, 0.145f, 0.12f)));
+    ss->addUniform(new osg::Uniform("night", night));
+    ss->addUniform(new osg::Uniform("glowLow", glowLow));
+    ss->addUniform(new osg::Uniform("glowHigh", glowHigh));
 
     osg::ref_ptr<osg::MatrixTransform> mt = new osg::MatrixTransform;
     mt->setName("valdrada_sky");
@@ -165,7 +169,8 @@ namespace
     }
 }
 
-osg::Texture2D* createValdradaSkyEnvironment(const osg::Vec3& sunDirToSun, float skyGain, int width)
+osg::Texture2D* createValdradaSkyEnvironment(const osg::Vec3& sunDirToSun, float skyGain, int width,
+                                             float night, const osg::Vec3& glowLow, const osg::Vec3& glowHigh)
 {
     if (width < 32) width = 32;
     int height = width / 2;
@@ -186,6 +191,13 @@ osg::Texture2D* createValdradaSkyEnvironment(const osg::Vec3& sunDirToSun, float
             osg::Vec3d dir(cos(a) * ce, -sin(a) * ce, se); dir.normalize();
             float rgb[3];
             atmosphereColor(dir, sun, 6.0, 1.8, 0.0025, 0.9, skyGain * 0.5, ground, rgb);
+            if (night > 0.0f)
+            {
+                double h = exp(-osg::maximum(dir.z(), 0.0) * 2.2);
+                rgb[0] += (float)((glowHigh.x() * (1.0 - h) + glowLow.x() * h) * night);
+                rgb[1] += (float)((glowHigh.y() * (1.0 - h) + glowLow.y() * h) * night);
+                rgb[2] += (float)((glowHigh.z() * (1.0 - h) + glowLow.z() * h) * night);
+            }
             float* p = data + ((size_t)y * width + x) * 3;
             p[0] = rgb[0]; p[1] = rgb[1]; p[2] = rgb[2];
         }

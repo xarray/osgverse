@@ -123,7 +123,7 @@ u32 segId
 
 | 字段 | 含义 |
 |---|---|
-| `park` | 园路 |
+| `park` | 路缘停车标志：0 禁停、1 单侧、2 双侧（客户端 `traffic._parkTile` 使用） |
 | `pedestrian` | `rclass bit7`（本仓库新增）：步行街，**车辆层必须跳过**，家具/铺装层可以用 |
 | `name` / `nodeA`/`nodeB` / `mouthA/B` | 建图与桥接用 |
 

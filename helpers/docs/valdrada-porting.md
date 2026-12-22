@@ -42,7 +42,11 @@ applications/valdrada/
   ├─ valdrada_bethesda.cpp Bethesda 露台（地面下沉、水池、台阶、拱廊）
   ├─ valdrada_cppark.cpp   中央公园（湖泊/岩石/车道/1.7 万棵树；避让排除区）
   ├─ valdrada_bryantpark.cpp / valdrada_park.cpp / valdrada_elevated.cpp / valdrada_bridges.cpp
-  └─ valdrada_traffic.cpp  静态车流（fleet24 车型；跳过 pedestrian 边）
+  ├─ valdrada_traffic.cpp  车辆原型注册表（fleet24 GLB 拆分车体/四轮 + 车型元数据）+ 路缘停放车
+  ├─ valdrada_roadnav.h    车道偏移/路口贝塞尔连接（车流与行人共用）
+  ├─ valdrada_dynamic.cpp  运动学车流 + 信号灯相位动画（ctl1/Ctl1Signals.h 收灯杆）
+  ├─ valdrada_peds.cpp     程序化关节行人 + 步态动画（CPU 驱动）
+  └─ valdrada_trains.cpp   高架 IRT 列车（elevated.json 轨道）
 ```
 
 **核心原则**：应用层只在“启动时注册意图 + 构建几何”，**不改插件内部**；
@@ -177,12 +181,13 @@ DLL 要同步到 `sdk\bin`（和 `osg-build\compat_x64\sdk\bin` 的插件目录�
 
 | 区块 | 状态 |
 |---|---|
-| 编译城市本体（地面/建筑/家具/地形/路网/静态车流） | 完成 |
+| 编译城市本体（地面/建筑/家具/地形/路网/停放车） | 完成 |
 | 时代广场：步行带、Duffy 岛铺装、TF31 家具 408 件、TF32 街道件 9 件、TKTS 台阶、广告牌 28 块、43 街岛征兵站 | 完成 |
 | 西 125 街：Apollo 立面/雨棚/竖招牌、19 组摊贩、州政府广场 110 件、Studio Museum 体量、Park Ave 站房 + 4 个 Lexington 地铁口、Dinosaur BBQ、Riverside 高架 | 完成 |
 | Bethesda 露台：地面下沉/挡土墙/大台阶/水池+天使像/拱廊/湖面/栏杆 | 完成（见下） |
 | 中央公园：湖泊/岩石/车道/1.7 万棵树 + 排除区 | 完成 |
 | Bryant Park、公园石拱/桥、高架铁路、跨河桥、天空/水 | 完成 |
+| 动态层：车流/信号灯/行人/列车 + 环境预设/灯光/写实人群（2026-12-22/23） | 完成（见 §8） |
 
 已知限制：
 
@@ -201,3 +206,56 @@ DLL 要同步到 `sdk\bin`（和 `osg-build\compat_x64\sdk\bin` 的插件目录�
 4. Duffy/Cohan 铜像已建（共享参数化人像，Duffy 带凯尔特十字、Cohan 持杖带礼帽）；
 5. W 125 街东段/西段已做（站房、4 个地铁口、Dinosaur BBQ、Riverside 高架）；Park Ave 的轨道与岛式站台由 elevated 层负责。
 6. 广告牌只在 28 块（客户端 200+），密度按面积取前 N，可通过 `--billboards N` 调整。
+7. 动态层目前是**绘制/动画**阶段：没有 IDM 跟驰、换道、避碰与信号联动（那属于下一步仿真）；昼夜环境预设、
+   路灯/车灯 glow 与写实 `peds24` 人群已于 2026-12-23 移植；建筑窗光、雨雪天气与坐姿人群仍未移植；动态层是
+   新的 TODO 行，见 `TODO_cn.md`。
+
+---
+
+## 8. 动态物体绘制与动画层（2026-12-22）
+
+模块（均在 `applications/valdrada/`）：
+
+| 文件 | 内容 |
+|---|---|
+| `valdrada_roadnav.h` | 共享路径工具：车道偏移 `laneOffsetAt`（与客户端 `traffic._laneOffsetAt` 同式）、`buildEdgeLeg`（按行车方向+右侧偏移生成腿）、`appendCubic`（路口三次贝塞尔连接） |
+| `valdrada_traffic.{h,cpp}` | 车型原型注册表与停放车。扫描 `models/fleet24/*.glb`（优先 `taxi/suv/van/taxi2/...`，`--fleet-kinds N` 上限，缺省 8）；解析 GLB JSON 的 node `extras`（`hubs` 四轮轴心/半径、`wheelbase`、灯位）；用加载器导出的 `_WHEEL` 标签把每个 LOD 的几何拆成**车体 + 四轮**共享几何（原型坐标 +Y 前、+X 右、+Z 上、地面原点）。实例 = 根 `MatrixTransform` + `osg::LOD`（24m/78m 两档切换）+ 每车每档四个轮子的矩阵节点 |
+| `valdrada_dynamic.{h,cpp}` | `ValdradaTrafficSystem`：运动学车流（沿路网边按车道偏移行驶、路口自动选下一段并平滑转弯、车轮转动/前轮转向、LOD、相机周围生成/远离回收）与信号灯（读取 `Ctl1Signals` 注册的瓦片灯杆位置，按 40s 相位批量开关红/黄/绿与行人手/走灯片；灯片按最近道路主轴分 NS/EW） |
+| `valdrada_peds.{h,cpp}` | `ValdradaPedestrianSystem`：程序化关节人形（盒体+低模头部，顶点色衣/裤/肤/发/鞋），CPU 按髋-膝、肩-肘关节链驱动步态（摆臂、抬腿、步频随速度、步态起伏），沿路网人行道偏移（车行道半宽+0.65m；人行道标高 +0.14m）行走，路口三次贝塞尔衔接，相机周围生成/回收 |
+| `valdrada_trains.{h,cpp}` | `ValdradaTrainSystem`：解析 `data/elevated.json` 的 `IRT Broadway–Seventh Avenue Line` 轨道折线（Catmull-Rom 平滑到 4m），两条轨道各一趟 6 节 R62A 风格低模列车（共享车厢几何，沿轨弯道贴线），到轨道尽头循环 |
+| `ctl1/Ctl1Signals.h` | 信号灯杆实例注册表（每 tileId 可增删，互斥锁保护），`Ctl1Tile.cpp` 在家具记录 kind 5/6 时写入；静态红/黄灯片从瓦片原型移除，改由动态批绘制 |
+| `ctl1/Ctl1Lamps.h` | 路灯（kind 2/3）实例注册表，`Ctl1Tile.cpp` 在家具记录处写入，动态层据此生成灯头 glow |
+| `valdrada_glow.{h,cpp}` | 共享加法光晕：前向 shader（交叉四边形 + UV 径向衰减）、`GL_ONE/GL_ONE`、不写深度、`glowIntensity` uniform（白天 0 隐藏）；供路灯（core+halo）、车辆前后灯复用 |
+| `valdrada_crowd.{h,cpp}` | 写实人群 `ValdradaCrowdLibrary`：peds24 `manifest.json`/`clips.json`+`clips_gen2.bin` 解析（gen2 66 骨、`s_neutral_walk` 步态、fixLoop 髋部归中、按 hips 高度缩放与地速配速）、GLB LOD2 顶点/关节/权重/`_SLOT/_CLS/_PART` 标签提取、CPU 线性混合蒙皮（G*IBM 层次四元数、glTF Y-up/+Z→Z-up/+Y）、`tex/albedo.ktx2`+`hair.ktx2` 所需图层打包装 2D atlas（sRGB 原样字节，避免与 PBR 的 pow(2.2) 二次线性化）并重映射 UV；**贴图必须走 DiffuseMap（unit 0）逐像素采样**，发丝卡片保留 alpha 交给 GBuffer `diffuse.a < 0.1` discard；`--crowd-templates N`（默认 6 模板，peds24 位于 `<exe>/../valdrada/models/peds24` 或 `--data` 的 `client/public/models/peds24`），加载失败或 `--no-crowd` 自动回退程序化行人 |
+| `readerwriter/LoadSceneGLTF.cpp` | fleet24 的 `_WHEEL`/`_LAMP` 与 crowd 的 `_SLOT`/`_CLS`/`_PART` 标量顶点属性以 `osg::FloatArray`（用户数据 `WheelIds`/`LampRoles`/`SlotIds`/`ClsIds`/`PartIds`）保留；`JOINTS_*` 额外导出 `JointIds`、量化 `WEIGHTS_*` 导出 `JointWeights`；支持量化 byte/short/float 分量 |
+| `readerwriter/LoadTextureKTX.{h,cpp}` | 新增 `loadKtxLayers(file, layers, out, opt)`：KTX2 整图转码 RGBA32 后按需拷出指定数组图层（RGBA8、TOP_LEFT），供 peds24 人群贴图使用 |
+
+命令行（默认全开，逐层 A/B）：
+
+```
+--moving-cars N      （默认 110，0 或 --no-moving-traffic 关闭）
+--moving-radius M    （默认 420，出生环约 0.25R..R，回收 1.55R）
+--peds N             （默认 90，0 或 --no-peds 关闭）
+--ped-radius M       （默认 160）
+--no-signals         （关闭动态灯片，保留瓦片灯杆）
+--no-trains          （关闭高架列车）
+--fleet-kinds N      （默认 8，只加载前 N 个存在的车型 GLB）
+--time-of-day NAME   （day/golden/dusk/night 昼夜预设；快捷 --night/--dusk/--golden/--hour H）
+--no-crowd           （关闭写实人群，回退程序化关节人形）
+--crowd-templates N  （默认 6，peds24 写实模板数量上限）
+--no-parked-cars / --parked-cars N （停放车：按道路 park 0/1/2 标志、路口 mouth 留空、单行方向与路缘 1.30m 偏移）
+```
+
+验证（compat_x64，默认已下载资产 + 原工程全量资产都跑过）：
+
+* 构建：`cmake --build verse-build/compat_x64 --target osgVerseReaderWriter --config Release` 与 `... --target osgVerse_Valdrada --config Release`。
+* 日志：`fleet taxi/suv/van: ... tris LOD0/1/2=.../wheels=1111`、`signals: N masts -> animated lens batches`、`signals t=...: NS=green EW=red → t=15.0s NS=amber`、`trains: 2 consists, 12 cars`、`parked cars: 420 vehicles`；无 `_WHEEL` Unsupported 警告。
+* 场景：Times Square W46/7 AVE 街景可见黄色出租车沿单行方向驶过斑马线、路缘停放车辆与红车朝向正确、信号灯杆红/绿/黄灯片、近距离可见关节行人摆臂迈步；`--center 1088 3623 --data <上游全量 tiles>` 可见两列高架列车在曼哈顿谷高架上行驶。
+* 性能：960×540、无停放车时约 122–127 fps；默认全开约 60 fps 量级。
+* A/B：关闭各层的开关（`--no-*`）均能独立工作；同机位 `--no-peds --no-moving-traffic --no-signals --no-trains` 与全开对比确认新增物只来自动态层。
+* 2026-12-23 第二阶段（绘制层遗留）：`LoadSceneGLTF`/`LoadTextureKTX` 重建后 `osgVerse_Valdrada` 通过；日志 `[Crowd] template ... atlas=2048x1024 (7 cells)`、`[Crowd] loaded 6 templates (24 albedo layers, 5 hair layers, clip 's_neutral_walk')`、`crowd layer: 6 templates`、`lamp glow: N luminaires`；街景截图（`-1225 -2699 4.3`→`-1238 -2690 4.3`，`--peds 24 --ped-radius 22`）可见 6 种写实男女行人（夹克/牛仔裤/肤色/背包/发丝）自然迈步；`--no-crowd` 回退程序化关节人形正常；`--time-of-day night|golden|dusk` 与默认 day 截图无回归（夜景路灯/车辆光晕可读、亮度正常）。
+* 坑：①`std_pbr_lighting.frag.glsl` 对 DiffuseMap 采样值再做 `pow(..., 2.2)`，图集/贴图必须存**原始 sRGB**；若提前线性化，深色衣料会被压成纯黑并被蓝色天空高光主导（看起来像"深蓝噪点"）。②peds24 的 refT/refR/IBM 与 GLB 网格都在 glTF Y-up/+Z 前空间，蒙皮须在 glTF 空间计算后再旋转到 Z-up/+Y 前；不能先套加载器根的 Y→Z 矩阵。③`LoadTextureKTX.h` 需自带 `<osgDB/Options>` 才能被应用单独包含。
+
+**下一阶段（仿真，待开始）**：绘制层遗留（环境预设、路灯/车灯 glow、写实 peds24 人群）已完成；剩下的绘制项
+只有建筑窗光、天气雨雪与坐姿人群。接下来把运动学车流替换为 IDM 跟驰/换道/避撞与信号停止线相位联动，行人信号
+过街与避让，以及 ATRK/协议回放。

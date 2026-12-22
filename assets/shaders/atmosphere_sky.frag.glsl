@@ -9,6 +9,9 @@ uniform float mieCoefficient;
 uniform float mieDirectionalG;
 uniform float skyGain;
 uniform vec3 groundColor;   // lower hemisphere stand-in (city/ground bounce)
+uniform float night;        // 0 by day, 1 at night (city sky glow amount)
+uniform vec3 glowLow;       // horizon sky glow radiance
+uniform vec3 glowHigh;      // zenith sky glow radiance
 
 VERSE_FS_IN vec3 vSkyDir;
 VERSE_FS_OUT vec4 fragData;
@@ -96,6 +99,12 @@ void main()
     color = mix(color, groundColor, below);
 
     color *= skyGain;
+    // N11 city sky glow: light-polluted horizon brighter than the zenith.
+    if (night > 0.0)
+    {
+        float h = exp(-max(direction.z, 0.0) * 2.2);
+        color += mix(glowHigh, glowLow, h) * night;
+    }
     fragData = vec4(max(color, vec3(0.0)), 1.0);
     VERSE_FS_FINAL(fragData);
 }

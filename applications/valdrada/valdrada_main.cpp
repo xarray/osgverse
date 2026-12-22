@@ -29,6 +29,8 @@
 #include <readerwriter/Utilities.h>
 #include "ctl1/Ctl1Shader.h"
 #include "ctl1/Ctl1RoadGraph.h"
+#include "ctl1/Ctl1Signals.h"
+#include "ctl1/Ctl1Lamps.h"
 #include "ctl1/Ctl1BuildingFilter.h"
 #include "ctl1/ReaderWriterCtl1.h"
 #include "valdrada_water.h"
@@ -39,6 +41,10 @@
 #include "valdrada_cppark.h"
 #include "valdrada_bryantpark.h"
 #include "valdrada_traffic.h"
+#include "valdrada_dynamic.h"
+#include "valdrada_peds.h"
+#include "valdrada_crowd.h"
+#include "valdrada_trains.h"
 #include "valdrada_tsquare.h"
 #include "valdrada_w125.h"
 #include "valdrada_ads.h"
@@ -47,6 +53,7 @@
 #include "valdrada_w125e.h"
 #include "valdrada_w125w.h"
 #include "valdrada_sky.h"
+#include "valdrada_glow.h"
 #include "valdrada_data.h"
 #include <wrappers/Export.h>
 #include <iostream>
@@ -201,6 +208,45 @@ static double distToRect(double px, double py, double x0, double y0, double x1, 
     return sqrt(dx * dx + dy * dy);
 }
 
+// Time-of-day lighting presets (client/src/world/sky.js PRESETS: day / golden /
+// dusk / night). `night` glows the analytic sky dome and the baked IBL with the
+// city sky-glow colour, turns on bloom/lamp/vehicle glow, and darkens the fog.
+struct ValdradaEnvPreset
+{
+    const char* name;
+    double azim, elev;
+    float sunR, sunG, sunB;
+    float skyGain, night;
+    float glowLow[3], glowHigh[3];
+    float fogR, fogG, fogB;
+    float fogNear, fogFar;
+    float exposureComp, glowIntensity;
+    bool bloom;
+    float minExposure, maxExposure;
+};
+
+static const ValdradaEnvPreset kEnvPresets[] = {
+    { "day",    128.0,  42.0, 3.10f, 2.95f, 2.65f, 0.55f, 0.00f,
+      { 0.062f, 0.048f, 0.038f }, { 0.0125f, 0.0135f, 0.0178f },
+      0.60f, 0.70f, 0.84f, 2500.0f, 45000.0f, 0.35f, 0.00f, false, 0.01f, 20.0f },
+    { "golden", 205.0,  15.0, 3.50f, 2.65f, 1.70f, 0.65f, 0.08f,
+      { 0.090f, 0.060f, 0.035f }, { 0.020f, 0.016f, 0.020f },
+      0.75f, 0.55f, 0.38f, 1800.0f, 34000.0f, 0.35f, 0.45f, true, 0.30f, 5.0f },
+    { "dusk",   262.0,  -3.0, 0.45f, 0.38f, 0.42f, 0.35f, 0.55f,
+      { 0.075f, 0.060f, 0.085f }, { 0.0160f, 0.0190f, 0.0340f },
+      0.20f, 0.185f, 0.24f, 1500.0f, 30000.0f, 0.40f, 0.80f, true, 0.35f, 3.5f },
+    { "night",  280.0, -14.0, 0.24f, 0.28f, 0.40f, 0.12f, 1.00f,
+      { 0.062f, 0.048f, 0.038f }, { 0.0125f, 0.0135f, 0.0178f },
+      0.12f, 0.105f, 0.10f, 1200.0f, 24000.0f, 0.08f, 1.00f, true, 0.30f, 1.15f }
+};
+
+static const ValdradaEnvPreset* findEnvPreset(const std::string& name)
+{
+    for (size_t i = 0; i < sizeof(kEnvPresets) / sizeof(kEnvPresets[0]); ++i)
+        if (name == kEnvPresets[i].name) return &kEnvPresets[i];
+    return &kEnvPresets[0];
+}
+
 static int s_loadedCount = 0, s_failedCount = 0;
 static bool s_tileHintPrinted = false;
 
@@ -340,6 +386,50 @@ private:
     double _cx, _cy;
     int _maxCars, _frames = 0;
     bool _done = false;
+};
+
+// Drives all dynamic presentation layers from one frame clock: moving traffic
+// (kinematic lane following + wheel animation), walking pedestrians, the
+// 40 s signal lamp cycle and the elevated trains. The spawn/despawn centre is
+// the camera's ground projection.
+class DynamicActorsHandler : public osgGA::GUIEventHandler
+{
+public:
+    DynamicActorsHandler(ValdradaTrafficSystem* traffic, ValdradaPedestrianSystem* peds,
+                         ValdradaTrainSystem* trains, osg::Camera* cam)
+        : _traffic(traffic), _peds(peds), _trains(trains), _camera(cam), _lastTime(-1.0) {}
+
+    virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
+    {
+        if (ea.getEventType() != osgGA::GUIEventAdapter::FRAME) return false;
+        double now = ea.getTime();
+        double dt = (_lastTime < 0.0) ? 1.0 / 60.0 : (now - _lastTime);
+        _lastTime = now;
+        if (dt < 0.0) dt = 0.0;
+        if (dt > 0.1) dt = 0.1;
+        double cx = 0.0, cy = 0.0;
+        if (_camera.valid())
+        {
+            osg::Vec3d eye, center, up;
+            _camera->getViewMatrixAsLookAt(eye, center, up);
+            cx = eye.x(); cy = eye.y();
+        }
+        // Hold the road-graph mutex while frame-side readers walk edges/nodes, so
+        // pager-thread tile adds/removals cannot invalidate the containers mid-step.
+        std::lock_guard<std::recursive_mutex> lock(
+            osgVerse::Ctl1RoadGraphManager::instance()->mutex());
+        if (_traffic) _traffic->update(dt, cx, cy);
+        if (_peds) _peds->update(dt, cx, cy);
+        if (_trains) _trains->update(dt);
+        return false;
+    }
+
+private:
+    ValdradaTrafficSystem* _traffic;
+    ValdradaPedestrianSystem* _peds;
+    ValdradaTrainSystem* _trains;
+    osg::observer_ptr<osg::Camera> _camera;
+    double _lastTime;
 };
 
 // The Times Square plaza layer is derived from the road graph, which only fills
@@ -580,6 +670,8 @@ public:
         {
             OSG_NOTICE << "[RoadGraph] unload tile " << _tileId << std::endl;
             osgVerse::Ctl1RoadGraphManager::instance()->removeSegment(_tileId);
+            osgVerse::Ctl1SignalManager::instance()->removeSegment(_tileId);
+            osgVerse::Ctl1LampManager::instance()->removeSegment(_tileId);
         }
         return removed;
     }
@@ -835,7 +927,27 @@ int main(int argc, char** argv)
     // Sun and shadow budget. The client's measured day preset puts the sun at
     // azimuth 128 deg / elevation 42 deg (client/src/world/sky.js), which rakes
     // across the Manhattan grid instead of shining down the avenues.
-    double sunAzimuth = 128.0, sunElevation = 42.0;
+    std::string timeOfDay = "day";
+    arguments.read("--time-of-day", timeOfDay);
+    if (arguments.read("--night")) timeOfDay = "night";
+    if (arguments.read("--dusk")) timeOfDay = "dusk";
+    if (arguments.read("--golden")) timeOfDay = "golden";
+    double envHour = -1.0;
+    if (arguments.read("--hour", envHour))
+    {
+        if (envHour < 5.0 || envHour >= 21.0) timeOfDay = "night";
+        else if (envHour < 7.0) timeOfDay = "dusk";
+        else if (envHour < 17.0) timeOfDay = "day";
+        else if (envHour < 19.5) timeOfDay = "golden";
+        else timeOfDay = "dusk";
+    }
+    const ValdradaEnvPreset* envPreset = findEnvPreset(timeOfDay);
+    if (timeOfDay != envPreset->name)
+    {
+        OSG_WARN << "[Valdrada] unknown --time-of-day '" << timeOfDay << "', using day" << std::endl;
+        timeOfDay = envPreset->name;
+    }
+    double sunAzimuth = envPreset->azim, sunElevation = envPreset->elev;
     arguments.read("--sun-azimuth", sunAzimuth); arguments.read("--sun-elevation", sunElevation);
     // A whole-city scene bounds 60+ km; leaving the cascades to the scene bounds
     // gives 4..16 m shadow texels, i.e. no visible shadow at all. Cap the range
@@ -849,7 +961,25 @@ int main(int argc, char** argv)
     int parkedCars = 420;
     arguments.read("--parked-cars", parkedCars);
     if (arguments.read("--no-parked-cars")) parkedCars = 0;
-    float skyGain = 0.55f;
+    // Dynamic actors: moving traffic, walkers, animated signal lamps and trains.
+    int movingCars = 110;
+    arguments.read("--moving-cars", movingCars);
+    if (arguments.read("--no-moving-traffic")) movingCars = 0;
+    double movingRadius = 420.0;
+    arguments.read("--moving-radius", movingRadius);
+    bool noSignals = arguments.read("--no-signals");
+    int pedCount = 90;
+    arguments.read("--peds", pedCount);
+    if (arguments.read("--no-peds")) pedCount = 0;
+    double pedRadius = 160.0;
+    arguments.read("--ped-radius", pedRadius);
+    bool noCrowd = arguments.read("--no-crowd");
+    int crowdTemplates = 6;
+    arguments.read("--crowd-templates", crowdTemplates);
+    bool noTrains = arguments.read("--no-trains");
+    int fleetKinds = 8;
+    arguments.read("--fleet-kinds", fleetKinds);
+    float skyGain = envPreset->skyGain;
     arguments.read("--sky-gain", skyGain);
     unsigned int pagerMaxLod = 600;
     arguments.read("--pager-max-lod", pagerMaxLod);
@@ -1127,11 +1257,47 @@ int main(int argc, char** argv)
         if (bethesda) root->addChild(bethesda);
     }
 
+    // Resolve the elevated track file once for both the static viaduct layer and
+    // the animated trains (it lives next to the tiles, one directory above).
+    std::string resolvedElevatedFile = elevatedFile;
+    if (resolvedElevatedFile.empty())
+    {
+        std::string baseDir = dataDir;
+        while (!baseDir.empty() &&
+               (baseDir[baseDir.size() - 1] == '/' || baseDir[baseDir.size() - 1] == '\\'))
+            baseDir.erase(baseDir.size() - 1);
+        size_t slash = baseDir.find_last_of("/\\");
+        resolvedElevatedFile = (slash == std::string::npos ? baseDir : baseDir.substr(0, slash))
+                             + "/data/elevated.json";
+    }
+
     // The car meshes are read once at startup (GLB loading is not safe from a
     // frame handler); the layer itself is placed when the road graph is ready.
     const std::string modelsDir = valdradaParentDir(dataDir) + "/models";
-    if (parkedCars > 0)
-        preloadValdradaCarPrototypes(modelsDir);
+    if (parkedCars > 0 || movingCars > 0)
+        preloadValdradaCarPrototypes(modelsDir, fleetKinds);
+
+    // Dynamic presentation layers: kinematic moving traffic with spinning wheels,
+    // animated signal lamps, articulated walkers and elevated trains.
+    ValdradaTrafficSystem dynamicTraffic(movingCars, movingRadius, movingRadius * 1.55,
+                                         movingCars > 0, !noSignals);
+    // Photoreal walkers from the peds24 assets (CARLA bodies + baked clip
+    // skeletal animation, CPU skinning); falls back to procedural mannequins
+    // when the assets are missing or --no-crowd is given.
+    bool crowdReady = false;
+    if (!noCrowd && pedCount > 0)
+    {
+        crowdReady = ValdradaCrowdLibrary::instance().load(modelsDir, crowdTemplates);
+        OSG_NOTICE << "[Valdrada] crowd layer: "
+                   << (crowdReady ? (std::to_string(ValdradaCrowdLibrary::instance().templateCount()) + " templates")
+                                  : std::string("procedural fallback")) << std::endl;
+    }
+    ValdradaPedestrianSystem dynamicPeds(pedCount, pedRadius, pedRadius * 1.45, crowdReady);
+    ValdradaTrainSystem dynamicTrains(noTrains ? std::string() : resolvedElevatedFile);
+    if (dynamicTraffic.getRoot()) root->addChild(dynamicTraffic.getRoot());
+    if (dynamicPeds.getRoot() && pedCount > 0) root->addChild(dynamicPeds.getRoot());
+    if (dynamicTrains.getRoot() && dynamicTrains.getCarCount() > 0)
+        root->addChild(dynamicTrains.getRoot());
 
     osg::ref_ptr<osgVerse::LightDrawable> light0 = new osgVerse::LightDrawable;
     // Unit vector towards the sun in the Z-up world (+X east, +Y north).
@@ -1139,7 +1305,9 @@ int main(int argc, char** argv)
     osg::Vec3 sunDirToSun((float)(sin(sunAz) * cos(sunEl)), (float)(cos(sunAz) * cos(sunEl)),
                           (float)sin(sunEl));
     sunDirToSun.normalize();
-    light0->setColor(osg::Vec3(3.1f, 2.95f, 2.65f));  // a warm unobstructed day key
+    light0->setColor(osg::Vec3(envPreset->sunR, envPreset->sunG, envPreset->sunB));
+    OSG_NOTICE << "[Valdrada] environment preset = " << timeOfDay << " (sun azim = " << sunAzimuth
+               << ", elev = " << sunElevation << ", night = " << envPreset->night << ")" << std::endl;
     light0->setDirection(-sunDirToSun);               // direction the light travels
     light0->setDirectional(true);
     osg::ref_ptr<osg::Geode> lightGeode = new osg::Geode;
@@ -1163,7 +1331,10 @@ int main(int argc, char** argv)
     // same colour world (the prefiltering stages then run from this image).
     if (!noAtmosphereSky)
     {
-        osg::Texture2D* env = createValdradaSkyEnvironment(sunDirToSun, skyGain);
+        osg::Vec3 glowLow(envPreset->glowLow[0], envPreset->glowLow[1], envPreset->glowLow[2]);
+        osg::Vec3 glowHigh(envPreset->glowHigh[0], envPreset->glowHigh[1], envPreset->glowHigh[2]);
+        osg::Texture2D* env = createValdradaSkyEnvironment(sunDirToSun, skyGain, 256,
+                                                           envPreset->night, glowLow, glowHigh);
         if (env) { params.skyboxMap = env; params.skyboxIBL = NULL; }
     }
 
@@ -1180,13 +1351,16 @@ int main(int argc, char** argv)
     {
         if (!noAtmosphereSky && !noSky)
         {
-            skyDome = createValdradaSky(pipeline.get(), SHADER_DIR, sunDirToSun, skyGain);
+            osg::Vec3 glowLow(envPreset->glowLow[0], envPreset->glowLow[1], envPreset->glowLow[2]);
+            osg::Vec3 glowHigh(envPreset->glowHigh[0], envPreset->glowHigh[1], envPreset->glowHigh[2]);
+            skyDome = createValdradaSky(pipeline.get(), SHADER_DIR, sunDirToSun, skyGain,
+                                        15000.0f, envPreset->night, glowLow, glowHigh);
             if (skyDome.node.valid())
             {
                 root->addChild(skyDome.node);
                 OSG_NOTICE << "[Valdrada] atmosphere sky: azim = " << sunAzimuth
                            << " deg, elev = " << sunElevation << " deg, gain = " << skyGain
-                           << std::endl;
+                           << ", night = " << envPreset->night << std::endl;
             }
         }
         if (!skyDome.node.valid() && !noSky)
@@ -1205,7 +1379,7 @@ int main(int argc, char** argv)
     // Programmatic water surface (WS36 gradient-noise ripples + analytic sky
     // reflection). Forward-scene, depth-tested against the deferred city.
     osg::ref_ptr<osg::Uniform> waterTime, waterEye;
-    osg::Uniform* wt = NULL; osg::Uniform* we = NULL;
+    osg::Uniform* wt = NULL; osg::Uniform* we = NULL; osg::Uniform* wn = NULL;
     if (!arguments.read("--no-water"))
     {
         // any area a layer has dug below the water level becomes a hole
@@ -1213,9 +1387,10 @@ int main(int argc, char** argv)
         const std::vector<valdrada::Exclusion>& excl = valdrada::exclusions();
         for (size_t i = 0; i < excl.size(); ++i)
             waterHoles.push_back(osg::Vec4(excl[i].x0, excl[i].y0, excl[i].x1, excl[i].y1));
-        osg::Group* water = createValdradaWater(pipeline.get(), SHADER_DIR, sunDirToSun, wt, we,
+        osg::Group* water = createValdradaWater(pipeline.get(), SHADER_DIR, sunDirToSun, wt, we, wn,
                                                 waterHoles);
         if (water) { root->addChild(water); waterTime = wt; waterEye = we; }
+        if (wn) wn->set(envPreset->night);
     }
 
     MyViewer viewer(pipeline.get());
@@ -1230,6 +1405,9 @@ int main(int argc, char** argv)
     if (parkedCars > 0)
         viewer.addEventHandler(new ParkedCarsHandler(root.get(), dataDir,
             modelsDir, cx, cy, parkedCars));
+    if (movingCars > 0 || pedCount > 0 || !noSignals || !noTrains)
+        viewer.addEventHandler(new DynamicActorsHandler(&dynamicTraffic, &dynamicPeds,
+            &dynamicTrains, viewer.getCamera()));
     if (!noTimesSquare)
         viewer.addEventHandler(new TimesSquareHandler(root.get()));
     if (!noBillboards)
@@ -1318,7 +1496,7 @@ int main(int argc, char** argv)
     if (arguments.read("--no-posteffects")) params.enablePostEffects = false;
     // Bloom in a daytime city mostly catches bright white roofs/sky, producing
     // large washed-out patches; keep it opt-in for night/emissive scenes.
-    params.enableBloom = false;
+    params.enableBloom = envPreset->bloom;
     if (arguments.read("--bloom")) params.enableBloom = true;
     if (arguments.read("--no-bloom")) params.enableBloom = false;
     if (arguments.read("--no-exposure")) params.enableExposure = false;
@@ -1339,6 +1517,8 @@ int main(int argc, char** argv)
                    << ", near = " << nearPlane << ", far = " << farPlane << std::endl;
     }
     setupStandardPipeline(pipeline.get(), &viewer, params);
+    initValdradaGlow(pipeline.get());
+    setValdradaGlowIntensity(envPreset->glowIntensity);
 
     int furnSlots[3] = { osgVerse::Pipeline::getInstancingAttributeSlot(0),
                          osgVerse::Pipeline::getInstancingAttributeSlot(1),
@@ -1370,9 +1550,9 @@ int main(int argc, char** argv)
             // distant boroughs and the sky's horizon meet instead of the old
             // warm grey wash that also greyed out the analytic sky dome.
             if (osg::Uniform* u = finalStage->getUniform("FogDistance"))
-                u->set(osg::Vec2(2500.0f, 45000.0f));
+                u->set(osg::Vec2(envPreset->fogNear, envPreset->fogFar));
             if (osg::Uniform* u = finalStage->getUniform("FogColor"))
-                u->set(osg::Vec3(0.60f, 0.70f, 0.84f));
+                u->set(osg::Vec3(envPreset->fogR, envPreset->fogG, envPreset->fogB));
         }
         // C: bloom + exposure — slightly higher threshold so only real lights
         // glow, stronger bloom, and a mild EV lift.
@@ -1388,7 +1568,11 @@ int main(int argc, char** argv)
             if (osg::Uniform* u = blooming->getUniform("BloomFactor")) u->set(1.10f);
         }
         osgVerse::ExposureController* ec = pipeline->getExposureController();
-        if (ec) ec->setCompensation(0.35f);
+        if (ec)
+        {
+            ec->setCompensation(envPreset->exposureComp);
+            ec->setExposureLimits(envPreset->minExposure, envPreset->maxExposure);
+        }
     }
 
     // The GBuffer program only exists after setupStandardPipeline(). Register it

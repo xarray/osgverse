@@ -12,6 +12,7 @@
 #include "Utilities.h"
 
 #include <mutex>
+#include <cstring>
 #include <ktx/texture.h>
 #include <ktx/gl_format.h>
 #include "LoadTextureKTX.h"
@@ -519,6 +520,50 @@ namespace osgVerse
             return std::vector<osg::ref_ptr<osg::Image>>();
         }
         return loadKtxFromObject(texture, opt);
+    }
+
+    bool loadKtxLayers(const std::string& file, const std::vector<int>& layers,
+                       std::vector<osg::ref_ptr<osg::Image> >& out, const osgDB::Options* opt)
+    {
+        out.clear();
+        ktxTexture* texture = NULL;
+        ktx_error_code_e result = ktxTexture_CreateFromNamedFile(
+            file.c_str(), KTX_TEXTURE_CREATE_LOAD_IMAGE_DATA_BIT, &texture);
+        if (result != KTX_SUCCESS || !texture)
+        {
+            OSG_WARN << "[LoaderKTX] Unable to read layers from: " << file << ": " << result << "\n";
+            return false;
+        }
+        if (ktxTexture_NeedsTranscoding(texture))
+        {
+            result = ktxTexture2_TranscodeBasis((ktxTexture2*)texture, KTX_TTF_RGBA32, 0);
+            if (result != KTX_SUCCESS)
+            {
+                OSG_WARN << "[LoaderKTX] KTX2 layer transcode failed: " << ktxErrorString(result) << "\n";
+                ktxTexture_Destroy(texture);
+                return false;
+            }
+        }
+        const ktx_uint32_t w = texture->baseWidth, h = texture->baseHeight;
+        const size_t layerBytes = (size_t)w * (size_t)h * 4;
+        const ktx_uint8_t* base = ktxTexture_GetData(texture);
+        for (size_t i = 0; i < layers.size(); ++i)
+        {
+            int li = layers[i];
+            if (li < 0 || li >= (int)texture->numLayers) continue;
+            ktx_size_t offset = 0;
+            if (ktxTexture_GetImageOffset(texture, 0, (ktx_uint32_t)li, 0, &offset) != KTX_SUCCESS)
+                continue;
+            osg::ref_ptr<osg::Image> img = new osg::Image;
+            unsigned char* data = new unsigned char[layerBytes];
+            std::memcpy(data, base + offset, layerBytes);
+            img->setImage((int)w, (int)h, 1, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, data,
+                          osg::Image::USE_NEW_DELETE, 4);
+            img->setOrigin(osg::Image::TOP_LEFT);
+            out.push_back(img);
+        }
+        ktxTexture_Destroy(texture);
+        return out.size() == layers.size();
     }
 
     static ktxTexture* saveImageToKtx(const std::vector<osg::Image*>& images, bool asCubeMap,
