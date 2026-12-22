@@ -165,10 +165,12 @@ namespace osgVerse
     void wrapper_propfunc_GeometryFixed(osgDB::ObjectWrapper* wrapper)
     {
         OSG_NOTICE << "[osgVerse] Fixed wrapper of osg::Geometry loaded" << std::endl;
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
         {
             UPDATE_TO_VERSION_SCOPED(154)
                 ADDED_ASSOCIATE("osg::Node")
         }
+#endif
         //ADD_LIST_SERIALIZER( PrimitiveSetList, osg::Geometry::PrimitiveSetList );  // _primitives
         ADD_VECTOR_SERIALIZER(PrimitiveSetList, osg::Geometry::PrimitiveSetList, osgDB::BaseSerializer::RW_OBJECT, 0);
 

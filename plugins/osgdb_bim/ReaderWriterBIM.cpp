@@ -3,6 +3,7 @@
 #include <osg/Material>
 #include <osg/Matrix>
 #include <osg/MatrixTransform>
+#include <osg/Version>
 #include <osg/ValueObject>
 #include <osgDB/FileNameUtils>
 #include <osgDB/FileUtils>
@@ -691,8 +692,7 @@ struct SceneBuilder
             dynamic_cast<const osg::MatrixTransform*>(&node);
         if (mt) local = mt->getMatrix() * matrix;  // OSG row-vector convention
 
-        const osg::Geometry* geometry = node.asGeometry();
-        if (geometry)
+        auto addGeometry = [&](const osg::Geometry* geometry)
         {
             bim::Part part;
             if (meshFromGeometry(*geometry, local, part.mesh))
@@ -701,8 +701,19 @@ struct SceneBuilder
                 part.material = materialFromStateset(currentSS);
                 draft.parts.push_back(part);
             }
+        };
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+        const osg::Geometry* geometry = node.asGeometry();
+        if (geometry) { addGeometry(geometry); return; }
+#else
+        if (const osg::Geode* geode = node.asGeode())
+        {
+            for (unsigned int i = 0; i < geode->getNumDrawables(); ++i)
+                if (const osg::Drawable* d = geode->getDrawable(i))
+                    if (const osg::Geometry* g = d->asGeometry()) addGeometry(g);
             return;
         }
+#endif
 
         const osg::Group* group = node.asGroup();
         if (!group) return;
@@ -1052,13 +1063,23 @@ void collectElementGeometry(const osg::Node& node, const osg::Matrixd& matrix,
         if (material) { color = material->getDiffuse(osg::Material::FRONT); hasColor = true; }
     }
 
-    const osg::Geometry* geometry = node.asGeometry();
-    if (geometry)
+    auto addGeometry = [&](const osg::Geometry* geometry)
     {
         bim::Mesh part;
         if (SceneBuilder::meshFromGeometry(*geometry, local, part)) mesh.append(part);
+    };
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+    const osg::Geometry* geometry = node.asGeometry();
+    if (geometry) { addGeometry(geometry); return; }
+#else
+    if (const osg::Geode* geode = node.asGeode())
+    {
+        for (unsigned int i = 0; i < geode->getNumDrawables(); ++i)
+            if (const osg::Drawable* d = geode->getDrawable(i))
+                if (const osg::Geometry* g = d->asGeometry()) addGeometry(g);
         return;
     }
+#endif
 
     const osg::Group* group = node.asGroup();
     if (!group) return;
@@ -1308,7 +1329,11 @@ public:
                 dynamic_cast<const osgVerse::FeatureCollection*>(&object))
             return writeFeatures(*features, path, options);
 
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
         const osg::Node* node = object.asNode();
+#else
+        const osg::Node* node = dynamic_cast<const osg::Node*>(&object);
+#endif
         if (!node) return WriteResult::ERROR_IN_WRITING_FILE;
 
         // Accepts the "xxx.dxf.verse_bim" pseudo path as well as the extension alias.

@@ -128,7 +128,7 @@ static void create(osg::Group* parent)
     geom->setColorArray(c.get(), osg::Array::BIND_PER_VERTEX);
     geom->setTexCoordArray(0, uv.get());
     geom->addPrimitiveSet(g_idx.get());
-    geom->setCullingActive(false);
+    twSetGeometryCullingActive(geom, false);
     g_geom = geom;
 
     osg::ref_ptr<osg::Geode> geode = new osg::Geode;

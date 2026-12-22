@@ -242,7 +242,7 @@ void GpuResourceReaderBase::releaseGLObjects(osg::State* state) const
     }
 }
 
-#if OSG_VERSION_GREATER_THAN(3, 4, 0)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
 osg::ref_ptr<osg::Texture::TextureObject> GpuResourceReaderBase::generateTextureObject(
             const osg::Texture2D& texture, osg::State& state) const
 #else
@@ -267,7 +267,15 @@ void GpuResourceReaderBase::setDefaultTestImage(osg::Image* image)
         converted->setInternalTextureFormat(GL_RGBA8);
         for (int y = 0; y < source->t(); ++y)
         for (int x = 0; x < source->s(); ++x)
+        {
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
             converted->setColor(source->getColor(x, y), x, y);
+#else
+            osg::Vec4 c = source->getColor(x, y); unsigned char* p = converted->data(x, y);
+            p[0] = (unsigned char)(c[0] * 255.0f + 0.5f); p[1] = (unsigned char)(c[1] * 255.0f + 0.5f);
+            p[2] = (unsigned char)(c[2] * 255.0f + 0.5f); p[3] = (unsigned char)(c[3] * 255.0f + 0.5f);
+#endif
+        }
         converted->setOrigin(source->getOrigin());
         source = converted;
     }

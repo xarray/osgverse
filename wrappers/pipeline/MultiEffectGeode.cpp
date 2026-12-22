@@ -1,4 +1,5 @@
 #include <osg/io_utils>
+#include <osg/Version>
 #include <osgDB/ObjectWrapper>
 #include <osgDB/InputStream>
 #include <osgDB/OutputStream>
@@ -17,7 +18,12 @@ static bool readEffect(osgDB::InputStream& is, MultiEffectGeode& node)
     osg::ref_ptr<MultiEffectContainer> container = new MultiEffectContainer;
     for (unsigned int i = 0; i < size; ++i)
     {
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
         osg::ref_ptr<osg::StateSet> ss = is.readObjectOfType<osg::StateSet>();
+#else
+        osg::ref_ptr<osg::Object> obj = is.readObject();
+        osg::ref_ptr<osg::StateSet> ss = dynamic_cast<osg::StateSet*>(obj.get());
+#endif
         if (ss.valid()) container->addPass(ss.get());
     }
     is >> is.END_BRACKET;

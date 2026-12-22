@@ -2,6 +2,7 @@
 #include "SaveSceneGLTF.h"
 #include "Utilities.h"
 #include <modeling/GaussianGeometry.h>
+#include <osg/Version>
 #include <osg/Geometry>
 #include <osg/TriangleIndexFunctor>
 #include <osg/ValueObject>
@@ -101,7 +102,11 @@ namespace osgVerse
                 for (unsigned int i = 0; i < udc->getNumUserObjects(); ++i)
                 {
                     osg::Object* item = udc->getUserObject(i);
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
                     osg::ValueObject* valueObject = item ? item->asValueObject() : NULL;
+#else
+                    osg::ValueObject* valueObject = dynamic_cast<osg::ValueObject*>(item);
+#endif
                     const std::string& key = item ? item->getName() : std::string();
                     if (!valueObject || key.empty()) continue;
                     if (key == "PipelineMask" || key == "PipelineFlags" || keys.count(key)) continue;
@@ -130,7 +135,19 @@ namespace osgVerse
             { _nodes.push_back(&node); traverse(node); _nodes.pop_back(); }
 
             void apply(osg::Geode& node) override
-            { _nodes.push_back(&node); traverse(node); _nodes.pop_back(); }
+            {
+                _nodes.push_back(&node);
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+                traverse(node);
+#else
+                for (unsigned int i = 0; i < node.getNumDrawables(); ++i)
+                {
+                    osg::Geometry* geom = dynamic_cast<osg::Geometry*>(node.getDrawable(i));
+                    if (geom) processGeometry(*geom);
+                }
+#endif
+                _nodes.pop_back();
+            }
 
             void apply(osg::MatrixTransform& mt) override
             {
@@ -141,7 +158,11 @@ namespace osgVerse
                 _nodes.pop_back();
             }
 
-            void apply(osg::Geometry& geom) override
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+            void apply(osg::Geometry& geom) override { processGeometry(geom); }
+#endif
+
+            void processGeometry(osg::Geometry& geom)
             {
                 if (dynamic_cast<osgVerse::GaussianGeometry*>(&geom)) return;  // not a glTF mesh
                 osg::Vec3Array* srcV = dynamic_cast<osg::Vec3Array*>(geom.getVertexArray());

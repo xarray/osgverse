@@ -1,4 +1,5 @@
 #include "NaniteRenderer.h"
+#include <osg/Version>
 #include <osg/io_utils>
 #include <osg/Notify>
 #include <osg/PolygonMode>
@@ -37,6 +38,8 @@
 typedef ptrdiff_t NaniteGLsizeiptr;
 #if defined(GL_VERSION_3_2)
 typedef GLsync NaniteGLsync;
+#elif OSG_VERSION_LESS_OR_EQUAL(3, 3, 2)
+typedef struct __GLsync* NaniteGLsync;
 #else
 typedef osg::GLsync NaniteGLsync;
 #endif
@@ -81,9 +84,11 @@ typedef osg::GLsync NaniteGLsync;
 #define GL_MAP_READ_BIT 0x0001
 #endif
 
-// GLES/WebGL builds have no desktop OpenGL 4.3 compute/SSBO/indirect path
+// GLES/WebGL builds have no desktop OpenGL 4.3 compute/SSBO/indirect path.
+// OSG < 3.4 lacks osg::GLExtensions, which the GPU path relies on.
 #if defined(OSG_GLES2_AVAILABLE) || defined(OSG_GLES3_AVAILABLE) || \
-    defined(VERSE_EMBEDDED_GLES2) || defined(VERSE_EMBEDDED_GLES3)
+    defined(VERSE_EMBEDDED_GLES2) || defined(VERSE_EMBEDDED_GLES3) || \
+    !OSG_VERSION_GREATER_THAN(3, 3, 2)
 #  define VERSE_NANITE_GPU_SUPPORTED 0
 #else
 #  define VERSE_NANITE_GPU_SUPPORTED 1
@@ -121,6 +126,7 @@ namespace osgVerse
         return hsvToColor(0.618034f * float(depth) + 0.05f);
     }
 
+#if VERSE_NANITE_GPU_SUPPORTED
     struct NaniteGpuLevelData
     {
         std::vector<float> vertices;         //!< interleaved pos3, normal3, uv2, color4
@@ -335,7 +341,11 @@ namespace osgVerse
             if (level.indexCount == 0 || host.vertices.empty()) continue;
 
             ext->glGenVertexArrays(1, &level.vao);
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             state.bindVertexArrayObject(level.vao);
+#else
+            ext->glBindVertexArray(level.vao);
+#endif
             ext->glGenBuffers(1, &level.vbo);
             ext->glBindBuffer(GL_ARRAY_BUFFER, level.vbo);
             ext->glBufferData(GL_ARRAY_BUFFER, NaniteGLsizeiptr(host.vertices.size() * sizeof(float)),
@@ -356,7 +366,11 @@ namespace osgVerse
             ext->glEnableVertexAttribArray(3);
             ext->glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, vertexStride,
                                        (const void*)(size_t(8) * sizeof(float)));
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             state.unbindVertexArrayObject();
+#else
+            ext->glBindVertexArray(0);
+#endif
         }
 
         ext->glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -598,18 +612,30 @@ namespace osgVerse
         {
             const LevelGL& level = res.levelGL[size_t(k)];
             if (level.vao == 0 || level.indexCount == 0) continue;
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             state.bindVertexArrayObject(level.vao);
+#else
+            ext->glBindVertexArray(level.vao);
+#endif
             for (int inst = 0; inst < I; ++inst)
             {
                 if (res.gInstanceMatrix >= 0)
                     ext->glUniformMatrix4fv(res.gInstanceMatrix, 1, GL_FALSE,
                                             d.instanceMatrices[size_t(inst)].ptr());
                 size_t offset = (size_t(inst) * size_t(L) + size_t(k)) * size_t(C) * 20;
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
                 ext->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT,
                                                  (const void*)(uintptr_t(offset)), GLsizei(C), 0);
+#else
+                (void)offset;  // multi-draw indirect requires OSG 3.6.0+
+#endif
             }
         }
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
         state.unbindVertexArrayObject();
+#else
+        ext->glBindVertexArray(0);
+#endif
         ext->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
 
         // Queue the fence for this frame's stats; the CPU reads it on a later frame
@@ -637,16 +663,23 @@ namespace osgVerse
         ext->glUseProgram(0);
         state.setLastAppliedProgramObject(0);
     }
+#endif  // VERSE_NANITE_GPU_SUPPORTED
 
     NaniteFallbackRenderer::~NaniteFallbackRenderer()
     {
+#if VERSE_NANITE_GPU_SUPPORTED
         delete _gpu;
+#endif
         _gpu = NULL;
     }
 
     bool NaniteFallbackRenderer::isGpuDriven() const
     {
+#if VERSE_NANITE_GPU_SUPPORTED
         return _gpu != NULL && !_gpu->failed;
+#else
+        return false;
+#endif
     }
 
     void NaniteFallbackRenderer::requestGpuContext(const char* version)
@@ -874,7 +907,11 @@ namespace osgVerse
 #else
         if (_options.gpuDriven)
         {
+#if !OSG_VERSION_GREATER_THAN(3, 3, 2)
+            _fallbackReason = "requires OpenSceneGraph 3.4.0 or later";
+#else
             _fallbackReason = "requires desktop OpenGL 4.3+ (GLES/WebGL build)";
+#endif
             OSG_WARN << "[Nanite] GPU-driven path unavailable: " << _fallbackReason
                      << "; falling back to CPU renderer" << std::endl;
         }
@@ -971,7 +1008,9 @@ namespace osgVerse
                 osg::Geometry* geom = new osg::Geometry;
                 geom->setUseDisplayList(false);
                 geom->setUseVertexBufferObjects(true);
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
                 geom->setCullingActive(false);  // chunks are culled by the renderer; instances can move
+#endif
                 geom->setVertexArray(level.vertices.get());
                 geom->setNormalArray(level.normals.get(), osg::Array::BIND_PER_VERTEX);
                 geom->setTexCoordArray(0, level.uvs.get());
@@ -1005,6 +1044,7 @@ namespace osgVerse
     void NaniteFallbackRenderer::update(const osg::Vec3& eye, float projScale, float znear,
                                         int viewportHeight, const osg::Matrixd* viewProjection)
     {
+#if VERSE_NANITE_GPU_SUPPORTED
         if (_gpu != NULL && !_gpu->failed)
         {
             // The GPU path reads camera matrices from the OSG render state at draw time;
@@ -1043,6 +1083,7 @@ namespace osgVerse
             if (!loadCpuProgram()) return;
             buildCpuGeometry();
         }
+#endif
 
         _stats = Stats();
         _stats.levelInstances.assign(_levelErrors.size(), 0);

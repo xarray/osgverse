@@ -48,6 +48,7 @@
 
 namespace bim_plugin
 {
+#if OSG_VERSION_GREATER_THAN(3, 3, 2)
 
 namespace
 {
@@ -310,7 +311,11 @@ bool FragmentsGpuDrawable::initializeGL(osg::State& state, ContextResources& res
     // Merged prototype geometry
     const size_t vertexStride = 6 * sizeof(float);
     ext->glGenVertexArrays(1, &res.vao);
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     state.bindVertexArrayObject(res.vao);
+#else
+    ext->glBindVertexArray(res.vao);
+#endif
     res.vbo = createBuffer(ext, GL_ARRAY_BUFFER, d.vertices.empty() ? NULL : d.vertices.data(),
                            GpuBufferSize(d.vertices.size() * sizeof(float)), GL_STATIC_DRAW);
     res.ibo = createBuffer(ext, GL_ELEMENT_ARRAY_BUFFER, d.indices.empty() ? NULL : d.indices.data(),
@@ -320,7 +325,11 @@ bool FragmentsGpuDrawable::initializeGL(osg::State& state, ContextResources& res
     ext->glEnableVertexAttribArray(1);
     ext->glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, GLsizei(vertexStride),
                                (const void*)(3 * sizeof(float)));
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     state.unbindVertexArrayObject();
+#else
+    ext->glBindVertexArray(0);
+#endif
 
     res.sourceBuf = createBuffer(ext, GL_SHADER_STORAGE_BUFFER, d.instances.data(),
                                  GpuBufferSize(d.instances.size() * sizeof(float)), GL_STATIC_DRAW);
@@ -406,10 +415,22 @@ void FragmentsGpuDrawable::render(osg::State& state, ContextResources& res) cons
     if (res.gProjection >= 0) ext->glUniformMatrix4fv(res.gProjection, 1, GL_FALSE, projMf.ptr());
     if (res.gLightDir >= 0) ext->glUniform3fv(res.gLightDir, 1, lightDir);
 
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     state.bindVertexArrayObject(res.vao);
+#else
+    ext->glBindVertexArray(res.vao);
+#endif
     ext->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, res.commandBuf);
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     ext->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, (const void*)0, batchCount, 20);
+#else
+    (void)batchCount;  // multi-draw indirect requires OSG 3.6.0+
+#endif
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     state.unbindVertexArrayObject();
+#else
+    ext->glBindVertexArray(0);
+#endif
     ext->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     ext->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
 
@@ -584,5 +605,17 @@ FragmentsGpuDrivenStats buildFragmentsGpuDrivenLayer(osg::Group* root, double ma
     }
     return stats;
 }
+#else
+FragmentsGpuDrivenStats buildFragmentsGpuDrivenLayer(osg::Group* root, double maxDistance,
+                                                     bool frustumCulling, bool verbose)
+{
+    (void)root; (void)frustumCulling; (void)verbose;
+    FragmentsGpuDrivenStats stats;
+    stats.maxDistance = maxDistance;
+    OSG_WARN << "[ReaderWriterBIM] GPU-driven Fragments layer requires OpenSceneGraph 3.4.0 or "
+             << "later; using the standard scene" << std::endl;
+    return stats;
+}
+#endif
 
 } // namespace bim_plugin

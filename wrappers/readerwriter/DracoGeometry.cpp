@@ -96,7 +96,7 @@ static bool writeCompressedData(osgDB::OutputStream& os, const osgVerse::DracoGe
 
 #ifdef VERSE_USE_DRACO
 
-#   if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#   if OSG_VERSION_GREATER_THAN(3, 5, 9)
 REGISTER_OBJECT_WRAPPER(DracoGeometry,
                         new osgVerse::DracoGeometry,
                         osgVerse::DracoGeometry,  // ignore osg::Geometry to NOT serialize vertices and primitives
@@ -122,7 +122,7 @@ REGISTER_OBJECT_WRAPPER(DracoGeometry,
 
 #else  // VERSE_USE_DRACO
 
-#   if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#   if OSG_VERSION_GREATER_THAN(3, 5, 9)
 REGISTER_OBJECT_WRAPPER(DracoGeometry,
                         new osgVerse::DracoGeometry,
                         osgVerse::DracoGeometry,

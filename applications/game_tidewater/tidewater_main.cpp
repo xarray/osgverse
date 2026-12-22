@@ -33,6 +33,7 @@
 #include <osg/StateSet>
 #include <osg/Texture2D>
 #include <osg/Texture2DArray>
+#include <osg/Version>
 #include <osg/Timer>
 #include <osg/Uniform>
 #include <osg/View>
@@ -97,6 +98,33 @@
 static const float TW_WORLD_SX = -1.0f;
 static inline float twWorldX(float referenceX) { return referenceX * TW_WORLD_SX; }
 static inline float twRefX(float localX) { return localX * TW_WORLD_SX; }   // report/debug only
+
+// OSG 3.4 made osg::Drawable derive from osg::Node; older versions offer neither per-geometry
+// culling control nor computeBoundingBox() on Geometry.
+static inline void twSetGeometryCullingActive(osg::Geometry* geom, bool active)
+{
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+    if (geom) geom->setCullingActive(active);
+#else
+    static bool warned = false;
+    if (!warned)
+    {
+        warned = true;
+        OSG_WARN << "[Tidewater] Per-geometry culling control requires OpenSceneGraph 3.4.0 or later"
+                 << std::endl;
+    }
+    (void)geom; (void)active;
+#endif
+}
+
+static inline osg::BoundingBox twGeometryBoundingBox(osg::Geometry* geom)
+{
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+    return geom ? geom->computeBoundingBox() : osg::BoundingBox();
+#else
+    return geom ? geom->getBound() : osg::BoundingBox();
+#endif
+}
 
 // The whole scene is authored at human scale: a ~260 m island seen from a camera standing
 // 1.9 m above the sand. Everything else (blade height, palm height, wave length) then reads

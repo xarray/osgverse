@@ -5,6 +5,7 @@
 #include <osg/Group>
 #include <osg/LOD>
 #include <osg/NodeVisitor>
+#include <osg/Version>
 #include <osg/UserDataContainer>
 #include <osgDB/Options>
 #include <osgDB/ReadFile>
@@ -154,9 +155,18 @@ struct BatchCollector : public osg::NodeVisitor
 
     virtual void apply(osg::Node& node)
     {
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
         const osg::Geometry* geometry = node.asGeometry();
         if (geometry && geometry->getName() == "fragment_instanced_batch")
             collectBatch(*geometry);
+#else
+        if (const osg::Geode* geode = node.asGeode())
+            for (unsigned int i = 0; i < geode->getNumDrawables(); ++i)
+                if (const osg::Drawable* d = geode->getDrawable(i))
+                    if (const osg::Geometry* geometry = d->asGeometry())
+                        if (geometry->getName() == "fragment_instanced_batch")
+                            collectBatch(*geometry);
+#endif
         traverse(node);
     }
 

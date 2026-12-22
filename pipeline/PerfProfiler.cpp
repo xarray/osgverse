@@ -1,4 +1,5 @@
 #include "PerfProfiler.h"
+#include <osg/Version>
 #include <osg/GL>
 #include <osg/Array>
 #include <osg/GLExtensions>
@@ -22,9 +23,10 @@
 #include <set>
 #include <sstream>
 
-// GL query enums / entry points only exist on desktop GL builds. On GLES / WebGL the whole
-// query path is compiled out and the corresponding metrics are simply reported as 0.
-#if !defined(OSG_GLES2_AVAILABLE) && !defined(OSG_GLES3_AVAILABLE)
+// GL query enums / entry points only exist on desktop GL builds. On GLES / WebGL and OSG 3.2
+// (which lacks osg::GLExtensions) the whole query path is compiled out and the corresponding
+// metrics are simply reported as 0.
+#if !defined(OSG_GLES2_AVAILABLE) && !defined(OSG_GLES3_AVAILABLE) && OSG_VERSION_GREATER_THAN(3, 3, 2)
 #  define VERSE_PERF_QUERIES 1
 #  ifndef GL_ARB_pipeline_statistics_query
 #    define GL_ARB_pipeline_statistics_query 1
@@ -48,6 +50,12 @@ namespace osgVerse
 {
     namespace
     {
+#if OSG_VERSION_GREATER_THAN(3, 3, 2)
+        typedef osg::GLExtensions PerfGLExtensions;
+#else
+        typedef void PerfGLExtensions;  // osg::GLExtensions is unavailable in OSG 3.2
+#endif
+
         // GL allows only one active query per target, which is why nested scopes have to use
         // the split/accumulate logic in PerfProfilerImpl::begin() / end().
         enum TargetIndex { PRIM = 0, VS = 1, FS = 2, SAMPLES = 3, MAX_TARGETS = 4 };
@@ -129,7 +137,11 @@ namespace osgVerse
             int binNumber;
             osg::observer_ptr<osg::StateSet> taggedSet;
             osg::StateSet::RenderBinMode oldMode; int oldNumber; std::string oldName;
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
             osg::ref_ptr<osg::Callback> oldCullCallback;   // node scope: previous cull callback
+#else
+            osg::ref_ptr<osg::NodeCallback> oldCullCallback;
+#endif
             osg::observer_ptr<osgUtil::RenderStage> renderStage;  // camera scope: cull result
             osg::ref_ptr<osg::Camera::DrawCallback> oldPreDraw, oldPostDraw;
             Sample last; PassSamples lastPasses;
@@ -181,7 +193,7 @@ namespace osgVerse
         }
 
         // ---------------------------------------------------------------- GPU queries
-        static bool isQuerySupported(osg::GLExtensions* ext)
+        static bool isQuerySupported(PerfGLExtensions* ext)
         {
 #if VERSE_PERF_QUERIES
             return ext && ext->glGenQueries && ext->glBeginQuery && ext->glEndQuery &&
@@ -191,7 +203,7 @@ namespace osgVerse
 #endif
         }
 
-        static bool isTimeSupported(osg::GLExtensions* ext)
+        static bool isTimeSupported(PerfGLExtensions* ext)
         {
 #if VERSE_PERF_QUERIES
             return isQuerySupported(ext) && ext->isTimerQuerySupported && ext->glQueryCounter &&
@@ -201,7 +213,7 @@ namespace osgVerse
 #endif
         }
 
-        static bool isStatSupported(osg::GLExtensions* ext, unsigned int contextID)
+        static bool isStatSupported(PerfGLExtensions* ext, unsigned int contextID)
         {
 #if VERSE_PERF_QUERIES
             if (!isQuerySupported(ext)) return false;
@@ -212,7 +224,7 @@ namespace osgVerse
 #endif
         }
 
-        static unsigned int createQuery(osg::GLExtensions* ext)
+        static unsigned int createQuery(PerfGLExtensions* ext)
         {
 #if VERSE_PERF_QUERIES
             GLuint q = 0; ext->glGenQueries(1, &q); return q;
@@ -221,7 +233,7 @@ namespace osgVerse
 #endif
         }
 
-        static void deleteQueries(osg::GLExtensions* ext, std::vector<unsigned int>& list)
+        static void deleteQueries(PerfGLExtensions* ext, std::vector<unsigned int>& list)
         {
 #if VERSE_PERF_QUERIES
             if (!list.empty() && ext) ext->glDeleteQueries((GLsizei)list.size(), &list[0]);
@@ -236,7 +248,11 @@ namespace osgVerse
             osg::State* state = ri.getState(); if (!state) return NULL;
 
             unsigned int contextID = ri.getContextID();
-            osg::GLExtensions* ext = state->get<osg::GLExtensions>();
+#if OSG_VERSION_GREATER_THAN(3, 3, 2)
+            PerfGLExtensions* ext = state->get<osg::GLExtensions>();
+#else
+            PerfGLExtensions* ext = NULL;
+#endif
             int frame = state->getFrameStamp() ? (int)state->getFrameStamp()->getFrameNumber() : -1;
             poll(contextID, frame, ext);
 
@@ -268,7 +284,11 @@ namespace osgVerse
             e->useTarget[PRIM] = e->useTarget[VS] = e->useTarget[FS] =
                 (s->flags & F_PIPELINE_STATS) != 0 && isStatSupported(ext, contextID);
             e->useTarget[SAMPLES] = (s->flags & F_OCCLUSION) != 0 &&
+#if VERSE_PERF_QUERIES
                 isQuerySupported(ext) && ext->isOcclusionQuerySupported;
+#else
+                false;
+#endif
             if (osg::Camera* cam = ri.getCurrentCamera())
                 if (const osg::Viewport* vp = cam->getViewport())
                     e->pixels = (unsigned int)(vp->width() * vp->height());
@@ -326,7 +346,11 @@ namespace osgVerse
             osg::State* state = ri.getState(); if (!state) return;
 
             unsigned int contextID = ri.getContextID();
-            osg::GLExtensions* ext = state->get<osg::GLExtensions>();
+#if OSG_VERSION_GREATER_THAN(3, 3, 2)
+            PerfGLExtensions* ext = state->get<osg::GLExtensions>();
+#else
+            PerfGLExtensions* ext = NULL;
+#endif
             Context& ctx = contexts[contextID];
             if (ctx.stack.empty()) return;
 
@@ -370,7 +394,7 @@ namespace osgVerse
         }
 
         // Read back everything older than 2 frames; never blocks the draw thread.
-        void poll(unsigned int contextID, int frame, osg::GLExtensions* ext)
+        void poll(unsigned int contextID, int frame, PerfGLExtensions* ext)
         {
             Context& ctx = contexts[contextID];
             if (ctx.pending.empty()) return;
@@ -386,7 +410,7 @@ namespace osgVerse
             if (ready > 0) ctx.pending.erase(ctx.pending.begin(), ctx.pending.begin() + ready);
         }
 
-        void finishEntry(Entry* e, osg::GLExtensions* ext)
+        void finishEntry(Entry* e, PerfGLExtensions* ext)
         {
             Sample sample; sample.frameNumber = e->frame;
             sample.cpuMs = e->cpuMs; sample.drawCalls = e->drawCalls;
@@ -550,9 +574,13 @@ namespace osgVerse
                         const osg::TextureBuffer* tbo =
                             dynamic_cast<const osg::TextureBuffer*>(it->second.first.get());
                         if (!tbo) continue;
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
                         const osg::BufferData* data = tbo->getBufferData();
                         if (data && dataSeen.insert(data).second)
                             bufferBytes += data->getTotalDataSize();
+#else
+                        (void)tbo;  // TextureBuffer::getBufferData is only available in OSG 3.6+
+#endif
                     }
                 }
             }
@@ -837,7 +865,11 @@ namespace osgVerse
             virtual void operator()(osg::Node* node, osg::NodeVisitor* nv)
             {
                 if (scope->oldCullCallback.valid())
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
                     scope->oldCullCallback->run(node, nv);
+#else
+                    (*scope->oldCullCallback)(node, nv);
+#endif
                 else
                     osg::NodeCallback::traverse(node, nv);
             }
@@ -852,7 +884,11 @@ namespace osgVerse
             {
                 osgUtil::CullVisitor* cv = dynamic_cast<osgUtil::CullVisitor*>(nv);
                 if (cv) scope->renderStage = cv->getRenderStage();
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
                 if (scope->oldCullCallback.valid()) scope->oldCullCallback->run(node, nv);
+#else
+                if (scope->oldCullCallback.valid()) (*scope->oldCullCallback)(node, nv);
+#endif
                 else osg::NodeCallback::traverse(node, nv);
             }
         };

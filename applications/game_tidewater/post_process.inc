@@ -319,7 +319,7 @@ static osg::ref_ptr<osg::Geode> twPostQuad(const char* fragName)
     geom->setUseVertexBufferObjects(true);
     geom->setVertexArray(verts.get());
     geom->addPrimitiveSet(idx.get());
-    geom->setCullingActive(false);
+    twSetGeometryCullingActive(geom, false);
     osg::ref_ptr<osg::Geode> geode = new osg::Geode;
     geode->addDrawable(geom.get());
     geode->setCullingActive(false);
@@ -634,7 +634,7 @@ static void createMeterPass(osg::Group* sceneRoot, int width, int height)
     // 1x1 viewport + OSG's default small-feature culling (2 px) culls the quad, so the meter texture
     // keeps its clear value and auto exposure is inert. That was the P2-P6 state; the fix is here.
     geode->setCullingActive(false);
-    geom->setCullingActive(false);
+    twSetGeometryCullingActive(geom, false);
     osg::Program* program = createProgram("post.vert", "meter.frag");
     osg::StateSet* ss = geode->getOrCreateStateSet();
     if (program) ss->setAttributeAndModes(program, osg::StateAttribute::ON);
@@ -751,7 +751,12 @@ struct TwMeterReadbackCallback : public osg::Camera::DrawCallback
 
 static void twInstallMeterReadback(osg::Camera* post)
 {
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     if (post) post->addFinalDrawCallback(new TwMeterReadbackCallback);
+#else
+    if (post) { post->setFinalDrawCallback(new TwMeterReadbackCallback);
+        OSG_WARN << "[Tidewater] chaining final draw callbacks requires OSG 3.6.0+" << std::endl; }
+#endif
 }
 
 // After viewer.frame(): the texel fetched during this frame's render gives the next adaptation step,
@@ -1175,7 +1180,12 @@ static void twInstallSnapshot(osg::Camera* post, const std::string& prefix,
     g_snapFrames = frames;
     g_snapFrameNow = -1;
     g_snapIndex = 0;
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     if (post) post->addFinalDrawCallback(new TwSnapshotCallback);
+#else
+    if (post) { post->setFinalDrawCallback(new TwSnapshotCallback);
+        OSG_WARN << "[Tidewater] chaining final draw callbacks requires OSG 3.6.0+" << std::endl; }
+#endif
     OSG_NOTICE << "[Tidewater] snapshot schedule: " << frames.size() << " frames -> "
                << prefix << "_<i>.bmp" << std::endl;
 }

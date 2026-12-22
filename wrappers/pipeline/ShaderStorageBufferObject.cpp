@@ -1,3 +1,5 @@
+#include <osg/Version>
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
 #include <osg/BufferObject>
 #include <osgDB/ObjectWrapper>
 
@@ -8,5 +10,5 @@ REGISTER_OBJECT_WRAPPER(ShaderStorageBufferObject,
                         new osg::ShaderStorageBufferObject,
                         osg::ShaderStorageBufferObject,
                         "osg::Object osg::BufferObject osg::ShaderStorageBufferObject")
-{
-}
+{}
+#endif

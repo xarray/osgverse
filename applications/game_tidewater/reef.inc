@@ -125,8 +125,12 @@ struct TwReefChunk : public osg::Geometry
     osg::Object* cloneType() const { return new TwReefChunk(chunkBox); }
     osg::Object* clone(const osg::CopyOp& op) const { return new TwReefChunk(*this, op); }
     osg::BoundingBox computeBoundingBox() const { return chunkBox; }
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
     osg::BoundingSphere computeBound() const
     { return osg::BoundingSphere(chunkBox.center(), chunkBox.radius()); }
+#else
+    osg::BoundingBox computeBound() const { return chunkBox; }
+#endif
 };
 
 static osg::Node* twReefCreate(const std::string& path)

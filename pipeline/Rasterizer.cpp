@@ -1,3 +1,4 @@
+#include <osg/Version>
 #ifdef VERSE_ENABLE_RASTERIZER
 #   include <rasterizer/VectorMath.h>
 #   include <rasterizer/QuadDecomposition.h>

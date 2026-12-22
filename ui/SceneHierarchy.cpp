@@ -22,6 +22,45 @@
 #include <stack>
 using namespace osgVerse;
 
+// osg::Object::asDrawable() only exists from OSG 3.6.0 on; fall back to RTTI for older versions.
+static osg::Drawable* asDrawableObject(osg::Object* obj)
+{
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
+    return obj ? obj->asDrawable() : NULL;
+#else
+    return dynamic_cast<osg::Drawable*>(obj);
+#endif
+}
+
+// osg::Object::asNode() is unavailable before OSG 3.4; fall back to RTTI for older versions.
+static osg::Node* asNodeObject(osg::Object* obj)
+{
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+    return obj ? obj->asNode() : NULL;
+#else
+    return dynamic_cast<osg::Node*>(obj);
+#endif
+}
+
+// osg::Drawable inherits osg::Node (and so supports node masks) only since OSG 3.4.
+static unsigned int getNodeMaskSafe(osg::Node* node, osg::Drawable* drawable)
+{
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+    return node ? node->getNodeMask() : (drawable ? drawable->getNodeMask() : 1u);
+#else
+    return node ? node->getNodeMask() : 1u;
+#endif
+}
+
+static void setNodeMaskSafe(osg::Node* node, osg::Drawable* drawable, unsigned int mask)
+{
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+    if (node) node->setNodeMask(mask); else if (drawable) drawable->setNodeMask(mask);
+#else
+    if (node) node->setNodeMask(mask); else (void)drawable;
+#endif
+}
+
 // Build a solid box centered at the origin (4 vertices per face, so each face gets a flat normal)
 static osg::Geometry* createBoxGeometry(float size)
 {
@@ -518,7 +557,7 @@ TreeView::TreeData* SceneHierarchy::addItem(TreeView::TreeData* parent, osg::Obj
     if (asSubGraph)
     {
         osg::Node* node = dynamic_cast<osg::Node*>(obj);
-        if (node != NULL && obj->asDrawable() == NULL)
+        if (node != NULL && asDrawableObject(obj) == NULL)
         { HierarchyCreatingVisitor hv(this, parent, false); node->accept(hv); }
     }
 
@@ -608,20 +647,24 @@ void SceneHierarchy::clearSelection(bool notify)
 void SceneHierarchy::setObjectVisible(osg::Object* obj, bool visible)
 {
     if (obj == NULL) return;
-    osg::Node* node = obj->asNode();
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
-    osg::Drawable* drawable = obj->asDrawable();
-#else
-    osg::Drawable* drawable = dynamic_cast<osg::Drawable*>(obj);
-#endif
+    osg::Node* node = asNodeObject(obj);
+    osg::Drawable* drawable = asDrawableObject(obj);
     if (node == NULL && drawable == NULL) return;
+#if OSG_VERSION_LESS_OR_EQUAL(3, 3, 0)
+    if (node == NULL)
+    {
+        OSG_WARN << "[SceneHierarchy] Showing or hiding individual drawables requires "
+                 << "OpenSceneGraph 3.4.0 or later" << std::endl;
+        return;
+    }
+#endif
 
-    unsigned int current = node ? node->getNodeMask() : drawable->getNodeMask();
+    unsigned int current = getNodeMaskSafe(node, drawable);
     if (!visible)
     {
         if (_hiddenMasks.find(obj) == _hiddenMasks.end())
             _hiddenMasks[obj] = current;
-        if (node) node->setNodeMask(0); else drawable->setNodeMask(0);
+        setNodeMaskSafe(node, drawable, 0);
     }
     else
     {
@@ -631,12 +674,11 @@ void SceneHierarchy::setObjectVisible(osg::Object* obj, bool visible)
             // Restore the saved mask only when the object is still fully hidden;
             // if the mask was changed elsewhere (e.g. by a properties panel)
             // while hidden, the external value wins
-            if (current == 0)
-            { if (node) node->setNodeMask(it->second); else drawable->setNodeMask(it->second); }
+            if (current == 0) setNodeMaskSafe(node, drawable, it->second);
             _hiddenMasks.erase(it);
         }
         else if (current == 0)
-        { if (node) node->setNodeMask(0xffffffff); else drawable->setNodeMask(0xffffffff); }
+            setNodeMaskSafe(node, drawable, 0xffffffff);
     }
 }
 
@@ -649,7 +691,7 @@ bool SceneHierarchy::removeItem(TreeView::TreeData* parent, osg::Object* obj, bo
         if (asSubGraph)
         {
             osg::Node* node = dynamic_cast<osg::Node*>(obj);
-            if (node != NULL && obj->asDrawable() == NULL)
+            if (node != NULL && asDrawableObject(obj) == NULL)
             { HierarchyCreatingVisitor hv(this, parent, true); node->accept(hv); return true; }
         }
         std::vector<osg::ref_ptr<TreeView::TreeData>>::iterator childIt =
@@ -701,11 +743,7 @@ void SceneHierarchy::updateStateInformation(TreeView::TreeData* item, osg::Objec
     if (parentMask == 0) { item->color = 0xFF666666; fixedColor = true; }
     item->name = (obj->getName().empty() ? obj->className() : obj->getName()) + item->id;
 
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
-    osg::Drawable* drawable = obj->asDrawable(); 
-#else
-    osg::Drawable* drawable = dynamic_cast<osg::Drawable*>(obj);
-#endif
+    osg::Drawable* drawable = asDrawableObject(obj);
     if (drawable)
     {
         if (!fixedColor) item->color = 0xFF00FFFF;
@@ -721,9 +759,9 @@ void SceneHierarchy::updateStateInformation(TreeView::TreeData* item, osg::Objec
         }
     }
 #if OSG_VERSION_GREATER_THAN(3, 3, 0)
-    else if (obj->asNode())
+    else if (asNodeObject(obj))
     {
-        osg::Node* node = obj->asNode();
+        osg::Node* node = asNodeObject(obj);
 #else
     else
     {
@@ -787,7 +825,7 @@ bool SceneHierarchy::addObjectOperation(TreeView::TreeData* targetItem, osg::Obj
     { parentItem = getParentItem(parentItem); targetObj = getObject(parentItem); }
     if (!targetObj) return false;
 
-    bool isDrawable = (child->asDrawable() != NULL);
+    bool isDrawable = (asDrawableObject(child) != NULL);
     if (isDrawable)
     {
         osg::Geode* geode = dynamic_cast<osg::Geode*>(targetObj);
@@ -968,7 +1006,7 @@ bool SceneHierarchy::serializeObject(osg::Object* obj, std::string& data, bool& 
 
     osg::ref_ptr<osgDB::Options> option = new osgDB::Options;
     option->setPluginStringData("fileType", "Binary");
-    isNode = (obj->asNode() != NULL && obj->asDrawable() == NULL);
+    isNode = (asNodeObject(obj) != NULL && asDrawableObject(obj) == NULL);
     std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
     osgDB::ReaderWriter::WriteResult result;
     if (isNode)
@@ -1073,13 +1111,13 @@ bool SceneHierarchy::unshareOperation(TreeView::TreeData* item)
     osg::Parameters inArgs, outArgs;
     osg::Geode* geode = dynamic_cast<osg::Geode*>(parentObj.get());
     osg::Group* group = dynamic_cast<osg::Group*>(parentObj.get());
-    if (geode && obj->asDrawable() != NULL)
+    if (geode && asDrawableObject(obj) != NULL)
     {
         for (unsigned int i = 0; i < geode->getNumDrawables(); ++i)
         {
             if (geode->getDrawable(i) == obj.get())
             {
-                inArgs.push_back(new osg::UIntValueObject(i)); inArgs.push_back(clone.get());
+                inArgs.push_back(new osg::UIntValueObject(std::string(), i)); inArgs.push_back(clone.get());
                 serializedParents = _entries["osg"]->callMethod(
                     parentObj.get(), "setDrawable", inArgs, outArgs);
                 replaced = serializedParents; break;
@@ -1093,7 +1131,7 @@ bool SceneHierarchy::unshareOperation(TreeView::TreeData* item)
         {
             if (group->getChild(i) == obj.get())
             {
-                inArgs.push_back(new osg::UIntValueObject(i)); inArgs.push_back(clone.get());
+                inArgs.push_back(new osg::UIntValueObject(std::string(), i)); inArgs.push_back(clone.get());
                 serializedParents = _entries["osg"]->callMethod(
                     parentObj.get(), "setChild", inArgs, outArgs);
                 replaced = serializedParents; break;
@@ -1152,9 +1190,9 @@ bool SceneHierarchy::toggleVisibleOperation(TreeView::TreeData* item)
 {
     osg::ref_ptr<osg::Object> obj = getObject(item);
     if (!obj.valid()) return false;
-    osg::Node* node = obj->asNode();
-    osg::Drawable* drawable = obj->asDrawable();
-    unsigned int mask = node ? node->getNodeMask() : (drawable ? drawable->getNodeMask() : 1);
+    osg::Node* node = asNodeObject(obj);
+    osg::Drawable* drawable = asDrawableObject(obj);
+    unsigned int mask = getNodeMaskSafe(node, drawable);
     return setVisibleOperation(item, mask == 0);
 }
 

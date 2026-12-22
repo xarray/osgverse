@@ -4,6 +4,7 @@
 #include "../LightDrawable.h"
 #include <osg/Camera>
 #include <osg/FrameStamp>
+#include <osg/ValueObject>
 #include <osg/BoundingBox>
 #include <osg/Math>
 #include <osg/io_utils>

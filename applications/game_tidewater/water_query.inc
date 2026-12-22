@@ -668,7 +668,7 @@ static osg::Node* createGpuProbe()
     geom->setUseDisplayList(false);
     geom->setVertexArray(v.get());
     geom->addPrimitiveSet(idx.get());
-    geom->setCullingActive(false);
+    twSetGeometryCullingActive(geom, false);
     osg::ref_ptr<osg::Geode> geode = new osg::Geode;
     geode->addDrawable(geom.get());
     geode->setCullingActive(false);
@@ -754,7 +754,12 @@ static osg::Node* createGpuProbe()
 // fetched by texture after the final post camera has drawn (the same trick the exposure meter uses).
 static void installProbeReadback(osg::Camera* post)
 {
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     if (post && g_probe.camera.valid()) post->addFinalDrawCallback(new ProbeReadback);
+#else
+    if (post && g_probe.camera.valid()) { post->setFinalDrawCallback(new ProbeReadback);
+        OSG_WARN << "[Tidewater] chaining final draw callbacks requires OSG 3.6.0+" << std::endl; }
+#endif
 }
 
 // Compare the last GPU read-back with the CPU mirror for the same points; one CSV row per point.

@@ -102,12 +102,15 @@ namespace osgVerse
 #endif
 
     protected:
-        void pushStateSet(osg::Node* n)
+        template<typename T>
+        void pushStateSet(T* n)
         { if (n->getStateSet()) _stateSets.push_back(n->getStateSet()); }
-        void popStateSet(osg::Node* n)
+        template<typename T>
+        void popStateSet(T* n)
         { if (n->getStateSet()) _stateSets.pop_back(); }
 
-        const osg::StateAttribute* findMaterialAttribute(osg::Node& node)
+        template<typename T>
+        const osg::StateAttribute* findMaterialAttribute(T& node)
         {
             osg::StateSet* own = node.getStateSet();
             if (own)
@@ -155,7 +158,8 @@ namespace osgVerse
         }
 
         /** The first usable uncompressed RGBA/RGB texture image in the state stack */
-        const osg::Image* findDiffuseImage(osg::Node& node)
+        template<typename T>
+        const osg::Image* findDiffuseImage(T& node)
         {
             if (node.getStateSet())
             {

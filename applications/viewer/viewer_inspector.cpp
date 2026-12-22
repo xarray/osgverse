@@ -60,7 +60,12 @@ namespace
 
         VAL_STREAM_APPLY(Vec2b) VAL_STREAM_APPLY(Vec3b) VAL_STREAM_APPLY(Vec4b)
         VAL_STREAM_APPLY(Vec2s) VAL_STREAM_APPLY(Vec3s) VAL_STREAM_APPLY(Vec4s)
-        VAL_STREAM_APPLY(Vec2i) VAL_STREAM_APPLY(Vec3i) VAL_STREAM_APPLY(Vec4i)
+        virtual void apply(const osg::Vec2i& v)
+        { std::ostringstream oss; oss << v.x() << " " << v.y(); value = oss.str(); }
+        virtual void apply(const osg::Vec3i& v)
+        { std::ostringstream oss; oss << v.x() << " " << v.y() << " " << v.z(); value = oss.str(); }
+        virtual void apply(const osg::Vec4i& v)
+        { std::ostringstream oss; oss << v.x() << " " << v.y() << " " << v.z() << " " << v.w(); value = oss.str(); }
         VAL_STREAM_APPLY(Vec2f) VAL_STREAM_APPLY(Vec3f) VAL_STREAM_APPLY(Vec4f)
         VAL_STREAM_APPLY(Vec2d) VAL_STREAM_APPLY(Vec3d) VAL_STREAM_APPLY(Vec4d)
         VAL_STREAM_APPLY(Vec4ub) VAL_STREAM_APPLY(Quat) VAL_STREAM_APPLY(Plane)
@@ -96,7 +101,11 @@ namespace
 
     static std::string getValueObjectText(osg::Object* obj)
     {
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
         osg::ValueObject* valueObject = obj ? obj->asValueObject() : NULL;
+#else
+        osg::ValueObject* valueObject = dynamic_cast<osg::ValueObject*>(obj);
+#endif
         if (!valueObject) return std::string();
         ValueToStringVisitor visitor;
         valueObject->get(visitor);
@@ -105,7 +114,11 @@ namespace
 
     static std::string getValueObjectTypeName(osg::Object* obj)
     {   // "osg::StringValueObject" -> "String", "osg::Vec3fValueObject" -> "Vec3f"
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
         osg::ValueObject* valueObject = obj ? obj->asValueObject() : NULL;
+#else
+        osg::ValueObject* valueObject = dynamic_cast<osg::ValueObject*>(obj);
+#endif
         if (!valueObject) return std::string();
         std::string name = valueObject->className();
         const std::string suffix = "ValueObject";

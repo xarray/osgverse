@@ -1,3 +1,4 @@
+#include <osg/Version>
 #include <osg/Notify>
 #include <osgUtil/CullVisitor>
 #include <osgUtil/RenderStage>
@@ -16,7 +17,11 @@ namespace
     public:
         virtual void operator()(osg::Node* node, osg::NodeVisitor* nv)
         {
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             osgUtil::CullVisitor* cv = nv ? nv->asCullVisitor() : NULL;
+#else
+            osgUtil::CullVisitor* cv = dynamic_cast<osgUtil::CullVisitor*>(nv);
+#endif
             if (cv != NULL && cv->getCurrentRenderStage() != NULL)
                 static_cast<CSGNode*>(node)->cull(*cv);
             else

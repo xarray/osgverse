@@ -1119,8 +1119,10 @@ namespace osgVerse
                 // The compact layout leaves the attribute dispatcher list shorter than the
                 // highest aliased slot, so grow it here to keep setArray() of the instanced
                 // geometry in range
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
                 if (state->getCurrentVertexArrayState())
                     state->getCurrentVertexArrayState()->assignVertexAttribArrayDispatcher(base + 3);
+#endif
             }
         }
     }

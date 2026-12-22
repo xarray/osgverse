@@ -4,6 +4,7 @@
 // the HTTP layer reuses the core library osgVerse::loadFileData (connection reuse + 8/15s timeout)
 // instead of depending on libhv directly.
 #include "DataSource.h"
+#include <osg/Version>
 #include <osg/Geometry>
 #include <osg/Point>
 #include <osg/NodeCallback>
@@ -340,7 +341,9 @@ namespace earthds
         geom->setTexCoordArray(0, sizes.get());
         geom->addPrimitiveSet(new osg::DrawArrays(GL_POINTS, 0, (GLsizei)verts->size()));
         geom->setUseDisplayList(false); geom->setUseVertexBufferObjects(true);
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
         geom->setCullingActive(false);
+#endif
         _colors = colors;   // keep the color array so the selection highlight can recolor it in place
 
         osg::ref_ptr<osg::Geode> geode = new osg::Geode;

@@ -3,7 +3,9 @@
 #include <pipeline/Utilities.h>
 #include <pipeline/Drawer2D.h>
 #include <osg/io_utils>
+#include <osg/Version>
 #include <osg/Geometry>
+#include <osg/Geode>
 #include <osg/NodeVisitor>
 #include <osg/Math>
 #include <osg/TriangleIndexFunctor>
@@ -254,11 +256,23 @@ namespace
         ECEFGeometryVisitor(const CRSDescriptor& desc, bool& changed)
         :   osg::NodeVisitor(osg::NodeVisitor::TRAVERSE_ALL_CHILDREN), _desc(desc), _changed(changed) {}
 
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
         virtual void apply(osg::Geometry& geom)
         {
             if (convertGeometryWithDescriptor(geom, _desc)) _changed = true;
             traverse(geom);
         }
+#else
+        virtual void apply(osg::Geode& node)
+        {
+            for (unsigned int i = 0; i < node.getNumDrawables(); ++i)
+            {
+                osg::Geometry* geom = dynamic_cast<osg::Geometry*>(node.getDrawable(i));
+                if (geom && convertGeometryWithDescriptor(*geom, _desc)) _changed = true;
+            }
+            traverse(node);
+        }
+#endif
 
     protected:
         const CRSDescriptor& _desc; bool& _changed;

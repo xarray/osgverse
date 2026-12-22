@@ -1,3 +1,4 @@
+#include <osg/Version>
 #include <osg/io_utils>
 #include <osg/ValueObject>
 #include <osgDB/ReadFile>
@@ -357,7 +358,11 @@ namespace osgVerse
         if (stageCam != NULL && !_tableCamera.valid())
         {
             _tableCamera = stageCam;
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             stageCam->addPreDrawCallback(new LightTableCallback(this, stageCam));
+#else
+            stageCam->setPreDrawCallback(new LightTableCallback(this, stageCam));
+#endif
         }
 
         if (_useTextureBuffer && _parameterBuffer.valid())
@@ -399,7 +404,11 @@ namespace osgVerse
         if (refreshCam != NULL && !_tableCamera.valid())
         {
             _tableCamera = refreshCam;
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             refreshCam->addPreDrawCallback(new LightTableCallback(this, refreshCam));
+#else
+            refreshCam->setPreDrawCallback(new LightTableCallback(this, refreshCam));
+#endif
         }
 
         if (_useTextureBuffer && _parameterBuffer.valid())

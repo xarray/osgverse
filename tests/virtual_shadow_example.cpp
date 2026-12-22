@@ -23,6 +23,10 @@
 #include <iostream>
 #include <vector>
 
+#ifndef GL_TEXTURE_2D_ARRAY
+#   define GL_TEXTURE_2D_ARRAY 0x8C1A
+#endif
+
 #ifdef OSG_LIBRARY_STATIC
 USE_OSG_PLUGINS()
 USE_VERSE_PLUGINS()

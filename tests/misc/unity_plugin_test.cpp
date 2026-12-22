@@ -4,6 +4,7 @@
    Standard material/texture slots, TextureImporter meta hints, PrefabInstance
    modifications and plugin options. No GL context is required. */
 #include <osg/Geode>
+#include <osg/Version>
 #include <osg/Geometry>
 #include <osg/Group>
 #include <osg/Image>
@@ -631,8 +632,17 @@ int main(int argc, char** argv)
     image->allocateImage(2, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE);
     for (int y = 0; y < 2; ++y)
         for (int x = 0; x < 2; ++x)
-            image->setColor(osg::Vec4(x == 0 ? 1.0f : 0.0f, y == 0 ? 1.0f : 0.0f,
-                                      (x + y) % 2 ? 1.0f : 0.0f, 1.0f), x, y);
+        {
+            osg::Vec4 color(x == 0 ? 1.0f : 0.0f, y == 0 ? 1.0f : 0.0f,
+                            (x + y) % 2 ? 1.0f : 0.0f, 1.0f);
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+            image->setColor(color, x, y);
+#else
+            unsigned char* ptr = image->data(x, y);
+            for (int c = 0; c < 4; ++c)
+                ptr[c] = (unsigned char)(color[c] * 255.0f);
+#endif
+        }
     const std::string texFile = ctx.output("unity_tex_fixture.png");
     bool texWritten = osgDB::writeImageFile(*image, texFile);
     ctx.check(texWritten, "fixture: 2x2 PNG texture is written");

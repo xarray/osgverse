@@ -33,6 +33,7 @@ set SourceCodePatched=0
 set PatchedOldPolicies=0
 set PatchedOsgTypes=0
 set PatchedOsgaSeekpos=0
+set PatchedOsgViewerConfig=0
 set CurrentDir=%cd%
 set OpenSceneGraphRoot=%CurrentDir%\..\OpenSceneGraph
 :: Allow testing against a different OSG checkout (e.g. a git worktree for an older
@@ -417,6 +418,14 @@ if not "!SkipOsgBuild!"=="1" (
     rem OSG <= 3.5 checks WIN32 before OSG_WINDOWING_SYSTEM is set, so quote the
     rem variable and only exclude the explicit "None" windowing system (GLES builds).
     %SedEXE% -i.bak "s/IF(WIN32 AND NOT ANDROID)/IF(WIN32 AND NOT ANDROID AND NOT \"${OSG_WINDOWING_SYSTEM}\" STREQUAL \"None\")/g" "%OpenSceneGraphRoot%\src\osgViewer\CMakeLists.txt"
+    rem OSG <= 3.5 forgets to install the include/osgViewer/config/* headers (fixed later).
+    set PatchedOsgViewerConfig=0
+    findstr /c:"CONFIG_HEADER_FILES" "%OpenSceneGraphRoot%\src\osgViewer\CMakeLists.txt" >nul 2>&1
+    if not !errorlevel!==0 (
+        set PatchedOsgViewerConfig=1
+        %SedEXE% -i.bak "s/FILE(GLOB LIB_COMMON_FILES config\/\*.cpp)/FILE(GLOB CONFIG_HEADER_FILES ${HEADER_PATH}\/config\/*)\nFILE(GLOB LIB_COMMON_FILES config\/*.cpp)/" "%OpenSceneGraphRoot%\src\osgViewer\CMakeLists.txt"
+        %SedEXE% -i.bak "s/FOREACH(HEADERFILE ${TARGET_H_NO_MODULE_INSTALL})/FOREACH(HEADERFILE ${TARGET_H_NO_MODULE_INSTALL} ${CONFIG_HEADER_FILES})/" "%OpenSceneGraphRoot%\src\osgViewer\CMakeLists.txt"
+    )
     rem CMake 4.x removed OLD behavior for policies that old OSG releases force to OLD.
     findstr /c:"cmake_policy(SET CMP0008 OLD)" "%OpenSceneGraphRoot%\CMakeLists.txt" >nul 2>&1
     if !errorlevel!==0 (
@@ -435,7 +444,17 @@ if not "!SkipOsgBuild!"=="1" (
             %SedEXE% -i.bak "s/#ifdef _MSC_VER/#if defined(_MSC_VER) \&\& _MSC_VER < 1600/g" "%OpenSceneGraphRoot%\include\osg\Types"
         )
     )
-
+    rem The OSG 3.2 ktx plugin header repeats the same unconditional MSVC typedefs.
+    if exist "%OpenSceneGraphRoot%\src\osgPlugins\ktx\ReaderWriterKTX.h" (
+        findstr /c:"#ifdef _MSC_VER" "%OpenSceneGraphRoot%\src\osgPlugins\ktx\ReaderWriterKTX.h" >nul 2>&1
+        if !errorlevel!==0 (
+            %SedEXE% -i.bak "s/#ifdef _MSC_VER/#if defined(_MSC_VER) \&\& _MSC_VER < 1600/g" "%OpenSceneGraphRoot%\src\osgPlugins\ktx\ReaderWriterKTX.h"
+        )
+    )
+    rem OSG 3.2 x plugin compares an istream to 0, which modern MSVC rejects.
+    if exist "%OpenSceneGraphRoot%\src\osgPlugins\x\directx.cpp" (
+        %SedEXE% -i.bak "s/if (fin.getline(buf, sizeof(buf)) == 0)/if (fin.getline(buf, sizeof(buf)).fail())/g" "%OpenSceneGraphRoot%\src\osgPlugins\x\directx.cpp"
+    )
     rem Fix WebGL running errors
     if "!BuildMode!"=="3" (
         %SedEXE% -i.bak "s#dlopen(#NULL;\/\/dlopen\/\/(#g" "%OpenSceneGraphRoot%\src\osgDB\DynamicLibrary.cpp"
@@ -835,6 +854,10 @@ if "!SourceCodePatched!"=="1" (
     if "!PatchedOsgaSeekpos!"=="1" (
         %SedEXE% -i.bak "/#if (defined(_CPPLIB_VER) \&\& defined(_MSC_VER) \&\& _MSC_VER > 1914)/,+1d" "%OpenSceneGraphRoot%\src\osgPlugins\osga\OSGA_Archive.cpp"
         %SedEXE% -i.bak "s@#elif defined(_CPPLIB_VER)//newer Dinkumware(eg: one included with VC++ 2003,2005)@#if defined(_CPPLIB_VER)//newer Dinkumware(eg: one included with VC++ 2003,2005)@g" "%OpenSceneGraphRoot%\src\osgPlugins\osga\OSGA_Archive.cpp"
+    )
+    if "!PatchedOsgViewerConfig!"=="1" (
+        %SedEXE% -i.bak "/FILE(GLOB CONFIG_HEADER_FILES/d" "%OpenSceneGraphRoot%\src\osgViewer\CMakeLists.txt"
+        %SedEXE% -i.bak "s/FOREACH(HEADERFILE ${TARGET_H_NO_MODULE_INSTALL} ${CONFIG_HEADER_FILES})/FOREACH(HEADERFILE ${TARGET_H_NO_MODULE_INSTALL})/" "%OpenSceneGraphRoot%\src\osgViewer\CMakeLists.txt"
     )
     %SedEXE% -i.bak "s#NULL;\/\/dlopen\/\/(#dlopen(#g" "%OpenSceneGraphRoot%\src\osgDB\DynamicLibrary.cpp"
     %SedEXE% -i.bak "s#;\/\/glTexParameterf(target, \/\/GL_TEXTURE_LOD_BIAS, _lodbias)#glTexParameterf(target, GL_TEXTURE_LOD_BIAS, _lodbias)#g" "%OpenSceneGraphRoot%\src\osg\Texture.cpp"

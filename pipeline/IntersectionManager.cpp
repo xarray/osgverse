@@ -302,7 +302,7 @@ static void saveLinesegmentIntersectionResult(
     osg::Geometry* geom = intersection.drawable.valid() ? intersection.drawable->asGeometry() : NULL;
     if (geom && geom->getNumPrimitiveSets() > 0)
     {
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
         osg::DrawElementsIndirect* mde =
             dynamic_cast<osg::DrawElementsIndirect*>(geom->getPrimitiveSet(0));
         if (mde != NULL)

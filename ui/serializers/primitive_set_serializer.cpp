@@ -1,6 +1,9 @@
 #include "serializer_utils.h"
+#include <osg/Version>
 #include <osg/Geometry>
-#include <osg/TemplatePrimitiveIndexFunctor>
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
+#   include <osg/TemplatePrimitiveIndexFunctor>
+#endif
 #include <cstdio>
 using namespace osgVerse;
 
@@ -111,6 +114,7 @@ namespace
             if (setIndex < 0 || setIndex >= (int)list.size()) return;
             osg::PrimitiveSet* ps = list[setIndex].get(); if (ps == NULL) return;
 
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             osg::TemplatePrimitiveIndexFunctor<PrimitiveCollector> functor;
             ps->accept(static_cast<osg::PrimitiveIndexFunctor&>(functor));
             indices = functor.indices;
@@ -122,6 +126,10 @@ namespace
             }
             collectAttributes();
             selectedVertex = -1;
+#else
+            // osg::TemplatePrimitiveIndexFunctor is only available from OSG 3.6.0 on
+            (void)ps;
+#endif
         }
 
         void showVertexInspector()
@@ -202,6 +210,9 @@ namespace
             if (primitives.empty())
             {
                 ImGui::TextDisabled("%s", TR("(no expandable primitive)").c_str());
+#if !OSG_VERSION_GREATER_THAN(3, 5, 9)
+                ImGui::TextWrapped("%s", "Expanding primitives requires OpenSceneGraph 3.6.0 or later");
+#endif
                 showEnd(); return true;
             }
 
@@ -313,6 +324,7 @@ namespace
             ImGui::TextDisabled("(%s)", getModeName(ps->getMode()));
 
             bool done = false;
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             if (ps->getType() >= osg::PrimitiveSet::DrawArraysIndirectPrimitiveType)
             {
                 // Indirect draw calls cannot be expanded into explicit index groups
@@ -322,6 +334,7 @@ namespace
                 ImGui::Text("%s: %u", TR("Primitives").c_str(), ps->getNumPrimitives());
                 return false;  // no details table
             }
+#endif
 
             if (osg::DrawArrays* da = dynamic_cast<osg::DrawArrays*>(ps))
             {
@@ -330,6 +343,7 @@ namespace
                 ImGui::SameLine(0.0f, 10.0f);
                 _count->value = std::to_string((int)da->getCount()); _count->show(mgr, content);
             }
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             else if (osg::MultiDrawArrays* mda = dynamic_cast<osg::MultiDrawArrays*>(ps))
             {
                 // Line 2+: first & count of each draw command
@@ -341,6 +355,7 @@ namespace
                     showRow((int)i, firsts[i], counts[i], mgr, content);
                 }
             }
+#endif
             else if (osg::DrawArrayLengths* dal = dynamic_cast<osg::DrawArrayLengths*>(ps))
             {
                 // Line 2+: first & length of each array range

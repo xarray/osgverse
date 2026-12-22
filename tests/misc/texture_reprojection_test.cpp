@@ -1,4 +1,5 @@
 #include <osg/io_utils>
+#include <osg/Version>
 #include <osg/ArgumentParser>
 #include <osg/ComputeBoundsVisitor>
 #include <osg/Geode>
@@ -71,7 +72,16 @@ static osg::Image* createCheckerImage(int size, const osg::Vec4& colorA, const o
     const int cell = osg::maximum(1, size / 8);
     for (int y = 0; y < size; ++y)
         for (int x = 0; x < size; ++x)
-            image->setColor(((x / cell + y / cell) & 1) ? colorA : colorB, x, y);
+        {
+            const osg::Vec4& color = ((x / cell + y / cell) & 1) ? colorA : colorB;
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+            image->setColor(color, x, y);
+#else
+            unsigned char* ptr = image->data(x, y);
+            for (int c = 0; c < 4; ++c)
+                ptr[c] = (unsigned char)(osg::clampBetween(color[c], 0.0f, 1.0f) * 255.0f);
+#endif
+        }
     return image.release();
 }
 

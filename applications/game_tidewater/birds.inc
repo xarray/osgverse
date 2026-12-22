@@ -1013,7 +1013,7 @@ static void create(osg::Group* parent)
     g_c.geo->setVertexArray(g_c.pos.get());
     g_c.geo->setColorArray(g_c.col.get(), osg::Array::BIND_PER_VERTEX);
     g_c.geo->addPrimitiveSet(g_c.idx.get());
-    g_c.geo->setCullingActive(false);
+    twSetGeometryCullingActive(g_c.geo, false);
     g_c.geode = new osg::Geode;
     g_c.geode->setName("TwBirds");
     g_c.geode->addDrawable(g_c.geo.get());

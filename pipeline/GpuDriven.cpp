@@ -1,4 +1,5 @@
 #include "GpuDriven.h"
+#include <osg/Version>
 #include <osg/DisplaySettings>
 #include <osg/Notify>
 #include <fstream>
@@ -17,8 +18,10 @@ namespace osgVerse
 namespace GpuDriven
 {
 
+#if OSG_VERSION_GREATER_THAN(3, 3, 2)
 bool isSupported(osg::GLExtensions* ext)
 {
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     return ext && ext->glCreateShader && ext->glShaderSource && ext->glCompileShader &&
            ext->glGetShaderiv && ext->glGetShaderInfoLog && ext->glDeleteShader &&
            ext->glCreateProgram && ext->glAttachShader && ext->glLinkProgram &&
@@ -31,7 +34,16 @@ bool isSupported(osg::GLExtensions* ext)
            ext->glGenVertexArrays && ext->glBindVertexArray && ext->glEnableVertexAttribArray &&
            ext->glVertexAttribPointer && ext->glMapBufferRange && ext->glUnmapBuffer &&
            ext->glFenceSync && ext->glClientWaitSync && ext->glDeleteSync;
+#else
+    // osg::GLExtensions does not expose the GL 4.3 multi-draw indirect entry point before 3.6.0.
+    (void)ext;
+    OSG_WARN << "[GpuDriven] GPU-driven rendering requires OpenSceneGraph 3.6.0 or later; "
+             << "current version is " << OPENSCENEGRAPH_MAJOR_VERSION << "."
+             << OPENSCENEGRAPH_MINOR_VERSION << "." << OPENSCENEGRAPH_PATCH_VERSION << std::endl;
+    return false;
+#endif
 }
+#endif
 
 void requestContext(const char* version)
 {
@@ -68,6 +80,7 @@ bool readShaderFile(const std::string& path, std::string& out)
     return !out.empty();
 }
 
+#if OSG_VERSION_GREATER_THAN(3, 3, 2)
 GLuint compileShader(osg::GLExtensions* ext, GLenum type,
                      const std::string& source, const std::string& name)
 {
@@ -122,6 +135,7 @@ GLuint linkProgram(osg::GLExtensions* ext,
     }
     return program;
 }
+#endif
 
 } // namespace GpuDriven
 } // namespace osgVerse

@@ -73,7 +73,7 @@ static osg::Geometry* twSimQuad()
     geom->setUseVertexBufferObjects(true);
     geom->setVertexArray(verts.get());
     geom->addPrimitiveSet(idx.get());
-    geom->setCullingActive(false);
+    twSetGeometryCullingActive(geom, false);
     return geom.release();
 }
 
@@ -286,6 +286,11 @@ struct TwShoreSimProbe : public osg::Camera::DrawCallback
 };
 static void twShoreSimInstallProbe(osg::Camera* post)
 {
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     if (post) post->addFinalDrawCallback(new TwShoreSimProbe);
+#else
+    if (post) { post->setFinalDrawCallback(new TwShoreSimProbe);
+        OSG_WARN << "[Tidewater] chaining final draw callbacks requires OSG 3.6.0+" << std::endl; }
+#endif
 }
 #endif

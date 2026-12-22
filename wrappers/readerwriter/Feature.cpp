@@ -1,4 +1,5 @@
 #include <osg/io_utils>
+#include <osg/Version>
 #include <osgDB/ObjectWrapper>
 #include <osgDB/InputStream>
 #include <osgDB/OutputStream>
@@ -17,7 +18,12 @@ static bool readFeature(osgDB::InputStream& is, Feature& feature)
     unsigned int size = is.readSize(); is >> is.BEGIN_BRACKET;
     for (unsigned int i = 0; i < size; ++i)
     {
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
         osg::ref_ptr<osg::Vec3Array> points = is.readObjectOfType<osg::Vec3Array>();
+#else
+        osg::ref_ptr<osg::Object> obj = is.readObject();
+        osg::ref_ptr<osg::Vec3Array> points = dynamic_cast<osg::Vec3Array*>(obj.get());
+#endif
         if (points.valid()) feature.addPoints(points.get());
     }
     is >> is.END_BRACKET;

@@ -158,8 +158,12 @@ unsigned long long Hash::getTexture(osg::Texture& texture, bool includeImageData
     osg::Vec4d border = texture.getBorderColor();
     double borderData[4] = { border.x(), border.y(), border.z(), border.w() };
     XXH64_update(state, (const char*)borderData, sizeof(borderData));
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     float values[4] = { texture.getMaxAnisotropy(), texture.getMinLOD(),
                         texture.getMaxLOD(), texture.getLODBias() };
+#else
+    float values[4] = { texture.getMaxAnisotropy(), 0.0f, -1.0f, 0.0f };  // OSG 3.6+ LOD params
+#endif
     XXH64_update(state, (const char*)values, sizeof(values));
     osg::Vec4i swizzle = texture.getSwizzle();
     int swizzleData[4] = { swizzle.x(), swizzle.y(), swizzle.z(), swizzle.w() };

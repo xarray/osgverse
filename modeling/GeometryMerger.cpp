@@ -20,7 +20,7 @@ struct GeometryMergeData : public osg::Referenced
     osg::Matrix matrix;
 };
 
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
 template<typename CLS, typename FUNC>
 static void acceptMultDrawElementsIndirect(CLS* drawer, FUNC& functor)
 {
@@ -144,7 +144,7 @@ namespace
     {
         ResetTrianglesOperator() : _start(0), _count(0) {}
         osg::observer_ptr<osg::DrawElementsUInt> _de;
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
         osg::observer_ptr<osg::DrawElementsIndirectUInt> _mde;
 #endif
         unsigned int _start, _count;
@@ -154,7 +154,7 @@ namespace
             if (i1 == i2 || i2 == i3 || i1 == i3) return; else _count += 3;
             if (_de.valid())
             { _de->push_back(i1 + _start); _de->push_back(i2 + _start); _de->push_back(i3 + _start); }
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             if (_mde.valid())
             { _mde->push_back(i1 + _start); _mde->push_back(i2 + _start); _mde->push_back(i3 + _start); }
 #endif
@@ -410,7 +410,7 @@ osg::Geometry* GeometryMerger::createCombined(const std::vector<GeometryPair>& g
 osg::Geometry* GeometryMerger::createIndirect(const std::vector<GeometryPair>& geomList,
                                               size_t offset, size_t end)
 {
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     osg::ref_ptr<osg::Vec3Array> vaAll = new osg::Vec3Array;
     osg::ref_ptr<osg::Vec3Array> naAll = new osg::Vec3Array;
     osg::ref_ptr<osg::Vec4Array> caAll = new osg::Vec4Array;

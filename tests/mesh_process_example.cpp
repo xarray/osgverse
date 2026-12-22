@@ -1,4 +1,5 @@
 #include <osg/io_utils>
+#include <osg/Version>
 #include <osg/PolygonMode>
 #include <osg/LineWidth>
 #include <osg/MatrixTransform>
@@ -361,7 +362,12 @@ int main(int argc, char** argv)
 #if true  // check manifold
         osgVerse::MeshCollector mc; unsigned int problemID = 0;
         mc.setWeldingVertices(true); mc.setUseGlobalVertices(true);
-        geomLo->accept(mc); int result = mc.isManifold(problemID);
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+        geomLo->accept(mc);
+#else
+        mc.apply(*geomLo);
+#endif
+        int result = mc.isManifold(problemID);
         std::cout << "INPUT: " << mc.getVertices().size() << "V; " << (mc.getTriangles().size() / 3) << "P\n";
         std::cout << "Manifold: " << result << "; Problem = " << problemID << "\n";
 #endif

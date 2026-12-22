@@ -1,5 +1,5 @@
 #include <osg/Version>
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
 #include <osg/io_utils>
 #include <osgDB/ObjectWrapper>
 #include <osgDB/InputStream>

@@ -62,6 +62,7 @@
 #include <osg/StateSet>
 #include <osg/Texture2D>
 #include <osg/Version>
+#include <osg/ValueObject>
 #include <osgDB/FileNameUtils>
 #include <osgDB/Options>
 #include <osgDB/ReadFile>

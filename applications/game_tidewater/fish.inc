@@ -1007,8 +1007,12 @@ struct TwFishGeometry : public osg::Geometry
     osg::Object* cloneType() const { return new TwFishGeometry(); }
     osg::Object* clone(const osg::CopyOp& op) const { return new TwFishGeometry(*this, op); }
     osg::BoundingBox computeBoundingBox() const { return box; }
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
     osg::BoundingSphere computeBound() const
     { return osg::BoundingSphere(box.center(), box.radius()); }
+#else
+    osg::BoundingBox computeBound() const { return box; }
+#endif
 };
 
 static float twFishBandFade(float d, float start, float end)
@@ -1617,11 +1621,22 @@ static osg::Node* twFishCreate(const std::string& dir)
                     glGetIntegerv(GL_VIEWPORT, vp);
                     const osg::Geometry* g = dynamic_cast<const osg::Geometry*>(d);
                     GLint prog = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+                    GLint loc = -2; GLfloat mm[16] = { 0 };
+#if OSG_VERSION_GREATER_THAN(3, 3, 2)
                     osg::GLExtensions* ext = osg::GLExtensions::Get(ri.getContextID(), false);
-                    GLint loc = (prog && ext && ext->glGetUniformLocation)
-                              ? ext->glGetUniformLocation(prog, "osg_ModelViewProjectionMatrix") : -2;
-                    GLfloat mm[16] = { 0 };
+                    if (prog && ext && ext->glGetUniformLocation)
+                        loc = ext->glGetUniformLocation(prog, "osg_ModelViewProjectionMatrix");
                     if (loc >= 0 && ext && ext->glGetUniformfv) ext->glGetUniformfv(prog, loc, mm);
+#else
+                    typedef GLint (GL_APIENTRY *PFNGLGETUNIFORMLOCATIONPROC)(GLuint, const GLchar*);
+                    typedef void (GL_APIENTRY *PFNGLGETUNIFORMFVPROC)(GLuint, GLint, GLfloat*);
+                    PFNGLGETUNIFORMLOCATIONPROC fnLoc = NULL;
+                    PFNGLGETUNIFORMFVPROC fnVal = NULL;
+                    osg::setGLExtensionFuncPtr(fnLoc, "glGetUniformLocation");
+                    osg::setGLExtensionFuncPtr(fnVal, "glGetUniformfv");
+                    if (prog && fnLoc) loc = fnLoc(prog, "osg_ModelViewProjectionMatrix");
+                    if (loc >= 0 && fnVal) fnVal(prog, loc, mm);
+#endif
                     OSG_NOTICE << "[Tidewater] fish draw " << g_fish.vertexCount << " verts / "
                                << g_fish.triCount << " tris cam="
                                << (cam ? cam->getName() : std::string("?")) << " mvp=";

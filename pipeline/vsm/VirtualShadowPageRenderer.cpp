@@ -5,6 +5,7 @@
 #include "../Utilities.h"
 #include <osg/CullFace>
 #include <osg/PolygonOffset>
+#include <osg/ValueObject>
 #include <osgDB/ReadFile>
 #include <osgViewer/View>
 #include <iostream>

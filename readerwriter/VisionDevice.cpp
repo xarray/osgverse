@@ -84,7 +84,11 @@ VisionInputDevice::VisionInputDevice(const VisionInputDevice& copy, const osg::C
 VisionInputDevice::~VisionInputDevice()
 {}
 
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
 void VisionInputDevice::sendEvent(const osgGA::Event& ev)
+#else
+void VisionInputDevice::sendEvent(const StreamEvent& ev)
+#endif
 {
     // TODO
     OSG_NOTICE << "[VisionInputDevice] Not implemented...\n";

@@ -187,7 +187,7 @@ protected:
                          const Options* options) const
     {
         const osg::ImageSequence* seq = dynamic_cast<const osg::ImageSequence*>(&image);
-#if OSG_VERSION_GREATER_THAN(3, 2, 0)
+#if OSG_MIN_VERSION_REQUIRED(3, 2, 0)
         osg::ImageSequence::ImageDataList images;
         if (!seq)
         {
@@ -211,7 +211,7 @@ protected:
         long long imgW = 0, imgH = 0, imgSize = 0;
         for (long long i = 0; i < imgCount; ++i)
         {
-#if OSG_VERSION_GREATER_THAN(3, 2, 0)
+#if OSG_MIN_VERSION_REQUIRED(3, 2, 0)
             osg::ImageSequence::ImageData& imgData = images[i];
             osg::Image* img = imgData._image.get();
 #else

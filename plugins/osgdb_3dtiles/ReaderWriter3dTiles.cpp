@@ -1,5 +1,6 @@
 #include <osg/io_utils>
 #include <osg/ValueObject>
+#include <osg/Version>
 #include <osg/Geometry>
 #include <osg/Geode>
 #include <osg/CoordinateSystemNode>
@@ -135,11 +136,23 @@ namespace
                 picojson::value& id = extra.get("batchId");
                 if (id.is<double>()) { currentBatch = (int)id.get<double>(); break; }
             }
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
             traverse(geode);
+#else
+            for (unsigned int i = 0; i < geode.getNumDrawables(); ++i)
+            {
+                osg::Geometry* geom = dynamic_cast<osg::Geometry*>(geode.getDrawable(i));
+                if (geom) processGeometry(*geom);
+            }
+#endif
             _geodes.pop_back(); currentBatch = previous;
         }
 
-        void apply(osg::Geometry& geom) override
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+        void apply(osg::Geometry& geom) override { processGeometry(geom); }
+#endif
+
+        void processGeometry(osg::Geometry& geom)
         {
             if (dynamic_cast<osgVerse::GaussianGeometry*>(&geom)) return;
             int batchId = currentBatch;

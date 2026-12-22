@@ -49,6 +49,7 @@
 #include <osg/Depth>
 #include <osg/Group>
 #include <osg/Math>
+#include <osg/ValueObject>
 #include <osgDB/ReadFile>
 #include <osgDB/Registry>
 #include <osgGA/TrackballManipulator>

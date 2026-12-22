@@ -1,4 +1,5 @@
 #include <osg/GL>
+#include <osg/Version>
 #include <osg/Notify>
 #include <osg/Math>
 #include <osg/Shader>
@@ -114,7 +115,11 @@ namespace
             glClearStencil(clearStencil);
         }
 
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
         virtual osg::BoundingSphere computeBound() const { return osg::BoundingSphere(); }
+#else
+        virtual osg::BoundingBox computeBound() const { return osg::BoundingBox(); }
+#endif
 
     protected:
         virtual ~ClearBuffersDrawable() {}

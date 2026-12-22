@@ -101,7 +101,7 @@ public:
 
             osgText::Text* text = _canvas->texts["main"].get();
             std::wstring t = osgVerse::StringAuxiliary::convertUTF8toUTF16("HIT: " + result.drawable->getName());
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             if (result.drawable->getUserDataContainer())
                 t += getUserString(result.drawable->getUserDataContainer());
             else if (!result.intersectIndirectData.empty())
@@ -115,7 +115,7 @@ public:
         return false;
     }
 
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     std::wstring getUserString(osg::UserDataContainer* udc)
     {
         std::wstring text;

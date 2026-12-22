@@ -1,4 +1,5 @@
 #include "serializer_utils.h"
+#include <osg/Version>
 #include <cstdio>
 using namespace osgVerse;
 
@@ -41,7 +42,12 @@ bool osgVerse::readArrayElement(const osg::Array* array, unsigned int index, dou
                                 int maxComponents)
 {
     if (array == NULL || index >= array->getNumElements()) return false;
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     const GLvoid* ptr = array->getDataPointer(index);
+#else
+    const GLvoid* ptr = (const char*)array->getDataPointer()
+                      + (size_t)index * array->getElementSize();
+#endif
     if (ptr == NULL) return false;
 
     int num = getArrayComponents(array);

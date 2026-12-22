@@ -104,7 +104,7 @@ public:
                 std::transform(scm.begin(), scm.end(), scm.begin(), tolower);
                 useCubemap = (scm == "true" || atoi(scm.c_str()) > 0);
             }
-#if OSG_VERSION_GREATER_THAN(3, 2, 0)
+#if OSG_MIN_VERSION_REQUIRED(3, 2, 0)
             for (size_t i = 0; i < seq->getNumImageData(); ++i)
 #else
             for (size_t i = 0; i < seq->getNumImages(); ++i)
@@ -145,7 +145,7 @@ public:
                 std::transform(scm.begin(), scm.end(), scm.begin(), tolower);
                 useCubemap = (scm == "true" || atoi(scm.c_str()) > 0);
             }
-#if OSG_VERSION_GREATER_THAN(3, 2, 0)
+#if OSG_MIN_VERSION_REQUIRED(3, 2, 0)
             for (size_t i = 0; i < seq->getNumImageData(); ++i)
 #else
             for (size_t i = 0; i < seq->getNumImages(); ++i)

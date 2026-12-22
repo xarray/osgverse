@@ -858,7 +858,7 @@ namespace osgVerse
         osg::Image* base = seq->getImage(baseIndex); if (!base) return NULL;
 
         std::vector<osg::Image*> levels; levels.push_back(base);
-#if OSG_VERSION_GREATER_THAN(3, 2, 0)
+#if OSG_MIN_VERSION_REQUIRED(3, 2, 0)
         unsigned int numImages = seq->getNumImageData();
 #else
         unsigned int numImages = seq->getNumImages();
@@ -1236,7 +1236,7 @@ namespace osgVerse
         }
         else
         {
-#if OSG_VERSION_GREATER_THAN(3, 2, 0)
+#if OSG_MIN_VERSION_REQUIRED(3, 2, 0)
             size_t imgCount = spp.skyboxIBL->getNumImageData();
 #else
             size_t imgCount = spp.skyboxIBL->getNumImages();
@@ -1377,7 +1377,11 @@ namespace osgVerse
         if (vsmModule.valid())
         {   // Sample the virtual shadow pages inside the per-light loop of the lighting shader
             osg::StateSet* lightingSS = lighting->getOrCreateStateSet();
+#if OSG_VERSION_GREATER_THAN(3, 3, 6)
             lightingSS->setDefine("VERSE_VSM");
+#else
+            OSG_NOTICE << "[StandardPipeline] StateSet::setDefine() requires OSG 3.3.7+" << std::endl;
+#endif
             vsmModule->applyToStateSet(lightingSS, lightEndUnit);
         }
 
@@ -1426,7 +1430,9 @@ namespace osgVerse
         shadowModule->applyTechniqueDefines(shadowing->getOrCreateStateSet());
         // The virtual shadow map already shaded the direct light in the Lighting stage, so the
         // combine stage must not multiply the cascade shadow on top of it (emission still added)
+#if OSG_VERSION_GREATER_THAN(3, 3, 6)
         if (vsmModule.valid()) shadowing->getOrCreateStateSet()->setDefine("VERSE_NO_CSM_SHADOW");
+#endif
 
         // Screen-space global illumination (see std_ssgi.frag.glsl). It is created right after
         // the shadow combining stage, whose output (the shadowed direct lighting) is the

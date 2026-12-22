@@ -3,6 +3,7 @@
 
 #include <osg/Version>
 #include <osg/Object>
+#include <osg/ValueObject>
 #if OSG_VERSION_GREATER_THAN(3, 3, 0)
 #   include <osgDB/ClassInterface>
 #   define OSGVERSE_COMPLETED_SCRIPT 1
@@ -208,8 +209,48 @@ namespace osgVerse
     struct MethodStruct_##ns##_##clsName##_##method : public osgDB::MethodObject { \
         virtual bool run(void* objectPtr, osg::Parameters& in, osg::Parameters& out) const { \
             ns :: clsName* object = reinterpret_cast<ns :: clsName*>(objectPtr); if (!object) return false;
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
 #define ARG_TO_VALUE(obj, var) { if ((obj)->asValueObject()) (obj)->asValueObject()->getScalarValue(var); }
-#define VALUE_TO_ARG(objClass, var, obj) osg:: objClass* obj = new osg:: objClass(var);
+#else
+// OSG 3.6 added Object::asValueObject() and ValueObject::getScalarValue(); emulate the
+// scalar conversions used by ARG_TO_VALUE for older versions.
+namespace osgVerse
+{
+    struct ScalarValueExtractor : public osg::ValueObject::GetValueVisitor
+    {
+        bool ok, b; unsigned long long u; long long i; double d; std::string s;
+        ScalarValueExtractor() : ok(false), b(false), u(0), i(0), d(0.0) {}
+        virtual void apply(bool v) { b = v; u = v ? 1 : 0; i = v ? 1 : 0; d = v ? 1.0 : 0.0; ok = true; }
+        virtual void apply(char v) { i = v; u = (unsigned long long)(long long)v; d = v; ok = true; }
+        virtual void apply(unsigned char v) { u = v; i = v; d = v; ok = true; }
+        virtual void apply(short v) { i = v; u = (unsigned long long)v; d = v; ok = true; }
+        virtual void apply(unsigned short v) { u = v; i = v; d = v; ok = true; }
+        virtual void apply(int v) { i = v; u = (unsigned long long)v; d = v; ok = true; }
+        virtual void apply(unsigned int v) { u = v; i = v; d = v; ok = true; }
+        virtual void apply(float v) { d = v; i = (long long)v; u = (unsigned long long)v; ok = true; }
+        virtual void apply(double v) { d = v; i = (long long)v; u = (unsigned long long)v; ok = true; }
+        virtual void apply(const std::string& v) { s = v; ok = true; }
+    };
+    inline bool getScalarValue(osg::ValueObject* obj, unsigned int& value)
+    {
+        ScalarValueExtractor ex; if (obj && obj->get(ex) && ex.ok) { value = (unsigned int)ex.u; return true; }
+        return false;
+    }
+    inline bool getScalarValue(osg::ValueObject* obj, int& value)
+    {
+        ScalarValueExtractor ex; if (obj && obj->get(ex) && ex.ok) { value = (int)ex.i; return true; }
+        return false;
+    }
+    inline bool getScalarValue(osg::ValueObject* obj, std::string& value)
+    {
+        ScalarValueExtractor ex; if (obj && obj->get(ex) && ex.ok) { value = ex.s; return true; }
+        return false;
+    }
+}
+#define ARG_TO_VALUE(obj, var) { osg::ValueObject* _argVo = dynamic_cast<osg::ValueObject*>((obj).get()); \
+    if (_argVo) osgVerse::getScalarValue(_argVo, var); }
+#endif
+#define VALUE_TO_ARG(objClass, var, obj) osg:: objClass* obj = new osg:: objClass(std::string(), var);
 #define METHOD_END() return false; } };
 #define REGISTER_METHOD(wrapper, ns, clsName, method) \
     wrapper->addMethodObject(#method, new MethodStruct_##ns##_##clsName##_##method );

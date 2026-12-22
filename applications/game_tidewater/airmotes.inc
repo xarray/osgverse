@@ -65,7 +65,7 @@ static osg::Node* create(osg::Group* parent)
     g_m.geo->setVertexArray(g_m.corners.get());
     g_m.geo->setVertexAttribArray(4, g_m.seeds.get(), osg::Array::BIND_PER_VERTEX);
     g_m.geo->addPrimitiveSet(idx.get());
-    g_m.geo->setCullingActive(false);
+    twSetGeometryCullingActive(g_m.geo, false);
 
     g_m.geode = new osg::Geode;
     g_m.geode->setName("TwAirMotes");

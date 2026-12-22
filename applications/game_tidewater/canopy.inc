@@ -317,7 +317,7 @@ static osg::Geode* buildTile(const std::vector<int>& ids)
     geom->setVertexAttribArray(7, ipos.get(), osg::Array::BIND_PER_VERTEX);
     geom->addPrimitiveSet(index.get());
     // the wind moves the crown by a fraction of a metre; give culling a little slack
-    osg::BoundingBox bb = geom->computeBoundingBox();
+    osg::BoundingBox bb = twGeometryBoundingBox(geom);
     bb.expandBy(osg::Vec3(2.0f, 2.0f, 2.0f));
     geom->setInitialBound(bb);
 
@@ -485,7 +485,7 @@ static osg::Group* buildShadowProxy()
         geom->setUseVertexBufferObjects(true);
         geom->setVertexArray(a.v.get());
         geom->addPrimitiveSet(a.i.get());
-        osg::BoundingBox bb = geom->computeBoundingBox();
+        osg::BoundingBox bb = twGeometryBoundingBox(geom);
         bb.expandBy(osg::Vec3(1.0f, 1.0f, 1.0f));
         geom->setInitialBound(bb);
         osg::ref_ptr<osg::Geode> geode = new osg::Geode;

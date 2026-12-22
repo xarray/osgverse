@@ -315,7 +315,11 @@ void GraphicsWindowWin32NV::init()
     { resized(windowX, windowY, windowWidth, windowHeight); }
 
     // make sure the event queue has the correct window rectangle size and input range
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
     getEventQueue()->syncWindowRectangleWithGraphicsContext();
+#else
+    getEventQueue()->syncWindowRectangleWithGraphcisContext();  // Typo in OSG 3.2 API
+#endif
 }
 
 bool GraphicsWindowWin32NV::createWindow()

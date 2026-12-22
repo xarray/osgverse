@@ -531,7 +531,7 @@ public:
         osg::ref_ptr<osg::ImageSequence> seq = tiffLoad(fin, options);
         if (!seq) return ReadResult::FILE_NOT_FOUND;
 
-#if OSG_VERSION_GREATER_THAN(3, 2, 2)
+#if OSG_MIN_VERSION_REQUIRED(3, 2, 0)
         osg::ImageSequence::ImageDataList images = seq->getImageDataList();
         return images.empty() ? NULL : ((images.size() == 1) ?
                                         images[0]._image.get() : static_cast<osg::Image*>(seq.get()));

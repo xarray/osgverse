@@ -9,7 +9,7 @@
 #include <osg/Version>
 #include <osg/Image>
 #include <osg/Geometry>
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
 #   include <osg/PrimitiveSetIndirect>
 #endif
 
@@ -89,7 +89,7 @@ namespace osgVerse
         bool _forceColorArray;
     };
 
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     class IndirectCommandDrawElements : public osg::IndirectCommandDrawElements,
                                         public osg::MixinVector<osg::DrawElementsIndirectCommand>
     {

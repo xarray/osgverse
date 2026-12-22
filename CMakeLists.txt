@@ -386,6 +386,15 @@ ENDIF()
 
 IF(MSVC)
     SET(VERSE_USE_FORCED_MULTIPLE OFF CACHE BOOL "Use /FORCE:MULTIPLE flag under MSVC")
+    # OSG <= 3.5 marks osgDB::ifstream/ofstream as OSGDB_EXPORT, which also exports the
+    # inherited std::basic_ifstream/ofstream symbols and clashes with other DLLs using the
+    # MSVC 2017+ standard library. Detecting the old header avoids patching OSG sources.
+    IF(OSG_INCLUDE_DIR AND EXISTS "${OSG_INCLUDE_DIR}/osgDB/fstream")
+        FILE(READ "${OSG_INCLUDE_DIR}/osgDB/fstream" OSG_FSTREAM_CONTENTS)
+        IF(OSG_FSTREAM_CONTENTS MATCHES "class OSGDB_EXPORT ifstream")
+            SET(VERSE_USE_FORCED_MULTIPLE ON CACHE BOOL "Use /FORCE:MULTIPLE flag under MSVC" FORCE)
+        ENDIF()
+    ENDIF()
     IF(VERSE_USE_FORCED_MULTIPLE)
         SET(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} /FORCE:MULTIPLE")
         SET(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} /FORCE:MULTIPLE")

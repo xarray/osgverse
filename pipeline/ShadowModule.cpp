@@ -1,5 +1,6 @@
 #include <osg/io_utils>
 #include <osg/Version>
+#include <osg/ValueObject>
 #include <osg/ComputeBoundsVisitor>
 #include <osgDB/ReadFile>
 #include <osgUtil/SmoothingVisitor>
@@ -893,7 +894,14 @@ namespace osgVerse
             for (size_t i = 0; i < group->getNumChildren(); ++i)
             {
                 osg::ComputeBoundsVisitor cbv; group->getChild(i)->accept(cbv);
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
                 addReferenceBound(cbv.getBoundingBox(), i == 0 && !hasPoints);
+#else
+                osg::BoundingBox bb = cbv.getBoundingBox();
+                osg::BoundingBoxd db(osg::Vec3d(bb.xMin(), bb.yMin(), bb.zMin()),
+                                     osg::Vec3d(bb.xMax(), bb.yMax(), bb.zMax()));
+                addReferenceBound(db, i == 0 && !hasPoints);
+#endif
             }
         }
 

@@ -3,8 +3,11 @@
 #include <osg/StateSet>
 #include <osg/Array>
 #include <osg/PrimitiveSet>
+#include <osg/Version>
 #include <osgDB/Registry>
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
 #include <osgDB/ObjectCache>
+#endif
 #include <cfloat>
 #include <algorithm>
 using namespace osgVerse;
@@ -53,10 +56,24 @@ namespace
             if (ss && _visitedStateSets.insert(ss).second)
                 res->shareStateSet(*ss, options);
 
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
             osg::Geometry* geom = node.asGeometry();
             if (geom && (options & ResourceManager::SHARE_BUFFERS) &&
                 _visitedGeometries.insert(geom).second)
                 shareGeometryBuffers(geom);
+#else
+            // osg::Drawable is not an osg::Node before OSG 3.4: collect via the Geode
+            osg::Geode* geode = node.asGeode();
+            if (geode && (options & ResourceManager::SHARE_BUFFERS))
+            {
+                for (unsigned int i = 0; i < geode->getNumDrawables(); ++i)
+                {
+                    osg::Geometry* geom = geode->getDrawable(i) ? geode->getDrawable(i)->asGeometry() : NULL;
+                    if (geom && _visitedGeometries.insert(geom).second)
+                        shareGeometryBuffers(geom);
+                }
+            }
+#endif
             traverse(node);
         }
 
@@ -137,6 +154,7 @@ ResourceManager* ResourceManager::instance()
     if (cached) return static_cast<ResourceManager*>(cached);
 
     osgDB::Registry* registry = osgDB::Registry::instance();
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
     osgDB::ObjectCache* cache = registry ? registry->getObjectCache() : NULL;
     osg::ref_ptr<osg::Object> obj = cache ? cache->getRefFromObjectCache("osgVerse.ResourceManager") : NULL;
     if (!obj.valid())
@@ -150,6 +168,20 @@ ResourceManager* ResourceManager::instance()
             else s_fallback = obj;
         }
     }
+#else
+    osg::ref_ptr<osg::Object> obj = registry ? registry->getRefFromObjectCache("osgVerse.ResourceManager") : NULL;
+    if (!obj.valid())
+    {
+        if (!registry && s_fallback.valid())
+            obj = s_fallback;
+        else
+        {
+            obj = new ResourceManager;
+            if (registry) registry->addEntryToObjectCache("osgVerse.ResourceManager", obj.get(), DBL_MAX);
+            else s_fallback = obj;
+        }
+    }
+#endif
     s_manager = obj.get();
     return static_cast<ResourceManager*>(obj.get());
 }

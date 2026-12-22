@@ -1,4 +1,5 @@
 #include <osg/io_utils>
+#include <osg/Version>
 #include <osg/Geometry>
 #include <osg/PrimitiveSet>
 #include <osg/TriangleIndexFunctor>
@@ -30,8 +31,13 @@ namespace
             unsigned int ni = remap[i];
             if (ni == 0xFFFFFFFF || ni >= newCount) continue;
 
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             const void* srcPtr = src->getDataPointer(i);
             void* dstPtr = const_cast<void*>(dst->getDataPointer(ni));
+#else
+            const void* srcPtr = (const char*)src->getDataPointer() + (size_t)i * elemSize;
+            void* dstPtr = (char*)const_cast<void*>(dst->getDataPointer()) + (size_t)ni * elemSize;
+#endif
             if (srcPtr != NULL && dstPtr != NULL) memcpy(dstPtr, srcPtr, elemSize);
         }
         return dst.release();

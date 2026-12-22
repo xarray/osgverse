@@ -71,7 +71,7 @@ static osg::Node* create()
     g_s.geo->setVertexAttribArray(4, g_s.seeds.get(), osg::Array::BIND_PER_VERTEX);
     g_s.geo->addPrimitiveSet(idx.get());
     // the quads live around the camera wherever it goes: no culling, the node mask is the switch
-    g_s.geo->setCullingActive(false);
+    twSetGeometryCullingActive(g_s.geo, false);
 
     g_s.geode = new osg::Geode;
     g_s.geode->setName("TwMarineSnow");

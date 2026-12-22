@@ -1,6 +1,7 @@
 #ifndef MANA_READERWRITER_VISIONDEVICE_HPP
 #define MANA_READERWRITER_VISIONDEVICE_HPP
 
+#include <osg/Version>
 #include <osg/Texture>
 #include <osgDB/ReaderWriter>
 #include <osgGA/Device>
@@ -184,6 +185,7 @@ namespace osgVerse
         enum class DeviceState
         { Disconnected, Connected, Streaming, Error };
 
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
         struct StreamEvent : public osgGA::Event
         {
             osg::ref_ptr<ImageFrame> image;
@@ -199,10 +201,33 @@ namespace osgVerse
             StreamEvent() : osgGA::Event(), type(StreamType::Unknown) {}
             StreamEvent(StreamType t) : osgGA::Event(), type(t) {}
         };
+#else
+        // osgGA::Event is only provided since OpenSceneGraph 3.4
+        struct StreamEvent : public osg::Referenced
+        {
+            osg::ref_ptr<ImageFrame> image;
+            osg::ref_ptr<StereoImageFrame> stereo;
+            osg::ref_ptr<IMUSampleFrame> imu;
+            osg::ref_ptr<PoseFrame> pose;
+            osg::ref_ptr<PointCloudFrame> cloud;
+            osg::ref_ptr<DetectionsFrame> detections;
+            osg::ref_ptr<FeaturesFrame> features;
+            osg::ref_ptr<TemperatureFrame> temperature;
+            StreamType type;
+
+            StreamEvent() : osg::Referenced(), type(StreamType::Unknown) {}
+            StreamEvent(StreamType t) : osg::Referenced(), type(t) {}
+        };
+#endif
         
         VisionInputDevice();
         VisionInputDevice(const VisionInputDevice&, const osg::CopyOp& copyop = osg::CopyOp::SHALLOW_COPY);
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
         virtual void sendEvent(const osgGA::Event& ev);
+#else
+        using osgGA::Device::sendEvent;
+        void sendEvent(const StreamEvent& ev);
+#endif
 
         typedef std::function<void (StreamEvent*)> EventCallback;
         void setEventCallback(EventCallback cb) { _eventCallback = cb; }

@@ -2,6 +2,7 @@
 #define MANA_PP_CSGNODE_HPP
 
 #include <osg/Group>
+#include <osg/Geometry>
 #include <osg/BoundingSphere>
 #include <osg/CullFace>
 #include <osg/Depth>

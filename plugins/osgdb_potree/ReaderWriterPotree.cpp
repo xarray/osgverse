@@ -4,6 +4,9 @@
 // and distributed under the Apache-2.0 License.                              //
 //                                                                            //
 #include <osg/Notify>
+#include <osg/Version>
+#include <osg/Geode>
+#include <osg/UserDataContainer>
 #include <osg/MatrixTransform>
 #include <osg/PagedLOD>
 #include <osg/Texture2D>
@@ -325,7 +328,15 @@ protected:
         osg::Vec3d center = attributes->_box.center();
         osg::ref_ptr<osg::MatrixTransform> mt = new osg::MatrixTransform(osg::Matrix::translate(center));
         osg::ref_ptr<osg::Geometry> geometry = new osg::Geometry;
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
         mt->addChild(geometry);
+#else
+        {   // osg::Drawable is not an osg::Node before OSG 3.4
+            osg::ref_ptr<osg::Geode> geode = new osg::Geode;
+            geode->addDrawable(geometry.get());
+            mt->addChild(geode.get());
+        }
+#endif
         osg::ref_ptr<osg::Vec3Array> v3a = new osg::Vec3Array;
         osg::ref_ptr<osg::Vec4ubArray> v4c = new osg::Vec4ubArray;
         for (int i = 0; i < pointNum; i++)

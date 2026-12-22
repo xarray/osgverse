@@ -117,7 +117,7 @@ static osg::Node* create(osg::Group* parent)
     g_b.geo->setUseVertexBufferObjects(true);
     g_b.geo->setVertexArray(v.get());
     g_b.geo->addPrimitiveSet(g_b.idx.get());
-    g_b.geo->setCullingActive(false);
+    twSetGeometryCullingActive(g_b.geo, false);
 
     g_b.geode = new osg::Geode;
     g_b.geode->setName("Tidewater_ShadowBlobs");

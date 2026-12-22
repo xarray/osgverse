@@ -1,4 +1,5 @@
 #include <osg/io_utils>
+#include <osg/Version>
 #include <osg/ArgumentParser>
 #include <osg/ColorMask>
 #include <osg/CullSettings>
@@ -84,10 +85,14 @@ namespace
 
         osg::ShapeDrawable* drawable = new osg::ShapeDrawable(shape, hints.get());
         drawable->setName("csgNodeTest::shape");
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
         osg::Vec4Array* colors = new osg::Vec4Array;
         colors->assign(drawable->getVertexArray() ? drawable->getVertexArray()->getNumElements() : 0,
                        color);
         drawable->setColorArray(colors, osg::Array::BIND_PER_VERTEX);
+#else
+        drawable->setColor(color);  // ShapeDrawable is not a Geometry before OSG 3.6.0
+#endif
         drawable->getOrCreateStateSet()->setAttributeAndModes(objectProgram());
         return drawable;
     }

@@ -2,6 +2,7 @@
 #define OBJECT_CAST dynamic_cast
 
 #include <osg/io_utils>
+#include <osg/Version>
 #include <osgDB/ObjectWrapper>
 #include <osgDB/InputStream>
 #include <osgDB/OutputStream>
@@ -19,7 +20,17 @@ static bool readAnimations(osgDB::InputStream& is, TweenAnimation& anim)
         std::string name; is.readWrappedString(name);
         osg::ref_ptr<osg::AnimationPath> path;
         int mode = 0, direction = 0; float offset = 0.0f, multiplier = 1.0f;
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
         is >> is.PROPERTY("Path") >> path;
+#else
+        is >> is.PROPERTY("Path");
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+        path = is.readObjectOfType<osg::AnimationPath>();
+#else
+        osg::ref_ptr<osg::Object> pathObj = is.readObject();
+        path = dynamic_cast<osg::AnimationPath*>(pathObj.get());
+#endif
+#endif
         is >> is.PROPERTY("Property") >> mode >> offset >> multiplier >> direction;
         if (path.valid())
         {

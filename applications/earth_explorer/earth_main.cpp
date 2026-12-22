@@ -1,5 +1,6 @@
 #include PREPENDED_HEADER
 #include <osg/io_utils>
+#include <osg/Version>
 #include <osg/CullFace>
 #include <osg/Texture2D>
 #include <osg/MatrixTransform>
@@ -510,7 +511,14 @@ int main(int argc, char** argv)
         if (!shotCam->getInitialDrawCallback())
             shotCam->setInitialDrawCallback(new FrameShotCallback(shotFile, 60));
         else
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             shotCam->addInitialDrawCallback(new FrameShotCallback(shotFile, 60));
+#else
+        {   // chaining draw callbacks requires OSG 3.6.0+
+            OSG_WARN << "[Earth] Chaining initial draw callbacks requires OSG 3.6.0 or later" << std::endl;
+            shotCam->setInitialDrawCallback(new FrameShotCallback(shotFile, 60));
+        }
+#endif
     }
     if (autoExit) viewer.addEventHandler(new AutoExitHandler(90));
 

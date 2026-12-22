@@ -16,7 +16,10 @@ void pythonWrapperOsg() {}
 
 #ifdef WITH_PYTHON
 
-#define VECTOR_FOR(type) for (int i = 0; i < type::num_components; ++i)
+// osg::Quat only exposes num_components from OSG 3.6.0 on; keep the vector helpers portable.
+template<typename T> struct VectorComponentCount { enum { value = T::num_components }; };
+template<> struct VectorComponentCount<osg::Quat> { enum { value = 4 }; };
+#define VECTOR_FOR(type) for (int i = 0; i < VectorComponentCount<type>::value; ++i)
 #define PYBIND_VECTOR(type) \
     .def("length", [](const type & s) { double t = 0.0; VECTOR_FOR(type) t += (double)s[i] * (double)s[i]; return sqrt(t); }) \
     .def("__str__", [](const type & s) { std::stringstream ss; VECTOR_FOR(type) ss << (double)s[i] << " "; return ss.str(); }) \
@@ -113,7 +116,7 @@ struct PythonWrapperObject
         case osgDB::BaseSerializer::RW_VEC2D: { DO_GET(osg::Vec2d, v); return pybind11::cast(v).release().ptr(); } break;
         case osgDB::BaseSerializer::RW_VEC3D: { DO_GET(osg::Vec3d, v); return pybind11::cast(v).release().ptr(); } break;
         case osgDB::BaseSerializer::RW_VEC4D: { DO_GET(osg::Vec4d, v); return pybind11::cast(v).release().ptr(); } break;
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
         case osgDB::BaseSerializer::RW_VEC2B: { DO_GET(osg::Vec2b, v); return pybind11::cast(v).release().ptr(); } break;
         case osgDB::BaseSerializer::RW_VEC3B: { DO_GET(osg::Vec3b, v); return pybind11::cast(v).release().ptr(); } break;
         case osgDB::BaseSerializer::RW_VEC4B: { DO_GET(osg::Vec4b, v); return pybind11::cast(v).release().ptr(); } break;
@@ -150,9 +153,11 @@ struct PythonWrapperObject
         case osgDB::BaseSerializer::RW_IMAGE:
             // TODO
             break;
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
         case osgDB::BaseSerializer::RW_VECTOR:
             // TODO
             break;
+#endif
         case osgDB::BaseSerializer::RW_USER:
             // TODO
             break;
@@ -194,7 +199,7 @@ struct PythonWrapperObject
         case osgDB::BaseSerializer::RW_VEC2D: { DO_CHECK(osg::Vec2d, v); DO_SET(v); } break;
         case osgDB::BaseSerializer::RW_VEC3D: { DO_CHECK(osg::Vec3d, v); DO_SET(v); } break;
         case osgDB::BaseSerializer::RW_VEC4D: { DO_CHECK(osg::Vec4d, v); DO_SET(v); } break;
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
         case osgDB::BaseSerializer::RW_VEC2B: { DO_CHECK(osg::Vec2b, v); DO_SET(v); } break;
         case osgDB::BaseSerializer::RW_VEC3B: { DO_CHECK(osg::Vec3b, v); DO_SET(v); } break;
         case osgDB::BaseSerializer::RW_VEC4B: { DO_CHECK(osg::Vec4b, v); DO_SET(v); } break;
@@ -233,9 +238,11 @@ struct PythonWrapperObject
         case osgDB::BaseSerializer::RW_IMAGE:
             // TODO
             break;
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
         case osgDB::BaseSerializer::RW_VECTOR:
             // TODO
             break;
+#endif
         case osgDB::BaseSerializer::RW_USER:
             // TODO
             break;
@@ -373,7 +380,7 @@ PYBIND11_EMBEDDED_MODULE(osg, module)
         .def(pybind11::init<const osg::Vec4d&>()).def(pybind11::init<const osg::Vec4f&>())
         .def("dot", [](const osg::Vec4d& self, const osg::Vec4d& r) { return self * r; }, pybind11::arg("v"))
         .def("normalize", &osg::Vec4d::normalize) PYBIND_VECTOR(osg::Vec4d);
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     PYBIND_VECTOR_GROUP(osg, char, Vec2b, Vec3b, Vec4b);
     PYBIND_VECTOR_GROUP(osg, uint8_t, Vec2ub, Vec3ub, Vec4ub);
     PYBIND_VECTOR_GROUP(osg, short, Vec2s, Vec3s, Vec4s);

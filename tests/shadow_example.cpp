@@ -437,7 +437,9 @@ int main(int argc, char** argv)
             forwardVS.get(), forwardFS.get());
         if (forwardSS.valid())
         {
+#if OSG_VERSION_GREATER_THAN(3, 3, 6)
             forwardSS->setDefine("VERSE_FORWARD_SHADOWS");
+#endif
             shadow->applyTechniqueDefines(forwardSS.get());
             int lightEndUnit = forwardLightModule->applyToStateSet(
                 forwardSS.get(), viewer->getCamera(), "LightParameterMap", 7);
@@ -485,8 +487,13 @@ int main(int argc, char** argv)
         root->addChild(shadowProjectionNode.get());
 
         if (forwardWorldToView.valid())
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             viewer->getCamera()->addPreDrawCallback(
                 new ForwardShadowUniformCallback(forwardWorldToView.get()));
+#else
+            viewer->getCamera()->setPreDrawCallback(
+                new ForwardShadowUniformCallback(forwardWorldToView.get()));
+#endif
     }
     else
     {

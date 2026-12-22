@@ -12,6 +12,8 @@
  * OpenSceneGraph Public License for more details.
 */
 
+#include <osg/Version>
+#include <osg/Geode>
 #include <osg/Geometry>
 #include <osgDB/ReadFile>
 #include <fstream>
@@ -28,6 +30,7 @@
  * geometry carries an osgVerse::PathTracingMaterial in its StateSet. All quads
  * are wound so their face normals point into the room (width ^ height). */
 
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
 static osg::Geometry* makeQuad(const osg::Vec3& corner, const osg::Vec3& widthVec,
                                const osg::Vec3& heightVec, osgVerse::PathTracingMaterial* mat)
 {
@@ -35,6 +38,18 @@ static osg::Geometry* makeQuad(const osg::Vec3& corner, const osg::Vec3& widthVe
     geom->getOrCreateStateSet()->setAttribute(mat);
     return geom;
 }
+#else
+// osg::Geometry is not an osg::Node before OSG 3.4, so wrap it in a Geode to add to a Group
+static osg::Node* makeQuad(const osg::Vec3& corner, const osg::Vec3& widthVec,
+                           const osg::Vec3& heightVec, osgVerse::PathTracingMaterial* mat)
+{
+    osg::ref_ptr<osg::Geometry> geom = osg::createTexturedQuadGeometry(corner, widthVec, heightVec);
+    geom->getOrCreateStateSet()->setAttribute(mat);
+    osg::ref_ptr<osg::Geode> geode = new osg::Geode;
+    geode->addDrawable(geom.get());
+    return geode.release();
+}
+#endif
 
 static void addBox(osg::Group* parent, const osg::Vec3& center, const osg::Vec3& size,
                    const osg::Vec4& albedo, float roughness, float metallic)

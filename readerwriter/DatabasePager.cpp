@@ -59,7 +59,13 @@ void DatabasePager::createBoundingBox(osg::Node* node)
     if (!node) return;
     osgVerse::MeshCollector mc; node->accept(mc);
     
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
     osg::ref_ptr<osg::Geometry> bb = osgVerse::createBoundingBoxGeometry(mc.getBoundingBox(), true);
+#else
+    const VERSE_BOUNDINGBOX_TYPE& vbb = mc.getBoundingBox();
+    osg::BoundingBox bbBox(vbb.xMin(), vbb.yMin(), vbb.zMin(), vbb.xMax(), vbb.yMax(), vbb.zMax());
+    osg::ref_ptr<osg::Geometry> bb = osgVerse::createBoundingBoxGeometry(bbBox, true);
+#endif
 #if !defined(OSG_GLES2_AVAILABLE) && !defined(OSG_GLES3_AVAILABLE) && !defined(OSG_GL3_AVAILABLE)
     bb->getOrCreateStateSet()->setMode(GL_LIGHTING, osg::StateAttribute::OFF);
 #endif

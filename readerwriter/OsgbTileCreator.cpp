@@ -1,3 +1,4 @@
+#include <osg/Version>
 #include <osg/Geode>
 #include <osg/Group>
 #include <osg/MatrixTransform>
@@ -148,7 +149,11 @@ protected:
         {
             osg::Object* object = udc->getUserObject(i);
             if (!object || isInternalUserObject(object) || seen.count(object)) continue;
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             osg::ValueObject* value = object->asValueObject();
+#else
+            osg::ValueObject* value = dynamic_cast<osg::ValueObject*>(object);
+#endif
             const std::string& key = object->getName();
             if (value && !key.empty())
             {   // nearest node wins for duplicated user values

@@ -1,4 +1,5 @@
 #include <osg/io_utils>
+#include <osg/Version>
 #include <osg/Geode>
 #include <osg/Group>
 #include <osgViewer/Viewer>
@@ -352,7 +353,11 @@ bool TextureReprojector::collectGeometry(osg::Geometry* geom, std::vector<osg::V
     MeshCollector collector;
     collector.setWeldingVertices(true);
     collector.setOnlyVertexAndIndices(true);
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
     geom->accept(collector);
+#else
+    collector.apply(*geom);
+#endif
 
     vertices = collector.getVertices();
     triangles = collector.getTriangles();

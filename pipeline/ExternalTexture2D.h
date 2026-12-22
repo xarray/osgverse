@@ -112,7 +112,7 @@ namespace osgVerse
         virtual void releaseGLObjects(osg::State* state = NULL) const;
         virtual void releaseGpu();
 
-#if OSG_VERSION_GREATER_THAN(3, 4, 0)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
         virtual osg::ref_ptr<osg::Texture::TextureObject> generateTextureObject(
             const osg::Texture2D& texture, osg::State& state) const;
 #else

@@ -650,7 +650,7 @@ static void createMesh(osg::Group* root)
     geom->setVertexAttribArray(6, stat.get(), osg::Array::BIND_PER_VERTEX);
     geom->setVertexAttribArray(7, meta.get(), osg::Array::BIND_PER_VERTEX);
     geom->addPrimitiveSet(index.get());
-    geom->setCullingActive(false);
+    twSetGeometryCullingActive(geom, false);
 
     g_ribbon = new osg::Geode;
     g_ribbon->setName("Tidewater_BreakerLips");
@@ -755,7 +755,12 @@ struct TwCrestProbe : public osg::Camera::DrawCallback
 };
 static void installProbe(osg::Camera* post)
 {
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
     if (post) post->addFinalDrawCallback(new TwCrestProbe);
+#else
+    if (post) { post->setFinalDrawCallback(new TwCrestProbe);
+        OSG_WARN << "[Tidewater] chaining final draw callbacks requires OSG 3.6.0+" << std::endl; }
+#endif
 }
 } // namespace twBreakers
 

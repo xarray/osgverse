@@ -5,7 +5,11 @@
 #include <osg/Texture2D>
 #include <osg/Shape>
 #include <osg/Geometry>
-#include <osg/Callback>
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+#   include <osg/Callback>
+#else
+#   include <osg/NodeCallback>
+#endif
 #include <thread>
 #include <functional>
 #include "PhysicsEngine.h"

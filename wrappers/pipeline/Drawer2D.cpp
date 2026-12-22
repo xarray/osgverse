@@ -1,3 +1,4 @@
+#include <osg/Version>
 #include <osgDB/ObjectWrapper>
 #include <osgDB/InputStream>
 #include <osgDB/OutputStream>
@@ -47,10 +48,12 @@ namespace wrap_osgVerseDrawer2D
                             osgVerse::Drawer2D,
                             "osg::Object osg::BufferData osg::Image osgVerse::Drawer2D")
     {
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
         {
             UPDATE_TO_VERSION_SCOPED(154)
                 ADDED_ASSOCIATE("osg::BufferData")
         }
+#endif
         ADD_USER_SERIALIZER(ImageData);
     }
 }

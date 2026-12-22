@@ -12,6 +12,7 @@
 #include <osg/Image>
 #include <osg/MatrixTransform>
 #include <osg/Texture2D>
+#include <osg/ValueObject>
 #include <osgDB/FileNameUtils>
 #include <osgDB/FileUtils>
 #include <osgDB/ReadFile>

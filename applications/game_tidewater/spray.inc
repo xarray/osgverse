@@ -593,7 +593,7 @@ static void create(osg::Group* root)
     osg::ref_ptr<osg::DrawArrays> da = new osg::DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     da->setNumInstances(MAXP);
     geom->addPrimitiveSet(da.get());
-    geom->setCullingActive(false);
+    twSetGeometryCullingActive(geom, false);
 
     g_geode = new osg::Geode;
     g_geode->setName("Tidewater_Spray");

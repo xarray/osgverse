@@ -21,6 +21,21 @@ using namespace osgVerse;
 #   define GL_HALF_FLOAT_OES 0x8D61
 #endif
 typedef struct __GLsync* GLsync;
+#if OSG_VERSION_LESS_OR_EQUAL(3, 3, 2)
+#   ifndef GL_SYNC_GPU_COMMANDS_COMPLETE
+#       define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+#   endif
+#   ifndef GL_SYNC_FLUSH_COMMANDS_BIT
+#       define GL_SYNC_FLUSH_COMMANDS_BIT 0x00000001
+#   endif
+#   ifndef GL_ALREADY_SIGNALED
+#       define GL_ALREADY_SIGNALED 0x911A
+#   endif
+#   ifndef GL_CONDITION_SATISFIED
+#       define GL_CONDITION_SATISFIED 0x911C
+#   endif
+typedef unsigned long long GLuint64;  // not provided by OSG 3.2 GL headers
+#endif
 
 namespace
 {
@@ -60,6 +75,7 @@ namespace
         virtual void drawImplementation(osg::RenderInfo& renderInfo,
                                         const osg::Drawable* drawable) const
         {
+#if OSG_VERSION_GREATER_THAN(3, 3, 2)
             osg::State* state = renderInfo.getState();
             const osg::GLExtensions* ext = state ? state->get<osg::GLExtensions>() : NULL;
             if (ext && ext->glVertexAttribDivisor)
@@ -69,6 +85,17 @@ namespace
             if (ext && ext->glVertexAttribDivisor)
                 for (size_t i = 0; i < _slots.size(); ++i)
                     ext->glVertexAttribDivisor(_slots[i], 0);
+#else
+            // osg::GLExtensions is unavailable in OSG 3.2; resolve the entry point directly.
+            typedef void (GL_APIENTRY *PFNGLVERTEXATTRIBDIVISORPROC)(GLuint index, GLuint divisor);
+            PFNGLVERTEXATTRIBDIVISORPROC divisorFunc = NULL;
+            osg::setGLExtensionFuncPtr(divisorFunc, "glVertexAttribDivisor", "glVertexAttribDivisorARB");
+            if (divisorFunc)
+                for (size_t i = 0; i < _slots.size(); ++i) divisorFunc(_slots[i], 1);
+            drawable->drawImplementation(renderInfo);
+            if (divisorFunc)
+                for (size_t i = 0; i < _slots.size(); ++i) divisorFunc(_slots[i], 0);
+#endif
         }
     protected:
         std::vector<unsigned int> _slots;
@@ -411,7 +438,11 @@ bool GaussianGeometry::finalize(int vOffset, int vCount)
 #if OSG_VERSION_GREATER_THAN(3, 3, 3)
             osg::ShaderStorageBufferObject* ssbo = new osg::ShaderStorageBufferObject; ssbo->setUsage(GL_STATIC_DRAW);
             _coreBuffer->resize(blockSize / sizeof(float), 0.0f); _coreBuffer->setBufferObject(ssbo);
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             ss->setAttributeAndModes(new osg::ShaderStorageBufferBinding(0, _coreBuffer.get(), 0, blockSize));
+#else
+            ss->setAttributeAndModes(new osg::ShaderStorageBufferBinding(0, ssbo, 0, blockSize));
+#endif
 
             if (_coreAttrBuffer.valid())
             {
@@ -419,9 +450,15 @@ bool GaussianGeometry::finalize(int vOffset, int vCount)
                 blockSize = ((blockSize + SSBO_ALIGNMENT - 1) / SSBO_ALIGNMENT) * SSBO_ALIGNMENT;
                 ssbo = new osg::ShaderStorageBufferObject; ssbo->setUsage(GL_STATIC_DRAW);
                 _coreAttrBuffer->resize(blockSize * 3 / sizeof(short), 0); _coreAttrBuffer->setBufferObject(ssbo);
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
                 ss->setAttributeAndModes(new osg::ShaderStorageBufferBinding(1, _coreAttrBuffer.get(), 0, blockSize));
                 ss->setAttributeAndModes(new osg::ShaderStorageBufferBinding(2, _coreAttrBuffer.get(), blockSize, blockSize * 2));
                 ss->setAttributeAndModes(new osg::ShaderStorageBufferBinding(3, _coreAttrBuffer.get(), blockSize * 2, blockSize * 3));
+#else
+                ss->setAttributeAndModes(new osg::ShaderStorageBufferBinding(1, ssbo, 0, blockSize));
+                ss->setAttributeAndModes(new osg::ShaderStorageBufferBinding(2, ssbo, blockSize, blockSize * 2));
+                ss->setAttributeAndModes(new osg::ShaderStorageBufferBinding(3, ssbo, blockSize * 2, blockSize * 3));
+#endif
             }
 #endif
         }
@@ -473,7 +510,11 @@ bool GaussianGeometry::finalize(int vOffset, int vCount)
 #if OSG_VERSION_GREATER_THAN(3, 3, 3)
                 osg::ShaderStorageBufferObject* ssbo = new osg::ShaderStorageBufferObject; ssbo->setUsage(GL_STATIC_DRAW);
                 _shcoefBuffer->resize(blockSize / sizeof(short), 0); _shcoefBuffer->setBufferObject(ssbo);
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
                 ss->setAttributeAndModes(new osg::ShaderStorageBufferBinding(4, _shcoefBuffer.get(), 0, blockSize));
+#else
+                ss->setAttributeAndModes(new osg::ShaderStorageBufferBinding(4, ssbo, 0, blockSize));
+#endif
 #endif
             }
 

@@ -24,6 +24,7 @@
 #include <osg/Program>
 #include <osg/State>
 #include <osg/StateSet>
+#include <osg/UserDataContainer>
 #include <osg/Timer>
 #include <osgDB/FileUtils>
 #include <osgDB/Options>
@@ -175,8 +176,14 @@ public:
             state->setUseVertexAttributeAliasing(true);
         }
         const int slot = osgVerse::Pipeline::getInstancingAttributeSlot(2);
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
         if (slot >= 0 && state->getCurrentVertexArrayState())
             state->getCurrentVertexArrayState()->assignVertexAttribArrayDispatcher(slot + 1);
+#else
+        if (slot >= 0)
+            OSG_WARN << "[FragmentsInstancing] Attribute dispatcher expansion requires OSG 3.6.0+"
+                     << std::endl;
+#endif
     }
 };
 

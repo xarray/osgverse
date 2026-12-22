@@ -257,6 +257,7 @@ namespace osgVerseCtl1
         virtual void drawImplementation(osg::RenderInfo& renderInfo,
                                         const osg::Drawable* drawable) const
         {
+#if OSG_VERSION_GREATER_THAN(3, 3, 2)
             osg::State* state = renderInfo.getState();
             const osg::GLExtensions* ext = state ? state->get<osg::GLExtensions>() : NULL;
             if (ext && ext->glVertexAttribDivisor)
@@ -266,6 +267,16 @@ namespace osgVerseCtl1
             if (ext && ext->glVertexAttribDivisor)
                 for (size_t i = 0; i < _slots.size(); ++i)
                     ext->glVertexAttribDivisor(_slots[i], 0);
+#else
+            typedef void (GL_APIENTRY *PFNGLVERTEXATTRIBDIVISORPROC)(GLuint index, GLuint divisor);
+            PFNGLVERTEXATTRIBDIVISORPROC divisorFunc = NULL;
+            osg::setGLExtensionFuncPtr(divisorFunc, "glVertexAttribDivisor", "glVertexAttribDivisorARB");
+            if (divisorFunc)
+                for (size_t i = 0; i < _slots.size(); ++i) divisorFunc(_slots[i], 1);
+            drawable->drawImplementation(renderInfo);
+            if (divisorFunc)
+                for (size_t i = 0; i < _slots.size(); ++i) divisorFunc(_slots[i], 0);
+#endif
         }
     protected:
         std::vector<unsigned int> _slots;
@@ -1971,7 +1982,9 @@ namespace osgVerseCtl1
                 if (fullBB.valid()) geom->setInitialBound(fullBB);
                 geom->setDrawCallback(s_callback.get());
                 osg::StateSet* ss = geom->getOrCreateStateSet();
+#if OSG_VERSION_GREATER_THAN(3, 3, 6)
                 ss->setDefine("VERSE_INSTANCING");
+#endif
                 ss->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
                 result.push_back(geom);
             }

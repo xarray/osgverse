@@ -894,10 +894,14 @@ struct TwWhaleGeometry : public osg::Geometry
     osg::Object* cloneType() const { return new TwWhaleGeometry(); }
     osg::Object* clone(const osg::CopyOp& op) const { return new TwWhaleGeometry(*this, op); }
     osg::BoundingBox computeBoundingBox() const { return g_w.box; }
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
     osg::BoundingSphere computeBound() const
     {
         return osg::BoundingSphere(g_w.box.center(), g_w.box.radius());
     }
+#else
+    osg::BoundingBox computeBound() const { return g_w.box; }
+#endif
 };
 
 static bool readRigFile(const std::string& path, Centerline& cl, float& snoutZ, float& notchZ,

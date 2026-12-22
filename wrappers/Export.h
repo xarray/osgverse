@@ -16,6 +16,14 @@
 #include <osg/Version>
 #include <string>
 
+// IndirectCommandDrawElements uses the OSG 3.6+ indirect-draw API; its wrapper is only
+// built for those versions, so the static-registration reference must be skipped as well.
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
+#  define USE_SERIALIZER_WRAPPER_INDIRECT() USE_SERIALIZER_WRAPPER(verse_IndirectCommandDrawElements)
+#else
+#  define USE_SERIALIZER_WRAPPER_INDIRECT()
+#endif
+
 /** Declare all osgVerse serializers for static builds. Every wrapper source file registers
     one 'wrapper_serializer_<ClassName>' entry, and referencing it here makes sure the
     corresponding object file is kept by the linker. Add new wrapper classes to this list. */
@@ -26,7 +34,7 @@
     USE_SERIALIZER_WRAPPER(DynamicPointLine) \
     USE_SERIALIZER_WRAPPER(DynamicPolyline) \
     USE_SERIALIZER_WRAPPER(DynamicPolygon) \
-    USE_SERIALIZER_WRAPPER(verse_IndirectCommandDrawElements) \
+    USE_SERIALIZER_WRAPPER_INDIRECT() \
     USE_SERIALIZER_WRAPPER(CSGNode) \
     USE_SERIALIZER_WRAPPER(LightDrawable) \
     USE_SERIALIZER_WRAPPER(LightCullCallback) \

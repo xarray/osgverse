@@ -88,7 +88,7 @@ static bool writeCompressedData(osgDB::OutputStream& os, const osgVerse::MeshOpt
     return false;
 }
 
-#if OSG_VERSION_GREATER_THAN(3, 4, 1)
+#if OSG_VERSION_GREATER_THAN(3, 5, 9)
 REGISTER_OBJECT_WRAPPER(MeshOptGeometry,
                         new osgVerse::MeshOptGeometry,
                         osgVerse::MeshOptGeometry,  // ignore osg::Geometry to NOT serialize vertices and primitives

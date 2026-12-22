@@ -1,5 +1,6 @@
 #include "UnitySceneLoader.h"
 #include "UnityArchive.h"
+#include <osg/Version>
 #include <osg/Array>
 #include <osg/Geode>
 #include <osg/Geometry>
@@ -837,7 +838,14 @@ namespace
                     ao = c[1];
                 }
                 float rough = 1.0f - osg::clampBetween(s, 0.0f, 1.0f);
-                out->setColor(osg::Vec4(ao, rough, osg::clampBetween(m, 0.0f, 1.0f), 1.0f), x, y);
+                osg::Vec4 color(ao, rough, osg::clampBetween(m, 0.0f, 1.0f), 1.0f);
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+                out->setColor(color, x, y);
+#else
+                unsigned char* ptr = out->data(x, y);
+                for (int c = 0; c < 4; ++c)
+                    ptr[c] = (unsigned char)(osg::clampBetween(color[c], 0.0f, 1.0f) * 255.0f);
+#endif
             }
         }
         osg::ref_ptr<osg::Texture2D> tex = new osg::Texture2D(out.get());

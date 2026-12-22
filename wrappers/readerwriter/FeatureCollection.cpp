@@ -1,4 +1,5 @@
 #include <osg/io_utils>
+#include <osg/Version>
 #include <osgDB/ObjectWrapper>
 #include <osgDB/InputStream>
 #include <osgDB/OutputStream>
@@ -13,7 +14,12 @@ static bool readFeatureCollection(osgDB::InputStream& is, FeatureCollection& col
     unsigned int size = is.readSize(); is >> is.BEGIN_BRACKET;
     for (unsigned int i = 0; i < size; ++i)
     {
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
         osg::ref_ptr<Feature> feature = is.readObjectOfType<Feature>();
+#else
+        osg::ref_ptr<osg::Object> obj = is.readObject();
+        osg::ref_ptr<Feature> feature = dynamic_cast<Feature*>(obj.get());
+#endif
         if (feature.valid()) collection.push_back(feature.get());
     }
     is >> is.END_BRACKET;
