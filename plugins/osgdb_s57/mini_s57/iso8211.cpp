@@ -34,6 +34,7 @@
 #include "iso8211.h"
 
 #include <algorithm>
+#include <functional>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -445,32 +446,48 @@ bool Iso8211Reader::parseFieldDefnArea(const uint8_t* p, std::size_t size,
 // Convert the DDR "subfield list" ("*YCOO!XCOO") into SubfieldDefn names.
 // ---------------------------------------------------------------------------
 void Iso8211Reader::buildSubfields(FieldDefn& d) const {
+    // S-57 writes repeating groups as "*A!B"; S-100 writes an optional
+    // fixed prefix followed by "\\*A!B" (e.g. "VCID\\*YCOO!XCOO!ZCOO").
+    // Split into fixed names (before '*') and repeating names (after '*').
     std::string list = d.arrayDescr;
-    // '*' marks a repeating subfield group
+    std::string fixedPart, repeatPart;
     std::size_t star = list.find('*');
-    while (star != std::string::npos) {
+    if (star != std::string::npos) {
         d.repeating = true;
-        list.erase(0, star + 1);
-        star = list.find('*');
+        fixedPart = list.substr(0, star);
+        repeatPart = list.substr(star + 1);
+    } else {
+        fixedPart = list;
     }
-    d.subfields.clear();
-    std::size_t start = 0;
-    while (start <= list.size()) {
-        std::size_t end = list.find('!', start);
-        if (end == std::string::npos) end = list.size();
-        std::string name = list.substr(start, end - start);
-        name = trimRight(name);
-        // strip an optional trailing '&' (older producers used '&' as a
-        // name separator too)
-        if (!name.empty() && name.back() == '&') name.pop_back();
-        if (!name.empty()) {
-            SubfieldDefn sf;
-            sf.name = name;
-            d.subfields.push_back(sf);
+    auto parseNames = [](const std::string& part) {
+        std::vector<std::string> names;
+        std::size_t start = 0;
+        while (start <= part.size()) {
+            std::size_t end = part.find('!', start);
+            if (end == std::string::npos) end = part.size();
+            std::string name = part.substr(start, end - start);
+            // strip separators/escapes ('&' old marker, trailing '\\')
+            while (!name.empty() && (name.back() == '&' || name.back() == '\\' ||
+                                     name.back() == ' ' || name.back() == '\t'))
+                name.pop_back();
+            if (!name.empty()) names.push_back(name);
+            if (end == part.size()) break;
+            start = end + 1;
         }
-        if (end == list.size()) break;
-        start = end + 1;
+        return names;
+    };
+
+    std::vector<std::string> fixedNames = parseNames(fixedPart);
+    std::vector<std::string> repeatNames = parseNames(repeatPart);
+    d.subfields.clear();
+    d.fixedCount = static_cast<int>(fixedNames.size());
+    for (const std::string& name : fixedNames) {
+        SubfieldDefn sf; sf.name = name; d.subfields.push_back(sf);
     }
+    for (const std::string& name : repeatNames) {
+        SubfieldDefn sf; sf.name = name; d.subfields.push_back(sf);
+    }
+    if (repeatNames.empty()) d.repeating = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -480,37 +497,49 @@ void Iso8211Reader::buildSubfields(FieldDefn& d) const {
 bool Iso8211Reader::applyFormats(FieldDefn& d) const {
     std::string c = d.formatControls;
     // strip surrounding parentheses
-    if (c.size() >= 2 && c.front() == '(' && c.back() == ')') {
+    if (c.size() >= 2 && c.front() == '(' && c.back() == ')')
         c = c.substr(1, c.size() - 2);
-    }
 
-    // ---- expand repeat prefixes -------------------------------------------
+    // Expand comma-separated formats: repeat prefixes ("7A", "3b12") and
+    // parenthesised repeat groups used by S-100 ("(3b24)", "(3b12,b11,A)").
     std::vector<std::string> items;
-    std::size_t i = 0;
-    while (i < c.size()) {
-        // read a comma-separated segment honouring nested parentheses
-        std::size_t j = i;
-        int depth = 0;
-        for (; j < c.size(); ++j) {
-            char ch = c[j];
-            if (ch == '(') ++depth;
-            else if (ch == ')' && depth > 0) --depth;
-            else if (ch == ',' && depth == 0) break;
+    std::function<void(const std::string&)> expand = [&](const std::string& text)
+    {
+        std::size_t i = 0;
+        while (i < text.size())
+        {
+            std::size_t j = i;
+            int depth = 0;
+            for (; j < text.size(); ++j)
+            {
+                char ch = text[j];
+                if (ch == '(') ++depth;
+                else if (ch == ')' && depth > 0) --depth;
+                else if (ch == ',' && depth == 0) break;
+            }
+            std::string seg = text.substr(i, j - i);
+            i = (j < text.size()) ? j + 1 : j;
+            // trim
+            std::size_t b = 0, e = seg.size();
+            while (b < e && (seg[b] == ' ' || seg[b] == '\t')) ++b;
+            while (e > b && (seg[e - 1] == ' ' || seg[e - 1] == '\t')) --e;
+            seg = seg.substr(b, e - b);
+            if (seg.empty()) continue;
+            if (seg.front() == '(' && seg.back() == ')')
+            {
+                expand(seg.substr(1, seg.size() - 2));
+                continue;
+            }
+            std::size_t k = 0;
+            while (k < seg.size() && seg[k] >= '0' && seg[k] <= '9') ++k;
+            int repeat = 1;
+            if (k > 0) repeat = scanInt(seg.c_str(), static_cast<int>(k));
+            std::string body = seg.substr(k);
+            if (body.empty()) continue;
+            for (int r = 0; r < repeat; ++r) items.push_back(body);
         }
-        std::string seg = c.substr(i, j - i);
-        i = (j < c.size()) ? j + 1 : j;
-
-        // leading decimal count duplicates the remainder of the segment
-        std::size_t k = 0;
-        while (k < seg.size() && seg[k] >= '0' && seg[k] <= '9') ++k;
-        int repeat = 1;
-        if (k > 0) {
-            repeat = scanInt(seg.c_str(), static_cast<int>(k));
-        }
-        std::string body = seg.substr(k);
-        if (body.empty()) continue;
-        for (int r = 0; r < repeat; ++r) items.push_back(body);
-    }
+    };
+    expand(c);
 
     // ---- assign one format string per subfield ----------------------------
     if (items.size() < d.subfields.size()) {
@@ -577,7 +606,8 @@ bool Iso8211Reader::applyFormats(FieldDefn& d) const {
                             sf.type = SubfieldType::BinaryString;
                             break;
                     }
-                    if (sf.width >= 5) sf.type = SubfieldType::BinaryString;
+                    if (sf.width >= 5 && sf.binary != BinaryFormat::FloatReal)
+                        sf.type = SubfieldType::BinaryString;
                 }
                 break;
             }

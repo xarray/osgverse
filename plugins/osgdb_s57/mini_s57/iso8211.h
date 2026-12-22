@@ -79,7 +79,8 @@ struct FieldDefn {
     int dataStructCode = 0;   // 0=elementary 1=vector 2=array 3=concatenated
     int dataTypeCode = 0;
 
-    bool repeating = false;   // field contains several instances of its subfields
+    bool repeating = false;   // field contains a repeating subfield group
+    int fixedCount = 0;       // number of leading non-repeating subfields
     int fixedWidth = 0;       // total width in bytes when all subfields fixed
 
     std::vector<SubfieldDefn> subfields;

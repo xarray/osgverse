@@ -18,6 +18,7 @@
 #include "mini_s57/iso8211.h"
 #include "mini_s57/s57chart.h"
 #include "mini_s57/s57catalog.h"
+#include "mini_s101/s101chart.h"
 
 namespace osgS57
 {
@@ -1026,6 +1027,398 @@ namespace osgS57
     }
 
     // ---------------------------------------------------------------------------
+    // S-101 (S-100 Part 10a) -> FeatureCollection
+    // ---------------------------------------------------------------------------
+    static std::string s101ClassToS57(const std::string& cls)
+    {
+        static const struct { const char* s101; const char* s57; } map[] = {
+            { "DepthArea", "DEPARE" }, { "DepthContour", "DEPCNT" },
+            { "Sounding", "SOUNDG" }, { "SeabedArea", "SEAARE" },
+            { "LandArea", "LNDARE" }, { "Coastline", "COALNE" },
+            { "ShorelineConstruction", "SLCONS" }, { "DredgedArea", "DRGARE" },
+            { "DumpingGround", "DMPGRD" }, { "Obstruction", "OBSTRN" },
+            { "Wreck", "WRECKS" }, { "UnderwaterAwashRock", "UWTROC" },
+            { "UnderwaterRock", "UWTROC" }, { "DataCoverage", "M_COVR" },
+            { "NavigationalSystemOfMarks", "M_NSYS" }, { "QualityOfData", "M_QUAL" },
+            { "BuiltUpArea", "BUAARE" }, { "AnchorageArea", "ACHARE" },
+            { "Fairway", "FAIRWY" }, { "RestrictedArea", "RESARE" },
+            { "CautionArea", "CTNARE" }, { "PilotBoardingPlace", "PILBOP" },
+            { "MagneticVariation", "MAGVAR" }, { "TidalStreamFloodEbb", "TS_FEB" },
+            { "RadarTransponderBeacon", "RTPBCN" }, { "Landmark", "LNDMRK" },
+            { "LateralBuoy", "BOYLAT" }, { "CardinalBuoy", "BOYCAR" },
+            { "IsolatedDangerBuoy", "BOYISD" }, { "SafeWaterBuoy", "BOYSAW" },
+            { "SpecialPurposeBuoy", "BOYSPP" }, { "LateralBeacon", "BCNLAT" },
+            { "CardinalBeacon", "BCNCAR" }, { "IsolatedDangerBeacon", "BCNISD" },
+            { "SafeWaterBeacon", "BCNSAW" }, { "SpecialPurposeBeacon", "BCNSPP" },
+            { "Berth", "BERTHS" }, { "DistanceMark", "DISMAR" },
+            { "FoulArea", "FOULAR" }, { "CableArea", "CBLARE" },
+            { "PipelineArea", "PIPARE" }, { "Bridge", "BRIDGE" },
+            { "Canal", "CANALS" }, { "CanalBank", "CANBNK" },
+            { "Road", "ROADWY" }, { "Runway", "RUNWAY" },
+            { "Lighthouse", "LNDMRK" }, { "Topmark", "TOPMAR" },
+            { "RadioCallingInPoint", "COMARE" }, { "BuoySpecialPurpose", "BOYSPP" },
+            { "LightAllAround", "LIGHTS" }, { "LightSectored", "LIGHTS" },
+        };
+        for (const auto& e : map)
+            if (cls == e.s101) return e.s57;
+        if (cls.compare(0, 5, "Light") == 0) return "LIGHTS";
+        return cls;
+    }
+
+    static std::string s101AttrAlias(const std::string& name)
+    {
+        static const struct { const char* s101; const char* s57; } map[] = {
+            { "scaleMinimum", "SCAMIN" },
+            { "depthRangeMinimumValue", "DRVAL1" },
+            { "depthRangeMaximumValue", "DRVAL2" },
+            { "valueOfSounding", "VALSOU" },
+            { "valueOfDepthContour", "VALDCO" },
+            { "valueOfNominalRange", "VALNMR" },
+            { "colour", "COLOUR" },
+            { "featureName.name", "OBJNAM" },
+            { "information.text", "INFORM" },
+            { "verticalClearance", "VERCLR" },
+            { "height", "HEIGHT" },
+            { "scaleMaximum", "SCAMAX" },
+            { "text", "INFORM" },
+        };
+        for (const auto& e : map)
+            if (name == e.s101) return e.s57;
+        return name;
+    }
+
+    static osgVerse::FeatureCollection* assembleS101Chart(
+        const osgS101::Dataset& ds, bool degreesOut, double displayScale = 0.0)
+    {
+        if (!ds.loaded || ds.features.empty()) return NULL;
+
+        Projection pr;
+        if (ds.haveGeo) pr.set(ds.lonMin, ds.latMin, ds.lonMax, ds.latMax);
+        pr.degreesOut = degreesOut;
+        pr.datum.identity = true; pr.datum.known = true;   // S-101 coordinates are WGS-84
+
+        osgVerse::FeatureCollection* collection = new osgVerse::FeatureCollection;
+        collection->setUserValue("CRS", std::string(degreesOut ?
+            "WGS84 (EPSG:4326, degrees)" : "LocalTangentPlane (metres)"));
+        collection->setUserValue("HorizontalDatum", 2.0);
+        collection->setUserValue("S101", 1.0);
+        collection->setUserValue("ProductSpec", ds.productSpec);
+        collection->setUserValue("DatasetName", ds.name);
+        collection->setUserValue("Edition", ds.edition);
+        if (ds.haveGeo)
+        {
+            collection->setUserValue("LonMin", ds.lonMin);
+            collection->setUserValue("LonMax", ds.lonMax);
+            collection->setUserValue("LatMin", ds.latMin);
+            collection->setUserValue("LatMax", ds.latMax);
+        }
+
+        static const osg::Vec4 palette[] = {
+            {0.70f, 0.85f, 0.95f, 1.0f}, {0.95f, 0.75f, 0.55f, 1.0f},
+            {0.75f, 0.90f, 0.70f, 1.0f}, {0.90f, 0.80f, 0.70f, 1.0f},
+            {0.75f, 0.75f, 0.95f, 1.0f}, {0.95f, 0.90f, 0.60f, 1.0f},
+            {0.80f, 0.70f, 0.90f, 1.0f}, {0.70f, 0.90f, 0.90f, 1.0f}
+        };
+
+        for (const osgS101::FeatureRec& fr : ds.features)
+        {
+            if (fr.ruin == 2) continue;
+
+            // Flatten nested attributes using PAIX (1-based parent index in ATTR).
+            std::vector<std::pair<std::string, std::string> > flat;
+            flat.reserve(fr.attrs.size());
+            for (std::size_t ai = 0; ai < fr.attrs.size(); ++ai)
+            {
+                const osgS101::Attribute& a = fr.attrs[ai];
+                std::vector<std::string> chain;
+                int p = a.paix; int guard = 0;
+                while (p > 0 && p <= static_cast<int>(fr.attrs.size()) && guard++ < 16)
+                {
+                    const osgS101::Attribute& par = fr.attrs[p - 1];
+                    chain.push_back(par.name);
+                    p = par.paix;
+                }
+                std::reverse(chain.begin(), chain.end());
+                std::string name;
+                for (const std::string& c : chain) name += c + ".";
+                name += a.name;
+                if (!a.value.empty()) flat.push_back(std::make_pair(name, a.value));
+            }
+
+            // Optional SCAMIN filtering: S-101 scaleMinimum is the counterpart.
+            if (displayScale > 0.0)
+            {
+                bool skip = false;
+                for (const auto& kv : flat)
+                {
+                    if (kv.first != "scaleMinimum") continue;
+                    double scamin = 0.0;
+                    if (S57::attributeAsDouble(kv.second, scamin) &&
+                        scamin > 0.0 && displayScale > scamin) { skip = true; break; }
+                }
+                if (skip) continue;
+            }
+
+            std::string s57acr = s101ClassToS57(fr.className);
+            osg::Vec4 color = palette[static_cast<unsigned int>(fr.nftc) % 8];
+            bool isMeta = (s57acr.size() > 2 && s57acr[0] == 'M' && s57acr[1] == '_');
+
+            auto fillMeta = [&](osgVerse::Feature* ft, int prim)
+            {
+                ft->setName(s57acr + "_" + std::to_string(fr.rcid));
+                setFeatureColor(ft, color);
+                ft->setUserValue("ObjectClass", fr.className);
+                ft->setUserValue("ObjectAcronym", s57acr);
+                ft->setUserValue("ObjectCode", (double)fr.nftc);
+                ft->setUserValue("RCID", (double)fr.rcid);
+                ft->setUserValue("Primitive", (double)prim);
+                ft->setUserValue("S101Class", fr.className);
+                if (isMeta) ft->setUserValue("IsMetaObject", 1.0);
+                for (const auto& kv : flat)
+                {
+                    std::string alias = s101AttrAlias(kv.first);
+                    double dv = 0.0;
+                    bool numeric = S57::attributeAsDouble(kv.second, dv);
+                    if (numeric)
+                    {
+                        ft->setUserValue(kv.first, dv);
+                        if (alias != kv.first) ft->setUserValue(alias, dv);
+                        if (alias == "DRVAL1" || alias == "DRVAL2" || alias == "VALSOU" ||
+                            alias == "VALDCO" || alias == "VERCLR" || alias == "HEIGHT")
+                        {
+                            ft->setUserValue(alias + "_m", dv);
+                            if (kv.first != alias) ft->setUserValue(kv.first + "_m", dv);
+                        }
+                    }
+                    else
+                    {
+                        ft->setUserValue(kv.first, kv.second);
+                        if (alias != kv.first) ft->setUserValue(alias, kv.second);
+                    }
+                }
+            };
+
+            std::vector<const osgS101::SpatialRef*> pointRefs, multiRefs, lineRefs, surfRefs;
+            for (const osgS101::SpatialRef& sp : fr.spas)
+            {
+                switch (sp.kind)
+                {
+                    case 110: pointRefs.push_back(&sp); break;
+                    case 115: multiRefs.push_back(&sp); break;
+                    case 120: case 125: lineRefs.push_back(&sp); break;
+                    case 130: surfRefs.push_back(&sp); break;
+                    default: break;
+                }
+            }
+            if (fr.spas.empty()) continue;
+            int prim = !surfRefs.empty() ? 3 : (!lineRefs.empty() ? 2 : 1);
+
+            // ---- points (110) ------------------------------------------------
+            if (!pointRefs.empty())
+            {
+                osgVerse::Feature* pf = new osgVerse::Feature;
+                fillMeta(pf, prim); pf->setType(GL_POINTS);
+                bool made = false;
+                for (const osgS101::SpatialRef* sp : pointRefs)
+                {
+                    std::map<unsigned int, osgS101::PointRec>::const_iterator it =
+                        ds.points.find(sp->rcid);
+                    if (it == ds.points.end()) continue;
+                    const osgS101::Point& p = it->second.pt;
+                    pf->addPoint(pr.toXY(S57::ChartPoint{ p.lon, p.lat, 0.0, false, true }));
+                    made = true;
+                }
+                if (made) collection->push_back(pf); else pf->unref();
+            }
+
+            // ---- multipoints / soundings (115) -------------------------------
+            if (!multiRefs.empty())
+            {
+                osgVerse::Feature* pf = new osgVerse::Feature;
+                fillMeta(pf, prim); pf->setType(GL_POINTS);
+                bool made = false; int depthCount = 0;
+                double dmin = 1e30, dmax = -1e30;
+                for (const osgS101::SpatialRef* sp : multiRefs)
+                {
+                    std::map<unsigned int, osgS101::MultiRec>::const_iterator it =
+                        ds.multis.find(sp->rcid);
+                    if (it == ds.multis.end()) continue;
+                    for (const osgS101::Point& p : it->second.points)
+                    {
+                        S57::ChartPoint cp; cp.lon = p.lon; cp.lat = p.lat; cp.valid = true;
+                        osg::Vec3 v = pr.toXY(cp);
+                        double depthM = p.depth;   // S-101 ZCOO: positive below datum
+                        if (p.hasDepth)
+                        {
+                            v.z() = static_cast<float>(-depthM);
+                            depthCount++;
+                            if (depthM < dmin) dmin = depthM;
+                            if (depthM > dmax) dmax = depthM;
+                        }
+                        pf->addPoint(v); made = true;
+                    }
+                }
+                if (depthCount > 0)
+                {
+                    pf->setUserValue("HasDepth", (double)depthCount);
+                    if (depthCount == 1) pf->setUserValue("Depth_m", dmax);
+                    else { pf->setUserValue("DepthMin_m", dmin); pf->setUserValue("DepthMax_m", dmax); }
+                }
+                if (made) collection->push_back(pf); else pf->unref();
+            }
+
+            // ---- lines (curves 120 / composite curves 125) -------------------
+            if (!lineRefs.empty())
+            {
+                std::vector<osg::Vec3> chain;
+                auto flushLine = [&]()
+                {
+                    if (chain.size() >= 2)
+                    {
+                        osgVerse::Feature* cf = new osgVerse::Feature;
+                        fillMeta(cf, prim); cf->setType(GL_LINE_STRIP);
+                        osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array;
+                        va->insert(va->end(), chain.begin(), chain.end());
+                        cf->addPoints(va.get()); collection->push_back(cf);
+                    }
+                    chain.clear();
+                };
+                auto samePt = [](const osg::Vec3& a, const osg::Vec3& b)
+                { osg::Vec3 d = a - b; return d.length2() < 1e-4f; };
+
+                for (const osgS101::SpatialRef* sp : lineRefs)
+                {
+                    if (sp->mask == 1) continue;   // masked edge not stroked
+                    std::vector<osgS101::Point> pts;
+                    if (sp->kind == 120)
+                    {
+                        std::map<unsigned int, osgS101::CurveRec>::const_iterator it =
+                            ds.curves.find(sp->rcid);
+                        if (it == ds.curves.end()) continue;
+                        pts = osgS101::curvePoints(ds, it->second);
+                        if (sp->ornt == 2) std::reverse(pts.begin(), pts.end());
+                    }
+                    else
+                    {
+                        std::map<unsigned int, osgS101::CompositeRec>::const_iterator it =
+                            ds.composites.find(sp->rcid);
+                        if (it == ds.composites.end()) continue;
+                        pts = osgS101::compositePoints(ds, it->second, sp->ornt);
+                    }
+                    if (pts.empty()) continue;
+                    std::vector<osg::Vec3> seg;
+                    for (const osgS101::Point& p : pts)
+                    {
+                        S57::ChartPoint cp; cp.lon = p.lon; cp.lat = p.lat; cp.valid = true;
+                        seg.push_back(pr.toXY(cp));
+                    }
+                    if (chain.empty()) chain = seg;
+                    else if (samePt(chain.back(), seg.front()))
+                        chain.insert(chain.end(), seg.begin() + 1, seg.end());
+                    else if (samePt(chain.back(), seg.back()))
+                        chain.insert(chain.end(), seg.rbegin() + 1, seg.rend());
+                    else { flushLine(); chain = seg; }
+                }
+                flushLine();
+            }
+
+            // ---- areas (surfaces 130) ---------------------------------------
+            if (!surfRefs.empty())
+            {
+                struct S101Ring
+                {
+                    std::vector<osg::Vec3> pts;
+                    double area = 0.0;
+                    int usag = 1, depth = 0;
+                    bool hole = false;
+                };
+                std::vector<S101Ring> closed;
+                std::vector<osgS101::Ring> open;
+
+                for (const osgS101::SpatialRef* sp : surfRefs)
+                {
+                    std::map<unsigned int, osgS101::SurfaceRec>::const_iterator it =
+                        ds.surfaces.find(sp->rcid);
+                    if (it == ds.surfaces.end()) continue;
+                    std::vector<osgS101::Ring> rings = osgS101::surfaceRings(ds, it->second);
+                    for (const osgS101::Ring& rr : rings)
+                    {
+                        if (!rr.closed || rr.pts.size() < 3)
+                        {
+                            if (rr.usag != 3) open.push_back(rr);   // data-limit ring not drawn
+                            continue;
+                        }
+                        S101Ring rd; rd.usag = rr.usag;
+                        for (const osgS101::Point& p : rr.pts)
+                        {
+                            S57::ChartPoint cp; cp.lon = p.lon; cp.lat = p.lat; cp.valid = true;
+                            rd.pts.push_back(pr.toXY(cp));
+                        }
+                        if (rd.pts.size() > 2 && rd.pts.front() == rd.pts.back()) rd.pts.pop_back();
+                        if (rd.pts.size() < 3) continue;
+                        rd.area = ringArea(rd.pts);
+                        closed.push_back(rd);
+                    }
+                }
+
+                for (std::size_t i = 0; i < closed.size(); ++i)
+                {
+                    const osg::Vec3& p = closed[i].pts[0];
+                    for (std::size_t j = 0; j < closed.size(); ++j)
+                    {
+                        if (i == j) continue;
+                        if (pointInRing(osg::Vec2(p.x(), p.y()), closed[j].pts)) closed[i].depth++;
+                    }
+                    bool hole = (closed[i].depth % 2 == 1);
+                    if (closed[i].usag == 1 || closed[i].usag == 3) hole = false;
+                    else if (closed[i].usag == 2) hole = true;
+                    closed[i].hole = hole;
+                }
+                std::vector<std::vector<std::size_t> > owned(closed.size());
+                for (std::size_t h = 0; h < closed.size(); ++h)
+                {
+                    if (!closed[h].hole) continue;
+                    const osg::Vec3& p = closed[h].pts[0];
+                    int best = -1; double bestArea = 1e300;
+                    for (std::size_t o = 0; o < closed.size(); ++o)
+                    {
+                        if (closed[o].hole || o == h) continue;
+                        if (!pointInRing(osg::Vec2(p.x(), p.y()), closed[o].pts)) continue;
+                        if (fabs(closed[o].area) < bestArea)
+                        { bestArea = fabs(closed[o].area); best = static_cast<int>(o); }
+                    }
+                    if (best >= 0) owned[best].push_back(h);
+                    else closed[h].hole = false;
+                }
+                for (std::size_t o = 0; o < closed.size(); ++o)
+                {
+                    if (closed[o].hole) continue;
+                    osgVerse::Feature* area = new osgVerse::Feature;
+                    fillMeta(area, prim); area->setType(GL_POLYGON);
+                    area->addPoints(toVec3Array(closed[o].pts));
+                    for (std::size_t h : owned[o]) area->addPoints(toVec3Array(closed[h].pts));
+                    area->setUserValue("ExteriorRings", 1.0);
+                    area->setUserValue("InteriorRings", (double)owned[o].size());
+                    collection->push_back(area);
+                }
+                for (const osgS101::Ring& rr : open)
+                {
+                    osgVerse::Feature* lf = new osgVerse::Feature;
+                    fillMeta(lf, prim); lf->setType(GL_LINE_STRIP);
+                    osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array;
+                    for (const osgS101::Point& p : rr.pts)
+                    {
+                        S57::ChartPoint cp; cp.lon = p.lon; cp.lat = p.lat; cp.valid = true;
+                        va->push_back(pr.toXY(cp));
+                    }
+                    lf->addPoints(va.get()); collection->push_back(lf);
+                }
+            }
+        }
+        return collection;
+    }
+
+    // ---------------------------------------------------------------------------
     // P1: update cells (.001 .002 ...).  Per S-57 Appendix 2 an update record
     // carries a RUIN subfield in its VRID/FRID field:
     //     1 = insert (new record), 2 = delete (key-only record), 3 = modify
@@ -1477,6 +1870,23 @@ public:
                                              enc, displayScale);
     }
 
+    static osg::ref_ptr<osgVerse::FeatureCollection> loadAnyCollection(
+        const osgS57::I8211::Iso8211Reader& rdr, const Options* options,
+        bool forceDegreesOut = false)
+    {
+        if (osgS101::isS101Dataset(rdr))
+        {
+            std::string crs = options ? options->getPluginStringData("OutputCRS") : "";
+            std::string scaleStr = options ? options->getPluginStringData("DisplayScale") : "";
+            double displayScale = scaleStr.empty() ? 0.0 : atof(scaleStr.c_str());
+            bool degreesOut = forceDegreesOut ||
+                (crs == "WGS84" || crs == "wgs84" || crs == "EPSG:4326");
+            osgS101::Dataset ds = osgS101::parse(rdr);
+            return osgS57::assembleS101Chart(ds, degreesOut, displayScale);
+        }
+        return loadCollection(rdr, options, forceDegreesOut);
+    }
+
     virtual ReadResult readObject(const std::string& path, const Options* options) const
     {
         std::string ext; std::string fileName = getRealFileName(path, ext);
@@ -1536,7 +1946,7 @@ public:
             return ReadResult::ERROR_IN_READING_FILE;
         }
 
-        osg::ref_ptr<osgVerse::FeatureCollection> collection = loadCollection(rdr, options);
+        osg::ref_ptr<osgVerse::FeatureCollection> collection = loadAnyCollection(rdr, options);
         if (!collection) return ReadResult::ERROR_IN_READING_FILE;
         return collection.get();
     }
@@ -1556,7 +1966,7 @@ public:
         }
 
         bool wantEcef = osgVerse::isFeatureECEFOption(options);
-        osg::ref_ptr<osgVerse::FeatureCollection> collection = loadCollection(rdr, options, wantEcef);
+        osg::ref_ptr<osgVerse::FeatureCollection> collection = loadAnyCollection(rdr, options, wantEcef);
         if (!collection) return ReadResult::ERROR_IN_READING_FILE;
 
         osg::ref_ptr<osg::Geode> geode = new osg::Geode; osg::ref_ptr<osg::Geometry> geom;
@@ -1636,7 +2046,7 @@ public:
             static_cast<Options*>(options->clone(osg::CopyOp::SHALLOW_COPY)) : new Options;
         imgOptions->setPluginStringData("OutputCRS", "Local");
 
-        osg::ref_ptr<osgVerse::FeatureCollection> fc = loadCollection(rdr, imgOptions.get());
+        osg::ref_ptr<osgVerse::FeatureCollection> fc = loadAnyCollection(rdr, imgOptions.get());
         if (!fc) return ReadResult::ERROR_IN_READING_FILE;
 
         std::string wStr = options ? options->getPluginStringData("ImageWidth") : "512";

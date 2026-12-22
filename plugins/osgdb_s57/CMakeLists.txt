@@ -5,6 +5,7 @@ SET(LIBRARY_FILES
     mini_s57/s57catalog.cpp mini_s57/s57catalog.h mini_s57/s57catalog_tables.inc
     mini_s57/s57attr_meta.inc
     mini_s57/iso8211.cpp mini_s57/iso8211.h
+    mini_s101/s101chart.cpp mini_s101/s101chart.h
 )
 
 SET_PROPERTY(GLOBAL APPEND PROPERTY VERSE_PLUGIN_LIBRARIES "${LIB_NAME}")
