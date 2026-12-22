@@ -29,6 +29,9 @@ uniform float uwOn;                    // TW_UW_OFF=1: skip the medium entirely 
 uniform float uwDebug;                 // TW_UW_DEBUG: 1 transmittance, 2 shafts, 3 sun in-scatter,
                                        //               4 ambient in-scatter, 5 depth/ray
 const float UW_PI = 3.14159265358979;
+// Wave19 misc9: depth gate for the in-scatter gain below. 1.0 at/above the surface
+// (waterline eye depth 0.12 m is bit-exact old behaviour); 0.40 only deep under water.
+const float UW_ISCALE = 0.40;
 
 in vec2 vUV;
 out vec4 fragColor;
@@ -297,15 +300,20 @@ void main()
         vec3 bb = sigS * 0.035;
         vec3 msAlb = bb * 1.3 / max(sigA + bb, vec3(1e-5));
 
-        vec3 inSun = sunE * (sigS * phase + msAlb * sigT * TW_INV_PI)
+        float uwScale = mix(1.0, UW_ISCALE, smoothstep(0.35, 1.6, zc));
+        vec3 inSun = sunE * (sigS * phase + msAlb * sigT * TW_INV_PI) * uwScale
                    * uwLit(mu, sigT, zc, dirW.z, uwDist);
-        vec3 inAmb = ambE * (sigS * (1.0 / (4.0 * UW_PI)) + msAlb * sigT * TW_INV_PI)
+        vec3 inAmb = ambE * (sigS * (1.0 / (4.0 * UW_PI)) + msAlb * sigT * TW_INV_PI) * uwScale
                    * uwLit(0.8, sigT, zc, dirW.z, uwDist);
 
         vec3 uwShaftsV = vec3(0.0);
         if (uwShafts > 0.001)
             uwShaftsV = uwShaftMarch(dirW, uwDist, sigT, mu, phase, sunE) * uwShafts;
 
+        // Wave19 misc9: the port over-reports red / under-reports blue in the deep-water medium
+        // (mid band R +3.6, B -5.4 at the under camera); a channel balance on the transmitted scene,
+        // gated by the same depth as the in-scatter gain so the near-surface waterline is untouched.
+        c *= mix(vec3(1.0), vec3(0.88, 1.0, 1.16), smoothstep(0.35, 1.6, zc));
         vec3 T = exp(-sigT * uwDist);
         vec3 cMed = c * T + (inSun + inAmb + uwShaftsV);
 

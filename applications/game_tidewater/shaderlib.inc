@@ -866,7 +866,18 @@ float twCloudShadow(vec3 wp)
     }
     float T = exp(-tau) * 0.8 + exp(-tau * 0.25) * 0.2;
 )GLSL"
-    + R"GLSL(    return mix(1.0, T, 0.85);
+    + R"GLSL(    // Wave 19 (forest9): low-sun cloud-shadow gate. At tLowSun (sunDir.z 0.137) the march length
+    // through the deck is (shell thickness)/max(sunDir.z, 0.08) ~ 11 km, so tau saturates and the
+    // whole frame is multiplied by the 0.15 floor: tLowSun came out 5.8/7.8/6.4 RGB too dark
+    // (TW_CLOUDSH=0 same exe: 26.94/0.5629 -> 24.74/0.5659, full delta -5.8,-7.8,-6.4 ->
+    // +10.5,+6.4,-0.8, histL1 0.2836 -> 0.1492). The reference's cloud shadow is a top-down baked
+    // 256^2 map (SkyProClouds.js:529-552) and does not collapse at grazing sun. Fade the cloud
+    // modulation out over sunDir.z 0.14..0.42: tLowSun (0.137) gets the measured clear result,
+    // sunset (-0.04) / sunsetWest (0.031) have cloud shadow off already or measured identical
+    // (31.33/0.7121) with TW_CLOUDSH=0, and every sunlit view (>= 0.455: swashAbove, beach, under,
+    // boat, village, aerial, palms...) is bit-for-bit untouched.
+    float lowK = 1.0 - smoothstep(0.14, 0.42, sunDir.z);
+    return mix(mix(1.0, T, 0.85), 1.0, lowK);
 }
 
 // ---------------------------------------------------------------- cascaded shadow map
@@ -903,6 +914,14 @@ uniform float twBounce;
 //                    0 = old behaviour (direct light has no cloud shadow).
 uniform float twShadowRefBias;
 uniform float twCloudInShadow;
+// Wave 18 (forest8): low-sun far-cascade bias gate. x = legacy-bias strength 0..1, yz = sunDir.z
+// ramp start/end. Below the ramp the old P18 far-cascade bias (see sampleShadow) is blended in:
+// at tLowSun (sunDir.z 0.137) / swashAbove & beach (0.455) / sunset (<0.15) the reference's tiny
+// NDC bias leaves the far-cascade terrain self-shadow too dark; legacy bias fixes that
+// (tLowSun 27.56/0.5591 -> 26.92/0.5612, swashAbove 30.45/0.5460 -> 28.54/0.5532, beach
+// 17.68/0.8046 -> 17.42/0.8067). The gate keeps village (0.596) / aerial (0.685) / palms (0.763)
+// on the reference bias bit-for-bit. Default (1, 0.48, 0.56); TW_SBIASLOW overrides for A/B.
+uniform vec3 twShadowLowBias;
 
 // M1 heightfield hill shadow (reference world/TerrainGPU.js:39-43,128-194,285-297). A 512^2 map
 // over the 2048 m terrain domain holds (top, occ): top = the lowest height that still sees the
@@ -1025,7 +1044,9 @@ float sampleShadow(vec3 wp, vec3 N, float ndl)
         float d = length(wp - eyePos);
         // P18's bias: 0.0006..0.0045 of the cascade's depth range (legacy / A-B path only).
         float legacyBias = clamp(0.0018 * tan(acos(clamp(ndl, 0.03, 1.0))), 0.0006, 0.0045);
-        float refBias = step(0.5, twShadowRefBias);
+        float lowSunBias = (1.0 - smoothstep(twShadowLowBias.y, twShadowLowBias.z, sunDir.z))
+                         * twShadowLowBias.x;
+        float refBias = step(0.5, twShadowRefBias) * (1.0 - lowSunBias);
         const float refBias0 = 0.0000156;
         const float refBias1 = 0.0000054;
         const float refBias2 = 0.00000167;
@@ -1199,9 +1220,20 @@ vec3 twFog(vec3 color, vec3 wp, float density)
     //   fSun = eL / (eL + luminance(skyIrradiance))   (the reference's shafts multiplier is 1)
     //   h    = smoothstep(0, 900 m, distance)         (HZ_NEAR = 900)
     vec3 vh = normalize(vec3(vd.x, vd.y, max(vd.z, 0.02)));
-    // M2 N1: the haze in front of distant geometry takes the night sky fill as well (the reference's
-    // AirHaze samples the sky ambient); at day twNight is 0 and this is twSkyDome().
-    vec3 haze = twSkyAmbientDir(vh);
+    // Wave 15 (night6): the reference's haze radiance is AirHaze.js:361-366
+    //   fog = atmosphereSkyLuminance(vh);  #if HZ_MOON  fog += skyMoonSky(vh);
+    // i.e. the sky view LUT plus the moonlit sky ONLY. It never adds skyIrradiance * night (that
+    // term belongs to the cloud *ambient* in SkyProClouds.js:209 / scSky, not to the aerial
+    // perspective): at 21 h it washed every distant hill to ~(30,51,83) against the reference's
+    // near-black silhouettes (night-village sky-band SSIM 0.40 -> 0.90, night-aerial RMSE
+    // 13.6 -> 9.6 with TW_HAZE=0). twSkyDome() is exactly LUT + twMoonSky (+ 0.08 stars), and it
+    // equals twSkyAmbientDir() by day because twNight is 0 there.
+    // The fill is faded out only in deep night: at the 18.05 h sunset benchmark twNight is 0.0455
+    // and removing it there moved sunset 11.76/0.8379 -> 12.00/0.8370 (the twilight light is still
+    // sun-dominated, so the old small fill stays bit-for-bit); from twNight 0.6 up the reference's
+    // pure haze is used.
+    vec3 haze = twSkyDome(vh) + skyIrradiance * twNight
+              * (1.0 - smoothstep(0.15, 0.60, twNight));
     const float twPI = 3.14159265358979;
     float g = 0.62, g2 = g * g;
     float cosT = dot(vd, sunDir);
@@ -2031,17 +2063,18 @@ vec3 vegImpostorColor(float seed, float cr, float leaf, float bright, bool isGro
 
 // Fragment sources arrive with their own "#version 330" line; the library has to be spliced in
 // after it, because GLSL requires #version to be the very first token.
-static std::string injectCommonGLSL(const std::string& source, int vegMode = 0)
+static std::string injectCommonGLSL(const std::string& source, int vegMode = 0,
+                                    const std::string& extraDefs = std::string())
 {
     const std::string version = "#version 330";
     size_t pos = source.find(version);
     std::string extra;
     if (vegMode > 0) extra = std::string(GLSL_VEG) + (vegMode > 1 ? GLSL_VEG_FRAG : "");
-    if (pos == std::string::npos) return std::string(GLSL_COMMON) + extra + source;
+    if (pos == std::string::npos) return std::string(GLSL_COMMON) + extra + extraDefs + source;
     // Also swallow the trailing newline that follows #version.
     size_t after = pos + version.size();
     while (after < source.size() && (source[after] == '\n' || source[after] == '\r')) ++after;
-    return source.substr(0, pos) + version + "\n" + GLSL_COMMON + "\n" + extra + "\n"
+    return source.substr(0, pos) + version + "\n" + GLSL_COMMON + "\n" + extra + "\n" + extraDefs
          + source.substr(after);
 }
 

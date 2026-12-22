@@ -607,15 +607,29 @@ static osg::Node* build()
     // the reference has exactly one palm (72.0, -92.7, behind the start camera).
 
     Tiles palmTiles;
-    for (size_t i = 0; i < twVegData::recs[twVegData::PALM].size(); ++i)
+    // forest8 diagnostic only: layer isolation for same-exe A/B (never set in normal runs).
+    const char* vpEnv = std::getenv("TW_VEGPALM");
+    const bool noPalm = vpEnv && vpEnv[0] == '0';
+    const char* vyEnv = std::getenv("TW_VEGYOUNG");
+    const bool noYoung = vyEnv && vyEnv[0] == '0';
+    // Reference Vegetation.js: young palms are understory -> castShadow:false. The shipped port
+    // put them in the same tile mesh as the palms and therefore in the palm alpha-shadow twins.
+    // TW_YOUNGNOSHADOW=1 separates them (A/B; default off keeps the old behaviour).
+    const char* ynsEnv = std::getenv("TW_YOUNGNOSHADOW");
+    const bool youngNoShadow = ynsEnv && ynsEnv[0] == '1';
+    Tiles youngTiles;
+    Tiles& youngDst = youngNoShadow ? youngTiles : palmTiles;
+    for (size_t i = 0; i < twVegData::recs[twVegData::PALM].size() && !noPalm; ++i)
         buildPalm(twVegData::recs[twVegData::PALM][i], palmTiles);
-    for (size_t i = 0; i < twVegData::recs[twVegData::YOUNG].size(); ++i)
-        buildYoungPalm(twVegData::recs[twVegData::YOUNG][i], palmTiles);
+    for (size_t i = 0; i < twVegData::recs[twVegData::YOUNG].size() && !noPalm && !noYoung; ++i)
+        buildYoungPalm(twVegData::recs[twVegData::YOUNG][i], youngDst);
     // M1 Wave 5: reference broadleaf geometry (real pseudostems / petioles / blades / bracts /
     // flowers, tears + slits cut in palm.frag, BROAD_FADE 85-105 / BANANA_FADE 100-120).
     // TW_BROADLEAF=0 restores the old broad-leaf strips (material id 2) for an A/B.
     const char* blEnv = std::getenv("TW_BROADLEAF");
-    const bool refBroad = !(blEnv && blEnv[0] == '0');
+    const char* vbEnv = std::getenv("TW_VEGBROAD");
+    const bool noBroad = vbEnv && vbEnv[0] == '0';
+    const bool refBroad = !(blEnv && blEnv[0] == '0') && !noBroad;
     if (refBroad)
     {
         twBroad::Stats bst = twBroad::buildAll(palmTiles);
@@ -627,7 +641,7 @@ static osg::Node* build()
                    << " built (near query 130/115 m; fades 100-120 / 85-105 m), "
                    << bst.verts << " verts, " << bst.tris << " tris (reference builders)" << std::endl;
     }
-    else
+    else if (!noBroad)
     {
         for (size_t i = 0; i < twVegData::recs[twVegData::BANANA].size(); ++i)
             buildBroadleaf(twVegData::recs[twVegData::BANANA][i], palmTiles, 1.90f, 12);
@@ -652,7 +666,7 @@ static osg::Node* build()
     const bool bill = tw_tune::g_v.billboards;
     const bool wantFar = !(pfEnv && pfEnv[0] == '0') && !bill;
     Tiles farTiles;
-    if (wantFar)
+    if (wantFar && !noPalm)
         for (size_t i = 0; i < twVegData::recs[twVegData::PALM].size(); ++i)
             twBroad::buildPalmFar(twVegData::recs[twVegData::PALM][i], farTiles);
 
@@ -710,6 +724,22 @@ static osg::Node* build()
     if (g_palmShadow.valid())
         OSG_NOTICE << "[Tidewater] Palm shadow casters: " << g_palmShadow->getNumChildren()
                    << " tiles (alpha-cutout twin of Vegetation)" << std::endl;
+
+    // Young palms separated out of the shadow twins (receiver-only, same palm material).
+    if (youngNoShadow && palmSS.valid())
+    {
+        for (std::map<long long, MeshBuilder*>::iterator it = youngTiles.map.begin();
+             it != youngTiles.map.end(); ++it)
+        {
+            osg::Geometry* geom = it->second->finish();
+            if (!geom) continue;
+            osg::ref_ptr<osg::Geode> geode = new osg::Geode;
+            geode->setName("Tidewater_YoungPalms");
+            geode->addDrawable(geom);
+            geode->setStateSet(palmSS.get());
+            group->addChild(geode.get());
+        }
+    }
 
     // Far palm LOD: same material/state as the near mesh (the shader tells near from far by the
     // material id), no shadow twin (reference palm far has castShadow off).

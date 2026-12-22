@@ -2398,7 +2398,14 @@ static void buildPebbleField()
     g_pfb.geo = new osg::Geometry;
     g_pfb.geo->setName("Tidewater_PebbleField_geo");
     g_pfb.geo->setUseDisplayList(false);
-    g_pfb.geo->setUseVertexBufferObjects(true);
+    // Wave 15 GL_OUT_OF_MEMORY fix: this is the only geometry in the app that combined a DYNAMIC
+    // vertex/index array with vertex-buffer objects. Every draw of it -- 4 per --shot frame, main
+    // camera + normal-depth + scene-copy + shadow cameras, and 2 per interactive frame -- raised
+    // GL_OUT_OF_MEMORY inside Geometry::drawImplementation (the EBO/VBO re-spec path), which OSG
+    // reported as "after RenderBin::draw(..)" twice per frame. The other dynamic meshes in the app
+    // (birds, boat wake) draw client-side; the pebble field is tiny (<= 1300 * 12 verts), so it uses
+    // the same client-array path and no longer allocates/re-specifies a GPU buffer at draw time.
+    g_pfb.geo->setUseVertexBufferObjects(false);
     g_pfb.geo->setVertexArray(g_pfb.pos.get());
     g_pfb.geo->setNormalArray(g_pfb.nrm.get(), osg::Array::BIND_PER_VERTEX);
     g_pfb.geo->setColorArray(g_pfb.col.get(), osg::Array::BIND_PER_VERTEX);
@@ -2427,7 +2434,7 @@ static void pfbUpdate(const osg::Vec3& eye)
             g_pfb.pos->clear(); g_pfb.nrm->clear(); g_pfb.col->clear();
             g_pfb.uv0->clear(); g_pfb.uv1->clear(); g_pfb.idx->clear();
             g_pfb.pos->dirty(); g_pfb.nrm->dirty(); g_pfb.col->dirty();
-            g_pfb.uv0->dirty(); g_pfb.uv1->dirty();
+            g_pfb.uv0->dirty(); g_pfb.uv1->dirty(); g_pfb.idx->dirty();
             g_pfb.geo->dirtyBound();
         }
         g_pfb.ax = ex; g_pfb.az = ez;
@@ -2437,6 +2444,10 @@ static void pfbUpdate(const osg::Vec3& eye)
     g_pfb.ax = ex; g_pfb.az = ez;
     g_pfb.built = true; g_pfb.active = true;
     if (g_pfb.cells.size() > 5000) g_pfb.cells.clear();
+    // Wave 15: reset the budget before refilling. The old code kept the previous frame's count, so
+    // after the first >1.2 m camera move the `count >= kPfbMax` guard tripped immediately once the
+    // arrays had been cleared: the field silently vanished (and kept a stale count).
+    g_pfb.count = 0;
     g_pfb.pos->clear(); g_pfb.nrm->clear(); g_pfb.col->clear();
     g_pfb.uv0->clear(); g_pfb.uv1->clear(); g_pfb.idx->clear();
     const float refCamX = -ex, refCamZ = ez;
@@ -2460,7 +2471,7 @@ static void pfbUpdate(const osg::Vec3& eye)
             }
         }
     g_pfb.pos->dirty(); g_pfb.nrm->dirty(); g_pfb.col->dirty();
-    g_pfb.uv0->dirty(); g_pfb.uv1->dirty();
+    g_pfb.uv0->dirty(); g_pfb.uv1->dirty(); g_pfb.idx->dirty();
     g_pfb.geo->dirtyBound();
     if (g_pfb.node.valid()) g_pfb.node->dirtyBound();
     if (g_pfb.count > 0 && !g_pfbLogged)

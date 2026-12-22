@@ -52,7 +52,18 @@ void main()
     float r2 = grassHash12(root.xz * 2.11 + 7.3);
 
     // ---- LOD tier fade: shrink the blade about its root (reference vegGrassTierFade + sizeK)
+#ifdef TW_GRASSLODQ
+    // Wave19 det9 A/B: quantise the LOD distance to a 1/8 m grid. d = length(root.xz - eyePos.xz)
+    // in this z-up port is really (rootX-eyeX, groundZ-eyeZ) -- see tmp/m2/det9.md. The 1/8 m step
+    // turns the tier fade into a staircase, which removed the sub-pixel coverage flicker at the
+    // village 960x540 review view (x3 identical; 0.71% pixels differ from baseline, meanAbsRGB
+    // 0.0073). Default is off (tunables.inc); the earlier eye-snap (1/64 m) form was a no-op at
+    // the review cameras because eyePos.xz = (eye.x, eye.z) is already integral there.
     float d = length(root.xz - eyePos.xz);
+    d = floor(d * 8.0 + 0.5) * 0.125;
+#else
+    float d = length(root.xz - eyePos.xz);
+#endif
     float f2 = 1.0 - smoothstep(11.0, 17.0, d);
     float f1 = 1.0 - smoothstep(36.0, 45.0, d);
     float cut = mix(67.0, 87.0, fract(rnd * 7.13 + r2));
@@ -61,6 +72,11 @@ void main()
     if (kind < 0.5) own = tier > 1.5 ? f2 : (tier > 0.5 ? f1 : f0);
     else if (kind < 2.5) own = f1;      // sea oats
     else own = f2;                      // creeper / flowers are near-only in the reference
+#ifdef TW_GRASSOWNCUT
+    // Wave19 det9: a blade faded below 2% of its height is invisible anyway, but its sliver is
+    // still rasterised and can win/lose MSAA samples at random. Collapse it to a degenerate point.
+    if (own < 0.02) own = 0.0;
+#endif
 
     // ---- wind: travelling gust field + flutter, length preserving about the root
     float w = twWind.z;

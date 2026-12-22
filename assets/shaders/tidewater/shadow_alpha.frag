@@ -12,6 +12,7 @@ in vec3 vUv;
 in vec4 vIDat;
 
 uniform int twShadowAlphaMode;
+uniform float twPalmShadowThin;
 uniform sampler2D leafBroad;
 uniform sampler2D frondAlbedo;
 uniform sampler2D leafCluster;
@@ -150,10 +151,16 @@ void main()
             float fx = fract(x) - 0.5 - (r1 - 0.5) * 0.35;
             float tEnd = mix(0.72, 1.0, r2) * ((r1 < 0.06) ? 0.45 : 1.0);
             float tt = t / tEnd;
-            float hw = pow(max(1.0 - tt, 0.0), 0.6) * 0.22 * (smoothstep(0.0, 0.1, tt) * 0.4 + 0.6);
+            float hw = pow(max(1.0 - tt, 0.0), 0.6) * 0.22 * twPalmShadowThin
+                     * (smoothstep(0.0, 0.1, tt) * 0.4 + 0.6);
             float split = (r2 > 0.9 && tt > mix(0.35, 0.7, r1) && abs(fx) < hw * 0.3) ? 1.0 : 0.0;
             float torn = (twNoise(vec2(k * 0.21, fseed * 37.0)) > 0.83 - age * 0.2 && s > 0.3) ? 1.0 : 0.0;
-            float hwE = max(hw, min(fwS * (N * 0.6), 0.5) * ((tt < 1.0) ? 1.0 : 0.0));
+            // forest9: the sub-texel widening is what actually fills the pinna gaps in the cascade
+            // maps (fwS*N*0.6 saturates the 0.5 cap in all three cascades -> solid paddle shadows,
+            // the swashAbove dark sheet). twPalmShadowThin now thins the widening as well as the
+            // leaflet half-width so the crown keeps a comb silhouette at distance.
+            float hwE = max(hw, min(fwS * (N * 0.6) * twPalmShadowThin,
+                                    0.5 * twPalmShadowThin) * ((tt < 1.0) ? 1.0 : 0.0));
             float leaf = (abs(fx) < hwE && tt < 1.0 && s > 0.06 && split < 0.5 && torn < 0.5) ? 1.0 : 0.0;
             float rachis = (t * Ll < 0.026) ? 1.0 : 0.0;
             alpha = max(leaf, rachis);

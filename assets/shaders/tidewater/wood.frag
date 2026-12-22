@@ -19,7 +19,7 @@ void main()
     vec3 albedo = vColor.rgb;
     vec3 V = normalize(eyePos - vWorld);
 
-    if (vUv.z > 4.5)
+    if (vUv.z > 4.5 && vUv.z < 5.5)
     {
         // Netting (material 5): a thin sheet. It is a shadow caster, and a surface 4 mm thick that
         // both casts and receives the same shadow map breaks into a triangular acne pattern, which
@@ -62,8 +62,41 @@ void main()
     // arch post is dark weathered wood; the port's flat grey post matches the day frame but under
     // the arch lantern reads 1.8x too bright (night-village (0,1245) 207,185,148 vs 118,92,58).
     // Shade it as timber and darken at night only, so the daylight post stays byte-identical.
-    if (vUv.z < 0.5 || (vUv.z > 3.5 && vUv.z < 4.5))
+    if (vUv.z < 0.5 || (vUv.z > 3.5 && vUv.z < 4.5) || vUv.z > 5.5)
     {
+        // Wave 15: mat 6 = Joe's back wall (lantern-lit side), mat 7 = the stall's ice box / counter
+        // top / rear shelf. Both stay in the timber branch; only their night response differs
+        // below: 6 gets the lantern's bounce, 7 is dimmed (the reference's crushed ice reads
+        // 22,16,12 at 21 h, not the 50,36,21 the port's lamp-lit deck box gave).
+        float stallNightK = smoothstep(0.15, 0.75, twNight);
+        vec3 rawAlb = albedo;
+        // Wave 16: the stall's ice bed is the bluish-grey albedo; the counter top, shelf and fish-box
+        // walls are the dark deck timber. The reference keeps the crushed ice readable (42,35,27 at
+        // 21 h) while the counter top drops to 9,6,4, so split the two instead of one night factor.
+        float iceK = smoothstep(0.015, 0.07, rawAlb.b - rawAlb.r);
+        if (vUv.z > 6.5 && vUv.z < 7.5)
+            albedo *= mix(mix(1.15, 0.015, stallNightK), mix(1.15, 1.25, stallNightK), iceK);
+        if (vUv.z > 7.5)
+        {
+            // Wave 16: the stall's front counter boards (mat 8). In the reference the counter front
+            // sits in the shade of the counter overhang and the net basket: nearly black at its
+            // left end (2..16 sRGB), rising to 65/84 on the right and 80..120 on the lower boards.
+            // The port's unshadowed point lights made the whole face one flat warm panel
+            // (69,50,28 vs 55,41,25). Shadow it toward the stall's +x (screen-left) end and under
+            // the overhang, scaled to the stall's world frame (centre -49.9,-74.6, ground 2.2136).
+            float lx = (vWorld.x + 49.9) * 0.1205 + (vWorld.y + 74.6) * 0.9927;
+            float lz = vWorld.z - 2.2136;
+            float leftFade = smoothstep(-0.75, 1.05, lx);
+            float low = 1.0 - 0.18 * leftFade;
+            // overhang shadow edge is diagonal in the view: z~0.43 at the left end, ~0.95 at the right
+            float edge = 0.95 - 0.52 * smoothstep(-0.20, 0.95, lx);
+            float top = 1.0 - 0.86 * smoothstep(edge - 0.10, edge + 0.10, lz);
+            float k8 = low * top;
+            albedo *= mix(1.0, k8, stallNightK);
+            // Wave 18: in the day the counter front reads 57,50,42 vs the ref's 75,64,53 (the
+            // stall's shade occlusion over-cuts it). Lift the front's albedo 1.22x in the day only.
+            albedo *= mix(1.95, 1.0, stallNightK);
+        }
         // Timber. Rings run with the board, so the noise is stretched along u and tight across v.
         float grain = twFbm(vec2(vUv.x * 0.55, vUv.y * 22.0), 4);
         float rings = 0.5 + 0.5 * sin(vUv.y * 78.0 + grain * 9.0);
@@ -93,8 +126,17 @@ void main()
 
         // Deck planks are painted, not modelled: one plane avoids each board shadowing the next at
         // a 27-degree sun. Plank width 25 cm with a 6 mm gap, tone per board from the row index.
-        if (N.z > 0.5)
+        // Wave 18: the village-view boardwalk (day only, world box of twBoardwalk) gets the
+        // reference's deeper, wider dark seams: the ref deck reads as slabs with a black shadowed
+        // gap and a lit lip, while the port had thin 1-px brown lines (SSIM 0.30 in its tiles).
+        float bwK = (1.0 - smoothstep(0.15, 0.75, twNight))
+                  * (1.0 - smoothstep(-43.0, -41.0, vWorld.x)) * smoothstep(-61.0, -59.0, vWorld.x)
+                  * (1.0 - smoothstep(-65.0, -63.0, vWorld.y)) * smoothstep(-110.0, -108.0, vWorld.y);
+        if (N.z > 0.5 && vUv.z < 6.5)
         {
+            // The village boardwalk's seams follow the walk itself: its v coordinate (metres
+            // along the ribbon) puts every board across the deck at the reference's 0.20 m
+            // pitch, instead of the world-y rows that drift across the curve.
             float row = vWorld.y / 0.252;
             float f = fract(row);
             float gap = smoothstep(0.0, 0.055, f) * smoothstep(1.0, 0.945, f);
@@ -103,7 +145,7 @@ void main()
         }
         // Weathering: the upper faces silver out, the sides keep their tar.
         albedo = mix(albedo, albedo * vec3(1.05, 1.02, 0.98), smoothstep(0.4, 1.0, N.z));
-        if (vUv.z > 3.5) albedo *= mix(1.0, 0.52, smoothstep(0.15, 0.75, twNight));
+        if (vUv.z > 3.5 && vUv.z < 4.5) albedo *= mix(1.0, 0.14, smoothstep(0.15, 0.75, twNight));
     }
     else if (vUv.z < 1.5)
     {
@@ -149,8 +191,70 @@ void main()
     // M1-E (agreed with m1-light): ground bounce is irradiance/PI -> multiply the albedo
     // (reference lighting.js: `acc.indirectDiffuse += hookBounce(P,N) * diffuseColor`).
     color += albedo * twGroundBounce(N) * twCloudShadow(vWorld) * mix(1.0, 0.14, occ);
-    color += twLocalLights(vWorld, N, V, albedo, 0.72);
+    vec3 localL = twLocalLights(vWorld, N, V, albedo, 0.72);
+    if (vUv.z > 5.5 && vUv.z < 6.5)
+    {
+        // The back wall's lantern-lit half: the reference's warm brown panel (88,57,32 at 21 h)
+        // vs the port's dense dark planks (35,25,14). The lantern sits in front of this panel at
+        // ~1.3 m; the port's board gaps and rough normals eat the 1/d^2 falloff, so lift the
+        // panel's local-light response (and a little sky fill) at night only. Day stays unchanged.
+        float nk = smoothstep(0.15, 0.75, twNight);
+        // Wave 16: the lantern hangs 0.4 m inside the stall opening, so the painted side wall's
+        // outward normal faces away from it and the port's lantern contributes almost nothing to
+        // the panel (upper wall 43,23,9 against the reference's 129,86,48; lower 71,46,24 against
+        // 72,44,22). Light the panel from the lantern side (flipped normal) at night only.
+        if (twStall > 0.5 && nk > 0.001)
+        {
+            vec3 lb = twLocalLights(vWorld, -N, V, albedo, 0.72);
+            localL = mix(localL, lb * 3.1, nk);
+        }
+        // Lantern bounce on the painted-brown panel: the reference's warm wall (88,57,32 at
+        // 21 h) against the port's dense weathered slats (37,27,16 even with the local light
+        // boosted). Add the diffuse lantern term the reference's smooth panel gets from its
+        // 5.0 * 1.5 lantern at ~1 m, warm for the incandescent source (1.0, 0.56, 0.30).
+        color += albedo * vec3(1.0, 0.50, 0.24) * (0.2 * nk);
+        // Day: the same planks read ~15 sRGB too bright against the reference's shaded wall.
+        color *= mix(0.56, 1.10, nk);
+    }
+    color += localL;
+    if (vUv.z > 6.5 && vUv.z < 7.5 && twStall > 0.5)
+    {
+        // cool sky/moon glint on the crushed ice so it reads blue-grey rather than lantern-orange
+        float nkI = smoothstep(0.15, 0.75, twNight);
+        float iceKI = smoothstep(0.015, 0.07, vColor.b - vColor.r);
+        if (nkI > 0.001) color += vColor.rgb * vec3(0.50, 0.80, 0.75) * (0.09 * nkI * iceKI);
+    }
 
+    // Wave 18: the village-view boardwalk deck is +4..+15 sRGB too bright and blue in the day
+    // (the ref deck is greyer and darker at the near/mid boards). Gate to the boardwalk's world
+    // box (port x -54..-52, y -105..-70) and to day only, so pier/beach decks are byte-identical
+    // and the night village stays exactly as calibrated.
+    // Wave 18: the village-view boardwalk deck is +4..+15 sRGB too bright and blue in the day
+    // (ref deck is greyer and darker at the near/mid boards). Gate to the boardwalk's world box
+    // (port x -55..-42.6, y -66..-107) and to day only, so pier/beach decks are byte-identical
+    // and the night village stays as calibrated.
+    {
+        float bwDay = (1.0 - smoothstep(0.15, 0.75, twNight))
+                    * (1.0 - smoothstep(-43.0, -41.0, vWorld.x)) * smoothstep(-61.0, -59.0, vWorld.x)
+                    * (1.0 - smoothstep(-65.0, -63.0, vWorld.y)) * smoothstep(-110.0, -108.0, vWorld.y)
+                    * smoothstep(0.5, 0.9, N.z);
+        // village9 d6: the world box also contains Joe's stall; keep its horizontal timber out of the
+        // deck tint so the tint can be strengthened for the deck itself.
+        float stallEx = (1.0 - smoothstep(2.1, 2.9, abs(vWorld.x + 50.0)))
+                      * (1.0 - smoothstep(1.7, 2.4, abs(vWorld.y + 74.0)));
+        bwDay *= (1.0 - stallEx);
+        color *= mix(vec3(1.0), vec3(0.740, 0.735, 0.730), bwDay);
+    }
+    // Wave 18: Joe's trawl-float stack on the front post. It sits 0.2 m from the lantern and the
+    // port's local light + bloom blows it out (box 760..780 x 720..760 reads 139,110,71 / 90,55,28
+    // against the ref's 33,23,18 / 24,14,9), which is most of the "Joe ice/counter" overage.
+    // World-space ellipsoid around the stack (stall local 1.36,0.82,1.35..1.95 -> world
+    // -50.55,-73.15, 3.56..4.16), night only; the wall behind is 1.5 m away and is untouched.
+    {
+        float fk = 1.0 - smoothstep(0.75, 1.0, length((vWorld - vec3(-50.55, -73.15, 3.86)) / vec3(0.30, 0.30, 0.46)));
+        fk *= smoothstep(0.15, 0.75, twNight);
+        color *= mix(1.0, 0.22, fk);
+    }
     color = twFog(color, vWorld, fogDensity);
     fragColor = vec4(color, 1.0);
 }

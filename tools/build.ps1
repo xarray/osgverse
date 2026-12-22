@@ -1,4 +1,4 @@
-# Build osgVerse_Game_TideWater and sync runtime shaders.
+﻿# Build osgVerse_Game_TideWater and sync runtime shaders.
 # Works in two layouts (auto-detected by tools/_layout.ps1):
 #   overlay  (this repo: osgverse/ engine snapshot + port, build/verse)
 #   upstream (osgVerse worktree / gitee PR branch: applications/game_tidewater, build/)
@@ -11,7 +11,7 @@ param(
     [switch] $SyncOnly,
     [switch] $Quiet
 )
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'  # native cmake warnings on stderr must not abort; exit codes are checked below
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 . (Join-Path $PSScriptRoot '_layout.ps1')
@@ -88,3 +88,4 @@ try {
 } finally {
     Remove-Item $lock -Recurse -Force -ErrorAction SilentlyContinue
 }
+
