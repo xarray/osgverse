@@ -2,8 +2,6 @@
 
 #include <chrono>
 
-#include <osg/BoundingBox>
-#include <osg/ComputeBoundsVisitor>
 #include <osg/Geode>
 #include <osg/Group>
 #include <osg/MatrixTransform>
@@ -327,41 +325,6 @@ void OsgVerseRenderer::renderLoop()
 
             if (!sceneRoot.valid()) sceneRoot = buildPbrScene(mainLight);
             viewer->setSceneData(sceneRoot.get());
-
-            // Place the camera inside the Sponza atrium looking along its long
-            // axis, so the first frame shows the classic interior view instead
-            // of a distant top-down look at the roof. verse_gltf converts the
-            // Y-up glTF into OSG's Z-up, so height is +Z after loading.
-            if (manipulator.valid())
-            {
-                osg::ComputeBoundsVisitor cbv;
-                sceneRoot->accept(cbv);
-                osg::BoundingBox bb = cbv.getBoundingBox();
-                if (bb.valid())
-                {
-                    osg::Vec3 c = bb.center();
-                    float sx = bb.xMax() - bb.xMin();
-                    float sy = bb.yMax() - bb.yMin();
-                    float sz = bb.zMax() - bb.zMin();
-                    osg::Vec3 eye = c, center = c;
-                    if (sx >= sy)
-                    {
-                        eye.x() = bb.xMin() + sx * 0.18f;
-                        center.x() = bb.xMax() - sx * 0.18f;
-                    }
-                    else
-                    {
-                        eye.y() = bb.yMin() + sy * 0.18f;
-                        center.y() = bb.yMax() - sy * 0.18f;
-                    }
-                    eye.z() = c.z() + sz * 0.18f;
-                    center.z() = c.z() + sz * 0.05f;
-                    manipulator->setTransformation(eye, center, osg::Vec3(0, 0, 1));
-                    manipulator->setHomePosition(eye, center, osg::Vec3(0, 0, 1), false);
-                    LOGI("camera eye=(%.1f,%.1f,%.1f) center=(%.1f,%.1f,%.1f)",
-                         eye.x(), eye.y(), eye.z(), center.x(), center.y(), center.z());
-                }
-            }
 
             if (!osgVerse::setupStandardPipeline(pipeline.get(), viewer.get(), params))
             {

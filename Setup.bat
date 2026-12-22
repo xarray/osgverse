@@ -30,8 +30,14 @@ set Sdl2Version=release-2.24.0
 
 set QuietMode=0
 set SourceCodePatched=0
+set PatchedOldPolicies=0
+set PatchedOsgTypes=0
+set PatchedOsgaSeekpos=0
 set CurrentDir=%cd%
 set OpenSceneGraphRoot=%CurrentDir%\..\OpenSceneGraph
+:: Allow testing against a different OSG checkout (e.g. a git worktree for an older
+:: release) without moving the default ..\OpenSceneGraph source tree.
+if defined OSGVERSE_OSG_SOURCE set "OpenSceneGraphRoot=%OSGVERSE_OSG_SOURCE%"
 
 :: PowerShell is used to keep the original timestamps of patched files, so that
 :: patching/unpatching never looks like a source change to CMake/Ninja. If it is
@@ -392,15 +398,43 @@ if not "!SkipOsgBuild!"=="1" (
     )
     %SedEXE% -i.bak "s/if defined(__ANDROID__)/if defined(__EMSCRIPTEN__) || defined(__ANDROID__)/g" "%OpenSceneGraphRoot%\src\osgDB\FileUtils.cpp"
     %SedEXE% -i.bak "s/TARGET_EXTERNAL_LIBRARIES ${FREETYPE_LIBRARIES}/TARGET_EXTERNAL_LIBRARIES ${PNG_LIBRARY} ${FREETYPE_LIBRARIES}/g" "%OpenSceneGraphRoot%\src\osgPlugins\freetype\CMakeLists.txt"
+    rem OSG <= 3.5 uses TARGET_LIBRARIES_VARS for the freetype plugin; add PNG there too.
+    %SedEXE% -i.bak "s/SET(TARGET_LIBRARIES_VARS FREETYPE_LIBRARY )/SET(TARGET_LIBRARIES_VARS FREETYPE_LIBRARY PNG_LIBRARY)/g" "%OpenSceneGraphRoot%\src\osgPlugins\freetype\CMakeLists.txt"
     %SedEXE% -i.bak "s/SET(TARGET_LIBRARIES_VARS TIFF_LIBRARY)/SET(TARGET_LIBRARIES_VARS TIFF_LIBRARY JPEG_LIBRARY)/g" "%OpenSceneGraphRoot%\src\osgPlugins\tiff\CMakeLists.txt"
     %SedEXE% -i.bak "s/_FPOSOFF/(long long)/g" "%OpenSceneGraphRoot%\src\osgPlugins\osga\OSGA_Archive.cpp"
+    rem Backport the VS2017 15.8+ fpos_t conversion branch that 3.6.x has.
+    set PatchedOsgaSeekpos=0
+    findstr /c:"#if defined(_CPPLIB_VER)//newer Dinkumware" "%OpenSceneGraphRoot%\src\osgPlugins\osga\OSGA_Archive.cpp" >nul 2>&1
+    if !errorlevel!==0 (
+        set PatchedOsgaSeekpos=1
+        %SedEXE% -i.bak "s@#if defined(_CPPLIB_VER)//newer Dinkumware(eg: one included with VC++ 2003,2005)@#if (defined(_CPPLIB_VER) \&\& defined(_MSC_VER) \&\& _MSC_VER > 1914)\n    fpos_t position = pos;\n#elif defined(_CPPLIB_VER)//newer Dinkumware(eg: one included with VC++ 2003,2005)@g" "%OpenSceneGraphRoot%\src\osgPlugins\osga\OSGA_Archive.cpp"
+    )
     %SedEXE% -i.bak "s/ADD_PLUGIN_DIRECTORY(cfg)/#ADD_PLUGIN_DIRECTORY(#cfg)/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/ADD_PLUGIN_DIRECTORY(obj)/#ADD_PLUGIN_DIRECTORY(#obj)/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/ADD_PLUGIN_DIRECTORY(ffmpeg)/#ADD_PLUGIN_DIRECTORY(#ffmpeg)/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/TIFF_FOUND AND OSG_CPP_EXCEPTIONS_AVAILABLE/TIFF_FOUND/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/PNG_FOUND AND OSG_CPP_EXCEPTIONS_AVAILABLE/PNG_FOUND/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
-    %SedEXE% -i.bak "s/IF(WIN32 AND NOT ANDROID)/IF(${OSG_WINDOWING_SYSTEM} STREQUAL \"Win32\" AND WIN32 AND NOT ANDROID)/g" "%OpenSceneGraphRoot%\src\osgViewer\CMakeLists.txt"
+    rem OSG <= 3.5 checks WIN32 before OSG_WINDOWING_SYSTEM is set, so quote the
+    rem variable and only exclude the explicit "None" windowing system (GLES builds).
+    %SedEXE% -i.bak "s/IF(WIN32 AND NOT ANDROID)/IF(WIN32 AND NOT ANDROID AND NOT \"${OSG_WINDOWING_SYSTEM}\" STREQUAL \"None\")/g" "%OpenSceneGraphRoot%\src\osgViewer\CMakeLists.txt"
+    rem CMake 4.x removed OLD behavior for policies that old OSG releases force to OLD.
+    findstr /c:"cmake_policy(SET CMP0008 OLD)" "%OpenSceneGraphRoot%\CMakeLists.txt" >nul 2>&1
+    if !errorlevel!==0 (
+        set PatchedOldPolicies=1
+        %SedEXE% -i.bak "s/cmake_policy(SET CMP0008 OLD)/cmake_policy(SET CMP0008 NEW)/g" "%OpenSceneGraphRoot%\CMakeLists.txt"
+        %SedEXE% -i.bak "s/cmake_policy(SET CMP0020 OLD)/cmake_policy(SET CMP0020 NEW)/g" "%OpenSceneGraphRoot%\CMakeLists.txt"
+    )
     %SedEXE% -i.bak "s/ANDROID_3RD_PARTY()/#ANDROID_3RD_PARTY(#)/g" "%OpenSceneGraphRoot%\CMakeLists.txt"
+    rem Old OSG snapshots typedef int8_t on MSVC regardless of the toolset version,
+    rem which clashes with <stdint.h> in modern MSVC. Guard it like 3.4.x/3.6.x do.
+    set PatchedOsgTypes=0
+    if exist "%OpenSceneGraphRoot%\include\osg\Types" (
+        findstr /c:"#ifdef _MSC_VER" "%OpenSceneGraphRoot%\include\osg\Types" >nul 2>&1
+        if !errorlevel!==0 (
+            set PatchedOsgTypes=1
+            %SedEXE% -i.bak "s/#ifdef _MSC_VER/#if defined(_MSC_VER) \&\& _MSC_VER < 1600/g" "%OpenSceneGraphRoot%\include\osg\Types"
+        )
+    )
 
     rem Fix WebGL running errors
     if "!BuildMode!"=="3" (
@@ -783,13 +817,25 @@ cd %CurrentDir%
 if "!SourceCodePatched!"=="1" (
     echo *** Automatically unpatching source code...
     %SedEXE% -i.bak "s/TARGET_EXTERNAL_LIBRARIES ${PNG_LIBRARY} ${FREETYPE_LIBRARIES}/TARGET_EXTERNAL_LIBRARIES ${FREETYPE_LIBRARIES}/g" "%OpenSceneGraphRoot%\src\osgPlugins\freetype\CMakeLists.txt"
+    %SedEXE% -i.bak "s/SET(TARGET_LIBRARIES_VARS FREETYPE_LIBRARY PNG_LIBRARY)/SET(TARGET_LIBRARIES_VARS FREETYPE_LIBRARY )/g" "%OpenSceneGraphRoot%\src\osgPlugins\freetype\CMakeLists.txt"
     %SedEXE% -i.bak "s/ADD_PLUGIN_DIRECTORY(#cfg)/#ADD_PLUGIN_DIRECTORY(cfg)/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/ADD_PLUGIN_DIRECTORY(#obj)/#ADD_PLUGIN_DIRECTORY(obj)/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/ADD_PLUGIN_DIRECTORY(#ffmpeg)/#ADD_PLUGIN_DIRECTORY(ffmpeg)/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/TIFF_FOUND/TIFF_FOUND AND OSG_CPP_EXCEPTIONS_AVAILABLE/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
     %SedEXE% -i.bak "s/PNG_FOUND/PNG_FOUND AND OSG_CPP_EXCEPTIONS_AVAILABLE/g" "%OpenSceneGraphRoot%\src\osgPlugins\CMakeLists.txt"
-    %SedEXE% -i.bak "s/IF(${OSG_WINDOWING_SYSTEM} STREQUAL \"Win32\" AND WIN32 AND NOT ANDROID)/IF(WIN32 AND NOT ANDROID)/g" "%OpenSceneGraphRoot%\src\osgViewer\CMakeLists.txt"
+    %SedEXE% -i.bak "s/IF(WIN32 AND NOT ANDROID AND NOT \"${OSG_WINDOWING_SYSTEM}\" STREQUAL \"None\")/IF(WIN32 AND NOT ANDROID)/g" "%OpenSceneGraphRoot%\src\osgViewer\CMakeLists.txt"
+    if "!PatchedOldPolicies!"=="1" (
+        %SedEXE% -i.bak "s/cmake_policy(SET CMP0008 NEW)/cmake_policy(SET CMP0008 OLD)/g" "%OpenSceneGraphRoot%\CMakeLists.txt"
+        %SedEXE% -i.bak "s/cmake_policy(SET CMP0020 NEW)/cmake_policy(SET CMP0020 OLD)/g" "%OpenSceneGraphRoot%\CMakeLists.txt"
+    )
     %SedEXE% -i.bak "s/#ANDROID_3RD_PARTY(#)/ANDROID_3RD_PARTY()/g" "%OpenSceneGraphRoot%\CMakeLists.txt"
+    if "!PatchedOsgTypes!"=="1" (
+        %SedEXE% -i.bak "s/#if defined(_MSC_VER) \&\& _MSC_VER < 1600/#ifdef _MSC_VER/g" "%OpenSceneGraphRoot%\include\osg\Types"
+    )
+    if "!PatchedOsgaSeekpos!"=="1" (
+        %SedEXE% -i.bak "/#if (defined(_CPPLIB_VER) \&\& defined(_MSC_VER) \&\& _MSC_VER > 1914)/,+1d" "%OpenSceneGraphRoot%\src\osgPlugins\osga\OSGA_Archive.cpp"
+        %SedEXE% -i.bak "s@#elif defined(_CPPLIB_VER)//newer Dinkumware(eg: one included with VC++ 2003,2005)@#if defined(_CPPLIB_VER)//newer Dinkumware(eg: one included with VC++ 2003,2005)@g" "%OpenSceneGraphRoot%\src\osgPlugins\osga\OSGA_Archive.cpp"
+    )
     %SedEXE% -i.bak "s#NULL;\/\/dlopen\/\/(#dlopen(#g" "%OpenSceneGraphRoot%\src\osgDB\DynamicLibrary.cpp"
     %SedEXE% -i.bak "s#;\/\/glTexParameterf(target, \/\/GL_TEXTURE_LOD_BIAS, _lodbias)#glTexParameterf(target, GL_TEXTURE_LOD_BIAS, _lodbias)#g" "%OpenSceneGraphRoot%\src\osg\Texture.cpp"
     %SedEXE% -i.bak "s#osg::maximum#std::max#g" "%OpenSceneGraphRoot%\src\osg\Texture.cpp"
