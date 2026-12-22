@@ -1,0 +1,8 @@
+# Shell scripts must keep LF line endings so the shebang is not corrupted by
+# a trailing CR on Linux/macOS (both Setup.sh and helper scripts run under bash).
+*.sh text eol=lf
+setup.sh text eol=lf
+Setup.sh text eol=lf
+
+# Batch files need CRLF on Windows.
+*.bat text eol=crlf

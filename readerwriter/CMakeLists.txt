@@ -21,8 +21,12 @@ SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES}
 )
 
 IF(VERSE_USE_OHOS)
-    #SET(LIBRARY_INCLUDE_FILES ${LIBRARY_INCLUDE_FILES} GraphicsWindowOHOS.h)
-    #SET(LIBRARY_FILES ${LIBRARY_FILES} GraphicsWindowOHOS.cpp GraphicsWindowOHOS.h)  # TODO
+    # Native OpenHarmony window backed by the ArkUI XComponent's OHNativeWindow.
+    SET(LIBRARY_INCLUDE_FILES ${LIBRARY_INCLUDE_FILES} GraphicsWindowOHOS.h)
+    SET(LIBRARY_FILES ${LIBRARY_FILES} GraphicsWindowOHOS.cpp GraphicsWindowOHOS.h)
+    # Examples still register the GLFW/SDL windows via USE_GRAPICSWINDOW_IMPLEMENTATION,
+    # so keep their registration stubs to satisfy those references.
+    SET(LIBRARY_FILES ${LIBRARY_FILES} GraphicsWindowGLFW_Fallback.cpp)
 ELSEIF(IOS)
     # iOS has no EGL for glfw3native.h; keep only the registration stub
     SET(LIBRARY_FILES ${LIBRARY_FILES} GraphicsWindowGLFW_Fallback.cpp)
@@ -93,9 +97,16 @@ IF(APPLE)
     TARGET_LINK_LIBRARIES(${LIB_NAME} objc)
 ENDIF(APPLE)
 
-IF(NOT VERSE_USE_OHOS)
+IF(VERSE_USE_OHOS)
+    # GraphicsWindowOHOS queries the XComponent surface size via
+    # OH_NativeWindow_NativeWindowHandleOpt(), provided by libnative_window.so.
+    IF(OSG_EGL_LIBRARY)
+        GET_FILENAME_COMPONENT(OHOS_NATIVE_LIB_DIR "${OSG_EGL_LIBRARY}" DIRECTORY)
+        TARGET_LINK_LIBRARIES(${LIB_NAME} "${OHOS_NATIVE_LIB_DIR}/libnative_window.so")
+    ENDIF()
+ELSE()
     TARGET_LINK_LIBRARIES(${LIB_NAME} glfw)
-ENDIF(NOT VERSE_USE_OHOS)
+ENDIF()
 
 IF(SDL3_FOUND)
     TARGET_LINK_LIBRARIES(${LIB_NAME} SDL3)

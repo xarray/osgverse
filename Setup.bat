@@ -11,12 +11,20 @@ set "LANG="
 ::            7 = webgpu (WebAssembly with gles-on-webgpu)
 set BuildSystemMode=0
 set BuildMode=-1
+set BuildExitCode=0
 set BuildGles2=0
 
 :: Android build type (mode 5): Debug or Release, used for the Gradle task and build result paths
 set AndroidBuildType=Debug
 :: Android build type (mode 5): -Pabi for Gradle (ABI_FILTER) and -DOHOS_ARCH for Harmony
+:: OHOS_ABI can override the Harmony architecture, e.g. set OHOS_ABI=x86_64 before
+:: running mode 6 to build libs for the DevEco Studio x86_64 emulator.
 set AndroidAbi=arm64-v8a
+if defined OHOS_ABI set AndroidAbi=%OHOS_ABI%
+:: Separate build directories per OHOS ABI so an x86_64 emulator build does not
+:: overwrite the arm64-v8a SDK (arm64 keeps the historical unsuffixed names).
+set HarmonySuffix=
+if not "!AndroidAbi!"=="arm64-v8a" set HarmonySuffix=!AndroidAbi!
 :: Android build type (mode 5): SDL2 version used by Android
 set Sdl2Version=release-2.24.0
 
@@ -40,6 +48,7 @@ if "!OptionalDir!"=="GLES3" (set BuildMode=2& set BuildGles2=0& set QuietMode=1)
 if "!OptionalDir!"=="WEBGL1" (set BuildMode=3& set QuietMode=1)
 if "!OptionalDir!"=="WEBGL2" (set BuildMode=4& set QuietMode=1)
 if "!OptionalDir!"=="ANDROID" (set BuildMode=5& set QuietMode=1)
+if "!OptionalDir!"=="HARMONY" (set BuildMode=6& set QuietMode=1)
 if "!OptionalDir!"=="WEBGPU" (set BuildMode=7& set QuietMode=1)
 if not "!BuildMode!"=="" set OptionalDir=%2
 
@@ -55,14 +64,14 @@ set AngleWasmRoot=!OptionalDir!
 where cmake --version >nul 2>&1
 if not %errorlevel%==0 (
     echo CMake not found. Please make sure it can be found in PATH variable.
-    goto exit
+    goto :fail
 )
 
 if not exist %OpenSceneGraphRoot%\ (
     git clone https://gitee.com/mirrors/OpenSceneGraph.git --depth 1 --branch OpenSceneGraph-3.6.5 %OpenSceneGraphRoot%\
     if not exist %OpenSceneGraphRoot%\ (
         echo OSG source folder not found. Please download and unzip it in ..\OpenSceneGraph.
-        goto exit
+        goto :fail
     )
 )
 
@@ -109,11 +118,11 @@ if "!BuildMode!"=="2" (
 
     if not exist %GLES_LibPath% (
         echo "libGLESv2.lib not found. Please run as follows: ./Setup.sh <path_of_libGLES>"
-        goto exit
+        goto :fail
     )
     if not exist %EGL_LibPath% (
         echo "libEGL.lib not found. Please run as follows: ./Setup.sh <path_of_libEGL>"
-        goto exit
+        goto :fail
     )
     goto precheck
 )
@@ -133,8 +142,8 @@ if "!BuildMode!"=="5" (
     goto precheck_android
 )
 if "!BuildMode!"=="6" (
-    set BuildResultChecker=build\sdk_harmony\lib\libosgViewer.so
-    set CMakeResultChecker=build\osg_harmony\CMakeCache.txt
+    set BuildResultChecker=build\sdk_harmony!HarmonySuffix!\lib\libosgViewer.so
+    set CMakeResultChecker=build\osg_harmony!HarmonySuffix!\CMakeCache.txt
     set BuildSystemMode=2
     goto precheck
 )
@@ -145,7 +154,7 @@ if "!BuildMode!"=="7" (
     if not exist "!AngleWasmRoot!/include/GLES3/gl3.h" (
         echo gles-on-webgpu SDK not found. Please run as follows:
         echo   Setup.bat WEBGPU ^<your_path^>/angle-wasm-sdk
-        goto exit
+        goto :fail
     )
     goto precheck
 )
@@ -153,7 +162,7 @@ if "!BuildMode!"=="q" (
     goto exit
 )
 echo Invalid option selected.
-goto exit
+goto :fail
 
 :: Check if CMake is already configured, or OSG is already built
 :precheck
@@ -188,7 +197,7 @@ if "!BuildSystemMode!"=="0" (
     where msbuild -version >nul 2>&1
     if not %errorlevel%==0 (
         echo %errorlevel% MsBuild not found. Please start from Developer Command Prompt of Visual Studio.
-        goto exit
+        goto :fail
     )
 
     rem Get Visual Studio version
@@ -211,7 +220,7 @@ if "!BuildSystemMode!"=="0" (
         set "CMAKE_GENERATOR=Visual Studio 14 2015"
     ) else (
         echo Unsupported Visual Studio version: %MSBUILD_MAJOR%
-        goto exit
+        goto :fail
     )
 
     rem Desktop build
@@ -250,17 +259,17 @@ if "!BuildSystemMode!"=="1" (
     where ninja --version >nul 2>&1
     if not !errorlevel!==0 (
         echo Ninja not found. Please make sure it can be found in PATH variable.
-        goto exit
+        goto :fail
     )
 
     rem WASM (WebGL 1 and WebGL 2)
     if not defined EMSDK (
         echo EMSDK variable not found. Please download Emscripten and run 'emsdk_env.bat' before current work.
-        goto exit
+        goto :fail
     )
     if not exist "!EMSDK!\" (
         echo EMSDK folder not found. Please download Emscripten and run 'emsdk_env.bat' before current work.
-        goto exit
+        goto :fail
     )
 
     if "!QuietMode!"=="0" (
@@ -276,20 +285,30 @@ if "!BuildSystemMode!"=="1" (
 if "!BuildSystemMode!"=="2" (
     if not defined HARMONY_CMD (
         echo HARMONY_CMD variable not found. Please download HarmonyCmd-26.x.x.zip and extract it to specified folder.
-        goto exit
+        goto :fail
     )
     if not exist %HARMONY_CMD%\ (
         echo HarmonyCmd folder not found. Please extract HarmonyCmd to folder and set variable HARMONY_CMD.
-        goto exit
+        goto :fail
     )
 
     rem Default architecture is arm64-v8a (aarch64). Alternatives: armeabi-v7a (arm-linux-ohos), x86_64 (x86_64-linux-ohos)
     set HarmonyToolchain="%HARMONY_CMD%\sdk\default\openharmony\native\build\cmake\ohos.toolchain.cmake"
     set "PATH=%HARMONY_CMD%\sdk\default\openharmony\native\build-tools\cmake\bin;%PATH%"
-    set ThirdPartyBuildDir=%CurrentDir%\build\3rdparty_harmony
+    set ThirdPartyBuildDir=%CurrentDir%\build\3rdparty_harmony!HarmonySuffix!
     set BasicCmakeOptions=-GNinja -DCMAKE_BUILD_TYPE=Release -DOHOS_ARCH=%AndroidAbi%
 
-    set HarmonyLibDir="%HARMONY_CMD%/sdk/default/openharmony/native/sysroot/usr/lib/aarch64-linux-ohos"
+    rem Map the OHOS ABI name to its sysroot library directory
+    if "!AndroidAbi!"=="arm64-v8a" (
+        set HarmonySysrootArch=aarch64-linux-ohos
+    ) else if "!AndroidAbi!"=="armeabi-v7a" (
+        set HarmonySysrootArch=arm-linux-ohos
+    ) else if "!AndroidAbi!"=="x86_64" (
+        set HarmonySysrootArch=x86_64-linux-ohos
+    ) else (
+        set HarmonySysrootArch=aarch64-linux-ohos
+    )
+    set HarmonyLibDir="%HARMONY_CMD%/sdk/default/openharmony/native/sysroot/usr/lib/!HarmonySysrootArch!"
     set "HarmonyLibDir=!HarmonyLibDir:\=/!"
     set GLES_LibPath="!HarmonyLibDir!/libGLESv3.so"
     set EGL_LibPath="!HarmonyLibDir!/libEGL.so"
@@ -406,6 +425,10 @@ if not "!SkipOsgBuild!"=="1" (
         %SedEXE% -i.bak "s/ADD_DEFINITIONS(-DHAVE_PTHREAD_TESTCANCEL)/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_TESTCANCEL)/g" "%OpenSceneGraphRoot%\src\OpenThreads\pthreads\CMakeLists.txt"
         %SedEXE% -i.bak "s/ADD_DEFINITIONS(-DHAVE_PTHREAD_CANCEL)/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_CANCEL)/g" "%OpenSceneGraphRoot%\src\OpenThreads\pthreads\CMakeLists.txt"
         %SedEXE% -i.bak "s/ADD_DEFINITIONS(-DHAVE_PTHREAD_SETCANCELSTATE)/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_SETCANCELSTATE)/g" "%OpenSceneGraphRoot%\src\OpenThreads\pthreads\CMakeLists.txt"
+        rem bim_reader is a third-party submodule; patch in place and revert at the end.
+        rem OHOS libc++ has no floating-point std::from_chars, so parseDouble uses strtod.
+        rem '0,/re/' limits the change to the first match (parseDouble), leaving formatDouble alone.
+        %SedEXE% -i.bak "0,/#if defined(__APPLE__)/s//#if defined(__APPLE__) || defined(__OHOS__)/" "%CurrentDir%\helpers\bim_reader\src\core\DoubleConvert.h"
     )
     call :KeepOsgFileTimes
 )
@@ -510,19 +533,19 @@ if "!BuildMode!"=="7" (
     )
     if not exist %CurrentDir%\build\sdk_wasm_webgpu\lib\libosgViewer.a (
         echo libosgViewer.a was not installed in build\sdk_wasm_webgpu\lib
-        goto exit
+        goto :fail
     )
 )
 if "!BuildMode!"=="6" (
     rem Harmony: OpenGLES 3
-    if not exist %CurrentDir%\build\osg_harmony\ mkdir %CurrentDir%\build\osg_harmony
+    if not exist %CurrentDir%\build\osg_harmony!HarmonySuffix!\ mkdir %CurrentDir%\build\osg_harmony!HarmonySuffix!
     set ExtraOptions=-DCMAKE_TOOLCHAIN_FILE="%HarmonyToolchain%" -DOSG_WINDOWING_SYSTEM=None ^
         -DOPENGL_INCLUDE_DIR=%CurrentDir%\helpers\toolchain_builder\opengl;%CurrentDir%\helpers\osg_builder\ohos ^
         -DEGL_LIBRARY=%EGL_LibPath% -DOPENGL_gl_LIBRARY=%GLES_LibPath% ^
-        -DCMAKE_INSTALL_PREFIX=%CurrentDir%\build\sdk_harmony ^
+        -DCMAKE_INSTALL_PREFIX=%CurrentDir%\build\sdk_harmony!HarmonySuffix! ^
         -D_OPENTHREADS_ATOMIC_USE_GCC_BUILTINS_EXITCODE="0"
     if not "!SkipOsgBuild!"=="1" (
-        cd %CurrentDir%\build\osg_harmony
+        cd %CurrentDir%\build\osg_harmony!HarmonySuffix!
         cmake !ThirdDepOptions! !ExtraOptions! -DOPENGL_PROFILE=GLES3 %OpenSceneGraphRoot%
         cmake --build . -j8 --target install
         if not !errorlevel! == 0 (goto exit)
@@ -602,11 +625,11 @@ if "!BuildMode!"=="4" (
 )
 if "!BuildMode!"=="6" (
     rem Harmony toolchain: OpenGL ES
-    if not exist %CurrentDir%\build\verse_harmony\ mkdir %CurrentDir%\build\verse_harmony
-    cd %CurrentDir%\build\verse_harmony
+    if not exist %CurrentDir%\build\verse_harmony!HarmonySuffix!\ mkdir %CurrentDir%\build\verse_harmony!HarmonySuffix!
+    cd %CurrentDir%\build\verse_harmony!HarmonySuffix!
     set ExtraOptions2=-DOPENGL_INCLUDE_DIR=%CurrentDir%\helpers\toolchain_builder\opengl ^
                       -DOSG_EGL_LIBRARY=%EGL_LibPath% -DOSG_GLES_LIBRARY=%GLES_LibPath% -DVERSE_ENABLE_GLFW=OFF
-    cmake !ThirdDepOptions! !ExtraOptions! !ExtraOptions2! -DOSG_ROOT="%CurrentDir%\build\sdk_harmony" %CurrentDir%
+    cmake !ThirdDepOptions! !ExtraOptions! !ExtraOptions2! -DOSG_ROOT="%CurrentDir%\build\sdk_harmony!HarmonySuffix!" %CurrentDir%
     cmake --build . -j8 --target install
     if not !errorlevel! == 0 (goto exit)
 )
@@ -670,7 +693,7 @@ if not !errorlevel!==0 (
 where gradle -v >nul 2>&1
 if not %errorlevel%==0 (
     echo Gradle failed. Please make sure it can be found in PATH variable and JAVA_HOME points to JDK 11 or 17.
-    goto exit
+    goto :fail
 )
 
 if not exist %Sdl2Root%\ (
@@ -678,7 +701,7 @@ if not exist %Sdl2Root%\ (
     git clone --depth 1 --branch %Sdl2Version% https://github.com/libsdl-org/SDL.git %Sdl2Root%\
     if not exist %Sdl2Root%\ (
         echo SDL2 source folder not found. Please download and unzip it in ..\SDL2.
-        goto exit
+        goto :fail
     )
 )
 
@@ -705,11 +728,11 @@ if not exist %GradleLocalPropFile% (
             ) > "%GradleLocalPropFile%"
         ) else (
             echo Environment variable ANDROID_NDK not set. Unable to create local.properties.
-            goto exit
+            goto :fail
         )
     ) else (
         echo Environment variable ANDROID_SDK not set. Unable to create local.properties.
-        goto exit
+        goto :fail
     )
 )
 
@@ -743,9 +766,15 @@ gradle assemble%AndroidBuildType% -Pabi=%AndroidAbi%
 :: adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 :: adb logcat -s osgVerse SDL
 
+:fail
+set BuildExitCode=1
+goto exit
 :exit
-if not !errorlevel!==0 (
-    echo Last error = !errorlevel!
+:: Capture the build result before endlocal: endlocal resets errorlevel to 0,
+:: which would otherwise make a failed build look successful to the caller.
+if "!BuildExitCode!"=="0" if not "!errorlevel!"=="0" set BuildExitCode=!errorlevel!
+if not !BuildExitCode!==0 (
+    echo Last error = !BuildExitCode!
     if not defined OSGVERSE_NO_PAUSE pause
 )
 cd %CurrentDir%
@@ -770,12 +799,12 @@ if "!SourceCodePatched!"=="1" (
         %SedEXE% -i.bak "s/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_TESTCANCEL)/ADD_DEFINITIONS(-DHAVE_PTHREAD_TESTCANCEL)/g" "%OpenSceneGraphRoot%\src\OpenThreads\pthreads\CMakeLists.txt"
         %SedEXE% -i.bak "s/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_CANCEL)/ADD_DEFINITIONS(-DHAVE_PTHREAD_CANCEL)/g" "%OpenSceneGraphRoot%\src\OpenThreads\pthreads\CMakeLists.txt"
         %SedEXE% -i.bak "s/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_SETCANCELSTATE)/ADD_DEFINITIONS(-DHAVE_PTHREAD_SETCANCELSTATE)/g" "%OpenSceneGraphRoot%\src\OpenThreads\pthreads\CMakeLists.txt"
+        %SedEXE% -i.bak "0,/#if defined(__APPLE__) || defined(__OHOS__)/s//#if defined(__APPLE__)/" "%CurrentDir%\helpers\bim_reader\src\core\DoubleConvert.h"
     )
     call :KeepOsgFileTimes
 )
 echo Quited.
-endlocal
-goto :eof
+endlocal & exit /b %BuildExitCode%
 
 :: Remove a CMake cache that was generated by a different Visual Studio version.
 :: Keeping it makes cmake fail with "generator does not match" and leaves stale

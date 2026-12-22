@@ -1113,6 +1113,42 @@ Automatic SIMD detection and compilation:
 - MSYS2/MinGW also supported
 - PDB files installed with `VERSE_INSTALL_PDB_FILES=ON`
 
+**HarmonyOS / OHOS (HAP demo in `harmony/`):**
+- `Setup.bat|sh HARMONY` only cross-compiles OSG/osgVerse libraries into
+  `build/sdk_harmony*`; the runnable package is a `.hap`, built separately by
+  the `harmony/` hvigor/DevEco project (see `helpers/docs/harmony-ohos.md`).
+- `HARMONY_CMD` must point at the command-line tools root that contains
+  `sdk/default/openharmony/native`; the SDK used to package the HAP is a
+  separate `DEVECO_SDK_HOME` (DevEco Studio `sdk/`). Both must be the same API
+  level (26.x) or the HAP will load mismatched native libraries at runtime.
+- `Setup.sh HARMONY` needs Linux-host command-line tools: the Windows SDK
+  only has `clang.exe` while CMake looks for unsuffixed `clang` on Linux, and
+  WSL interop cannot translate CMake's POSIX include/sysroot paths.
+- ABI must match the target: phones/emulators with arm64 use `arm64-v8a`
+  (default, `build/sdk_harmony`); the DevEco x86_64 emulator needs
+  `OHOS_ABI=x86_64` (`build/sdk_harmonyx86_64`). Installing an arm64-only HAP
+  into an x86_64 emulator fails with `install parse native so failed / Abi type
+  ... does not match` (code 9568347). The committed `harmony/` project builds
+  both ABIs into one HAP.
+- In `harmony/entry/src/main/cpp/CMakeLists.txt` the SDK/library directory is
+  derived from `OHOS_ARCH`; keep the ABI -> directory mapping in sync with
+  `Setup.bat|sh` (`sdk_harmony` + ABI suffix, arm64 keeps the unsuffixed name).
+- `hvigorw` must run with DevEco's own Node (v24+) and Java; on Windows put
+  `<deveco>/tools/node` and `<deveco>/jbr/bin` at the front of PATH, otherwise
+  an old system Node fails with `SyntaxError: Use of const in strict mode` or
+  packaging fails with `spawn java ENOENT`.
+- After changing `harmony/entry/build-profile.json5` (`abiFilters`) or the
+  native CMakeLists, delete `harmony/entry/.cxx` and
+  `harmony/entry/build/default/outputs` so hvigor reconfigures; the native
+  libraries are staged into `harmony/entry/libs/<abi>/` at configure time.
+- HAP build outputs, `entry/libs/` and `local.properties` are gitignored inside
+  `harmony/`; do not commit them. Only the demo source/config belongs in Git.
+- The produced HAP is unsigned: `hdc app install` / DevEco debug work, but a
+  real device release needs a signingConfigs profile. `GraphicsWindowOHOS`
+  maps the XComponent `OHNativeWindow` to an EGL window surface; surface
+  callbacks must forward through the NAPI bridge in `napi_init.cpp` or nothing
+  renders. See `helpers/docs/harmony-ohos.md`.
+
 ## Windows 构建/调试实战经验（agent 必读）
 
 以下均来自实际踩坑，处理本仓库 Windows 构建与验证时先对照检查。
@@ -1206,6 +1242,7 @@ Automatic SIMD detection and compilation:
   在 `__APPLE__` 下回退到 `strtod` + `snprintf("%.*g")`（15→17 位最短可回读表示），
   其他平台仍走 `<charconv>`。**新增浮点转换代码必须使用该头**，整数重载可继续直接
   用 `std::from_chars/to_chars`。改动子模块后注意 `git status` 会显示 dirty。
+- OHOS 的 libc++ 完全没有浮点 `std::from_chars` 重载（double 重载被删除），`Setup.bat|sh HARMONY` 会在编译期用 sed 临时给 `parseDouble` 的 `__APPLE__` 加上 `|| defined(__OHOS__)`（`0,/re/` 只改第一处，不影响 `formatDouble`），结束前自动还原。不要手动改子模块源码：那样 `git status` 会显示 dirty，且改动只能随主仓库提交到一个未推送的子模块 commit。
 - DWG/DGN/DXF 的代码页转 UTF-8 使用 iconv：Linux glibc 自带、MSVC 走子模块的
   `src/dwg/win32_iconv.h`、Apple 平台需在 `plugins/osgdb_bim/CMakeLists.txt` 中显式
   `TARGET_LINK_LIBRARIES(... iconv)`；否则链接期报

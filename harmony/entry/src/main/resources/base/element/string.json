@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "osgVerse OpenHarmony demos"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "osgVerse native GraphicsWindowOHOS demo"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "osgVerse"
+    }
+  ]
+}

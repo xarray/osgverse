@@ -1,0 +1,6 @@
+# Obfuscation rules for the osgVerse OHOS demo.
+# The demo has no JS/ArkTS reflection requirements, keep it permissive.
+-enable-property-obfuscation
+-enable-toplevel-obfuscation
+-enable-filename-obfuscation
+-enable-export-obfuscation

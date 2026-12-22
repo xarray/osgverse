@@ -1,0 +1,10 @@
+{
+  "name": "libosgverse_ohos.so",
+  "types": "./Index.d.ts",
+  "version": "1.0.0",
+  "description": "Type declarations for the osgVerse OHOS NAPI module",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {}
+}

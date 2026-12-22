@@ -18,7 +18,7 @@ osgVerse, a complete 3D engine solution based on OpenSceneGraph.
 | UOS v20          | GCC 8.3 (or later)           | :heavy_check_mark: |       |
 | Mac OS X >14.4   | XCode                        | :heavy_check_mark: | Use Googla Angle to switch to Metal |
 | Android          | Android SDK 32 & NDK 27d     | :heavy_check_mark: | (TODO) Need to compile an example app |
-| OpenHarmony      | HarmonyCmd-26.0 (or later)   | :heavy_check_mark: | (TODO) Need to compile an example app |
+| OpenHarmony      | HarmonyCmd-26.0 (or later)   | :heavy_check_mark: | HAP demo in `harmony/`, see HarmonyOS section below |
 | IOS              |                              | :soon:             |       |
 | WebAssmebly      | Emscripten 3.1.64 (or later) | :heavy_check_mark: | Supports GLES2 (WebGL1) and GLES3 (WebGL2) |
 | WebGPU           | Emscripten 5.0.0 (or later) | :heavy_check_mark: | Supports GLES3 (need gles-on-webgpu) |
@@ -422,16 +422,33 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
     - $ ./Setup.bat
     - Select "5. Android / GLES3" and start building. Note: local.properties and settings.gradle will be regenerated if necessary.
   - TBD...
-4. HarmonyOS
-  - Download OpenJDK 17 from: https://jdk.java.net/archive/
-    - Unzip and set the JAVA_HOME variable to `<jdk_folder>`
-  - Download command-line tools from: https://developer.huawei.com/consumer/cn/download/
-  - Under Windows, run commands below in terminal:
-    - $ set HARMONY_CMD=`<harmony_cmd_folder>`
-    - $ cd `<osgverse_folder>`
-    - $ ./Setup.bat
-    - Select "6. Harmony / GLES3" and start building.
-  - TBD...
+4. HarmonyOS / OpenHarmony (OHOS)
+  - Download the HarmonyOS command-line tools (API 26 or later) from
+    https://developer.huawei.com/consumer/cn/download/ and unzip them to
+    `<harmony_cmd_folder>` (it must contain `sdk/default/openharmony/native`).
+  - Download and install DevEco Studio (needed for Node, hvigor and the SDK used by the HAP demo):
+    https://developer.huawei.com/consumer/cn/deveco-studio/.
+  - Step 1: cross-compile the OSG + osgVerse libraries with the setup script:
+    - (Windows) $ set HARMONY_CMD=`<harmony_cmd_folder>` && Setup.bat HARMONY
+    - (Linux)   $ export HARMONY_CMD=`<harmony_cmd_folder>` && ./Setup.sh HARMONY
+      (Linux needs the Linux build of the command-line tools; a Windows SDK
+      mounted via WSL cannot be used by CMake.)
+    - Results: `build/sdk_harmony` (arm64-v8a). To build for the x86_64 emulator,
+      set `OHOS_ABI=x86_64` first; that produces `build/sdk_harmonyx86_64` instead.
+  - Step 2: package the runnable HAP (the HarmonyOS equivalent of an Android APK).
+    The `harmony/` project links the libraries from step 1 and copies them into the HAP:
+    - $ set DEVECO_SDK_HOME=`<deveco_folder>`/sdk
+    - $ cd `<osgverse_folder>`/harmony
+    - $ node `<deveco_folder>`/tools/hvigor/bin/hvigorw.js --mode module -p module=entry@default -p product=default assembleHap
+    - Result: `harmony/entry/build/default/outputs/default/entry-default-unsigned.hap`
+      (contains both `libs/arm64-v8a` and `libs/x86_64` native libraries).
+  - Step 3: install and run on a device or emulator with hdc:
+    - $ hdc list targets
+    - $ hdc app install `entry-default-unsigned.hap`
+    - $ hdc shell aa start -a EntryAbility -b com.osgverse.harmonydemo
+    - $ hdc shell "hilog -x | grep -i osgVerse"
+  - See `helpers/docs/harmony-ohos.md` for detailed SDK setup, ABI rules, emulator
+    configuration, hilog/screenshot verification and real-device signing steps.
 5. IOS
   - Requires a full Xcode installation: the OpenSceneGraph build expects the
     iPhoneOS SDK under /Applications/Xcode.app/Contents/Developer/Platforms/.

@@ -1,4 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
+# NOTE: this script uses bash-only 'read -p'; it must run under bash, not /bin/sh
+# (dash). Keep the file in LF line endings so the shebang works on Linux/macOS.
 CurrentDir=$(cd $(dirname $0); pwd)
 CurrentSystem=$(uname)
 CurrentKernel=$(uname -r)
@@ -24,6 +26,25 @@ AndroidDebugPostfix=""      # OSG appends 'd' to library names in Debug builds
 if [ "$AndroidBuildType" = "Debug" ]; then
     AndroidDebugPostfix="d"
 fi
+
+# HarmonyOS related variables. HARMONY_CMD points at the command-line tools root
+# (the folder containing sdk/default/openharmony/native). OHOS_ABI overrides the
+# target architecture; arm64-v8a keeps the historical unsuffixed build dirs.
+HarmonyCmd="$HARMONY_CMD"
+if [ -z "$OHOS_ABI" ]; then
+    OHOS_ABI="arm64-v8a"
+fi
+HarmonyAbi="$OHOS_ABI"
+HarmonySuffix=""
+if [ "$HarmonyAbi" != "arm64-v8a" ]; then
+    HarmonySuffix="$HarmonyAbi"
+fi
+case "$HarmonyAbi" in
+    arm64-v8a)    HarmonySysrootArch="aarch64-linux-ohos" ;;
+    armeabi-v7a)  HarmonySysrootArch="arm-linux-ohos" ;;
+    x86_64)       HarmonySysrootArch="x86_64-linux-ohos" ;;
+    *)            HarmonySysrootArch="aarch64-linux-ohos" ;;
+esac
 
 MingwSystem=$(echo $CurrentSystem | grep "MINGW")
 WslKernel=$(echo $CurrentKernel | grep "Microsoft")
@@ -86,6 +107,8 @@ case "$QuietModeString" in
     "WEBGL2")    BuildMode="4"
                  QuietMode=1 ;;
     "ANDROID")   BuildMode="5"
+                 QuietMode=1 ;;
+    "HARMONY")   BuildMode="6"
                  QuietMode=1 ;;
     "WEBGPU")    BuildMode="7"
                  QuietMode=1 ;;
@@ -196,6 +219,10 @@ case "$BuildMode" in
     5)  echo "Android GLES 3."
         BuildResultChecker=build/osg_android/${AndroidBuildType}/${AndroidAbi}/lib/libosgViewer${AndroidDebugPostfix}.a
         CMakeResultChecker=build/osg_android/CMakeCache.txt
+        ;;
+    6)  echo "Harmony / OpenGLES 3 (ABI: $HarmonyAbi)."
+        BuildResultChecker=build/sdk_harmony${HarmonySuffix}/lib/libosgViewer.so
+        CMakeResultChecker=build/osg_harmony${HarmonySuffix}/CMakeCache.txt
         ;;
     7)  echo "WebAssembly WebGPU (Experimental)."
         BuildResultChecker=build/sdk_wasm_webgpu/lib/libosgViewer.a
@@ -412,6 +439,29 @@ EOF
             echo "Ignore creation of $GradleSettingsFile..."
         fi
     fi
+elif [ "$BuildMode" = '6' ]; then
+    # HarmonyOS toolchain: HARMONY_CMD must point at the command-line tools root
+    if [ -z "$HarmonyCmd" ] || [ ! -d "$HarmonyCmd" ]; then
+        echo "HARMONY_CMD not set or folder not found. Please download HarmonyCmd-26.x.x and"
+        echo "set it to the folder containing sdk/default/openharmony/native, e.g.:"
+        echo "  export HARMONY_CMD=/path/to/harmony-cmdline"
+        exit 1
+    fi
+    HarmonyToolchain="$HarmonyCmd/sdk/default/openharmony/native/build/cmake/ohos.toolchain.cmake"
+    if [ ! -f "$HarmonyToolchain" ]; then
+        echo "OHOS toolchain not found: $HarmonyToolchain"
+        exit 1
+    fi
+    # Prefer the CMake bundled with the command-line tools (matches the NDK)
+    HarmonyCMakeBin="$HarmonyCmd/sdk/default/openharmony/native/build-tools/cmake/bin"
+    if [ -d "$HarmonyCMakeBin" ]; then
+        PATH="$HarmonyCMakeBin:$PATH"
+        export PATH
+    fi
+    HarmonyLibDir="$HarmonyCmd/sdk/default/openharmony/native/sysroot/usr/lib/$HarmonySysrootArch"
+    GLES_LibPath="$HarmonyLibDir/libGLESv3.so"
+    EGL_LibPath="$HarmonyLibDir/libEGL.so"
+    echo "Harmony toolchain will use ABI: $HarmonyAbi ($HarmonySysrootArch)"
 fi
 
 # Check if CMake is already configured, or OSG is already built
@@ -444,7 +494,21 @@ fi
 
 # Compile 3rdparty libraries
 ThirdPartyBuildDir="$CurrentDir/build/3rdparty"
-if [ "$BuildMode" = '3' ] || [ "$BuildMode" = '4' ] || [ "$BuildMode" = '6' ] || [ "$BuildMode" = '7' ]; then
+if [ "$BuildMode" = '6' ]; then
+    # HarmonyOS: 3rdparty is cross-compiled with the OHOS toolchain
+    ThirdPartyBuildDir="$CurrentDir/build/3rdparty_harmony${HarmonySuffix}"
+    if [ ! -d "$ThirdPartyBuildDir" ]; then
+        mkdir -p "$ThirdPartyBuildDir"
+    fi
+    if [ "$SkipOsgBuild" = 0 ]; then
+        cd "$ThirdPartyBuildDir" || exit 1
+        if [ "$SkipCMakeConfig" = 0 ]; then
+            $CMakeExe -DCMAKE_TOOLCHAIN_FILE="$HarmonyToolchain" \
+                -DOHOS_ARCH="$HarmonyAbi" "$CurrentDir/helpers/toolchain_builder" || exit 1
+        fi
+        cmake --build . -j8 || exit 1
+    fi
+elif [ "$BuildMode" = '3' ] || [ "$BuildMode" = '4' ] || [ "$BuildMode" = '7' ]; then
     if [ "$QuietMode" = 0 ] && [ "$BuildMode" != '7' ]; then
         read -p "Would you like to use WASM 64bit (experimental, default: no)? (y/n) > " Wasm64Flag
         if [ "$Wasm64Flag" = 'y' ]; then
@@ -600,6 +664,20 @@ if [ "$SkipOsgBuild" = 0 ]; then
     PatchFileSafely 's#static BufferedExtensions s_extensions;#static BufferedExtensions\& s_extensions = *new BufferedExtensions;#g' "$OpenSceneGraphRoot/src/osg/GLExtensions.cpp"
     if [ "$BuildMode" = '3' ] || [ "$BuildMode" = '4' ] || [ "$BuildMode" = '7' ]; then
         PatchFileSafely 's#isTexture2DArraySupported = validContext#isTexture2DArraySupported = isTexture3DSupported;\/\/validContext#g' "$OpenSceneGraphRoot/src/osg/GLExtensions.cpp"
+    fi
+
+    # Fix OpenHarmony compilation errors: the OHOS libc does not provide the
+    # pthread cancel test macros used by OpenThreads, so comment them out.
+    if [ "$BuildMode" = '6' ]; then
+        PatchFileSafely 's/ADD_DEFINITIONS(-DHAVE_PTHREAD_TESTCANCEL)/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_TESTCANCEL)/g' "$OpenSceneGraphRoot/src/OpenThreads/pthreads/CMakeLists.txt"
+        PatchFileSafely 's/ADD_DEFINITIONS(-DHAVE_PTHREAD_CANCEL)/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_CANCEL)/g' "$OpenSceneGraphRoot/src/OpenThreads/pthreads/CMakeLists.txt"
+        PatchFileSafely 's/ADD_DEFINITIONS(-DHAVE_PTHREAD_SETCANCELSTATE)/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_SETCANCELSTATE)/g' "$OpenSceneGraphRoot/src/OpenThreads/pthreads/CMakeLists.txt"
+        # bim_reader is a third-party submodule; patch it in place (and revert at
+        # the end) instead of committing to the submodule. OHOS libc++ has no
+        # floating-point std::from_chars, so parseDouble must use strtod there.
+        # '0,/re/' limits the substitution to the first match (parseDouble) and
+        # leaves formatDouble's identical __APPLE__ guard untouched.
+        PatchFileSafely '0,/#if defined(__APPLE__)/s//#if defined(__APPLE__) || defined(__OHOS__)/' "$CurrentDir/helpers/bim_reader/src/core/DoubleConvert.h"
     fi
 
     # OpenSceneGraph's Apple branch unconditionally resets OPENGL_INCLUDE_DIR and
@@ -764,6 +842,29 @@ elif [ "$BuildMode" = '5' ]; then
     # Android toolchain
     echo "The compilation will be processed by Gradle..."
 
+elif [ "$BuildMode" = '6' ]; then
+
+    # HarmonyOS toolchain: OpenGLES 3 (OHOS sysroot)
+    if [ ! -d "$CurrentDir/build/osg_harmony${HarmonySuffix}" ]; then
+        mkdir -p "$CurrentDir/build/osg_harmony${HarmonySuffix}"
+    fi
+
+    ExtraOptions="
+        -DCMAKE_TOOLCHAIN_FILE=$HarmonyToolchain
+        -DOHOS_ARCH=$HarmonyAbi
+        -DOSG_WINDOWING_SYSTEM=None
+        -DOPENGL_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/opengl;$CurrentDir/helpers/osg_builder/ohos
+        -DEGL_LIBRARY=$EGL_LibPath -DOPENGL_gl_LIBRARY=$GLES_LibPath
+        -DCMAKE_INSTALL_PREFIX=$CurrentDir/build/sdk_harmony${HarmonySuffix}
+        -D_OPENTHREADS_ATOMIC_USE_GCC_BUILTINS_EXITCODE=\"0\""
+    if [ "$SkipOsgBuild" = 0 ]; then
+        cd "$CurrentDir/build/osg_harmony${HarmonySuffix}" || exit 1
+        if [ "$SkipCMakeConfig" = 0 ]; then
+            $CMakeExe $ThirdDepOptions $ExtraOptions -DOPENGL_PROFILE=GLES3 "$OpenSceneGraphRoot" || exit 1
+        fi
+        cmake --build . -j8 --target install --config Release || exit 1
+    fi
+
 elif [ "$BuildMode" = '7' ]; then
 
     # WASM toolchain (WebGPU, with GLES 3 served by gles-on-webgpu)
@@ -917,6 +1018,23 @@ elif [ "$BuildMode" = '5' ]; then
     # adb install -r android/app/build/outputs/apk/debug/app-debug.apk
     # adb logcat -s osgVerse SDL
 
+elif [ "$BuildMode" = '6' ]; then
+
+    # HarmonyOS toolchain: OpenGL ES
+    if [ ! -d "$CurrentDir/build/verse_harmony${HarmonySuffix}" ]; then
+        mkdir -p "$CurrentDir/build/verse_harmony${HarmonySuffix}"
+    fi
+    cd "$CurrentDir/build/verse_harmony${HarmonySuffix}" || exit 1
+
+    ExtraOptions2="
+        -DOPENGL_INCLUDE_DIR=$CurrentDir/helpers/toolchain_builder/opengl
+        -DOSG_EGL_LIBRARY=$EGL_LibPath -DOSG_GLES_LIBRARY=$GLES_LibPath
+        -DVERSE_ENABLE_GLFW=OFF"
+    OsgRootLocation="$CurrentDir/build/sdk_harmony${HarmonySuffix}"
+    $CMakeExe $ThirdDepOptions $ExtraOptions $ExtraOptions2 \
+        -DOSG_ROOT="$OsgRootLocation" "$CurrentDir" || exit 1
+    cmake --build . -j8 --target install --config Release || exit 1
+
 elif [ "$BuildMode" = '7' ]; then
 
     # WASM toolchain (WebGPU, with GLES 3 served by gles-on-webgpu)
@@ -1044,6 +1162,12 @@ if [ "$SkipOsgBuild" = 0 ]; then
     PatchFileSafely 's#NULL;\/\/dlopen\/\/(#dlopen(#g' "$OpenSceneGraphRoot/src/osgDB/DynamicLibrary.cpp"
     PatchFileSafely 's#;\/\/glTexParameterf(target, \/\/GL_TEXTURE_LOD_BIAS, _lodbias)#glTexParameterf(target, GL_TEXTURE_LOD_BIAS, _lodbias)#g' "$OpenSceneGraphRoot/src/osg/Texture.cpp"
     PatchFileSafely 's#isTexture2DArraySupported = isTexture3DSupported;\/\/validContext#isTexture2DArraySupported = validContext#g' "$OpenSceneGraphRoot/src/osg/GLExtensions.cpp"
+    if [ "$BuildMode" = '6' ]; then
+        PatchFileSafely 's/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_TESTCANCEL)/ADD_DEFINITIONS(-DHAVE_PTHREAD_TESTCANCEL)/g' "$OpenSceneGraphRoot/src/OpenThreads/pthreads/CMakeLists.txt"
+        PatchFileSafely 's/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_CANCEL)/ADD_DEFINITIONS(-DHAVE_PTHREAD_CANCEL)/g' "$OpenSceneGraphRoot/src/OpenThreads/pthreads/CMakeLists.txt"
+        PatchFileSafely 's/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_SETCANCELSTATE)/ADD_DEFINITIONS(-DHAVE_PTHREAD_SETCANCELSTATE)/g' "$OpenSceneGraphRoot/src/OpenThreads/pthreads/CMakeLists.txt"
+        PatchFileSafely '0,/#if defined(__APPLE__) || defined(__OHOS__)/s//#if defined(__APPLE__)/' "$CurrentDir/helpers/bim_reader/src/core/DoubleConvert.h"
+    fi
     if [ "$PlatformMac" = 1 ] && [ "$BuildMode" = '2' ]; then
         PatchFileSafely 's/^\([[:space:]]*\)#UNSET(OPENGL_gl_LIBRARY CACHE)/\1UNSET(OPENGL_gl_LIBRARY CACHE)/g' "$OpenSceneGraphRoot/CMakeLists.txt"
         PatchFileSafely 's/^\([[:space:]]*\)#UNSET(OPENGL_INCLUDE_DIR CACHE)/\1UNSET(OPENGL_INCLUDE_DIR CACHE)/g' "$OpenSceneGraphRoot/CMakeLists.txt"

@@ -1,0 +1,33 @@
+# HarmonyOS / DevEco Studio generated files. The native libraries under
+# entry/libs/arm64-v8a are re-staged by CMakeLists.txt from build/sdk_harmony
+# at configure time, so they must not be committed (root .gitignore excludes
+# *.so; this file covers their versioned names like libosg.so.161 as well).
+
+# Build outputs and CMake/Ninja caches
+build/
+**/build/
+.cxx/
+**/.cxx/
+oh_modules/
+**/oh_modules/
+node_modules/
+**/node_modules/
+
+# hvigor caches, reports and dependency maps
+.hvigor/
+
+# Staged prebuilt native libraries (auto-generated)
+entry/libs/
+entry/src/libs/
+
+# DevEco local machine settings (SDK paths are user-specific)
+local.properties
+
+# IDE / previewer / signing material
+.idea/
+.previewer/
+*.hap
+*.har
+*.p12
+*.cer
+*.p7b

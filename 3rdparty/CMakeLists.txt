@@ -696,7 +696,12 @@ ENDIF()
 
 IF(USE_WASM_OPTIONS)
     SET(LIBRARY_FILES ${LIBRARY_FILES} rlottie/rlottiewasm.cpp)
-ELSEIF(ANDROID OR IOS OR VERSE_USE_OHOS)
+ELSEIF(VERSE_USE_OHOS)
+    # SceneEditor links FileDialog::* from ui/Utilities.cpp, which calls tinyfd_*.
+    # tinyfiledialogs.c compiles on OHOS and safely falls back when no display is
+    # available, so include it to provide those symbols.
+    SET(LIBRARY_FILES ${LIBRARY_FILES} tinyfiledialogs.c tinyfiledialogs.h)
+ELSEIF(ANDROID OR IOS)
     # Do nothing?
 ELSE()
     SET(LIBRARY_FILES ${LIBRARY_FILES} tinyfiledialogs.c tinyfiledialogs.h microprofile.cpp)

@@ -1,0 +1,15 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "osgverse_harmony",
+  "version": "1.0.0",
+  "description": "osgVerse demos for HarmonyOS (OHOS) using the native GraphicsWindowOHOS",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {
+  },
+  "devDependencies": {
+    "@ohos/hvigor": "6.26.22",
+    "@ohos/hvigor-ohos-plugin": "6.26.22"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "osgVerse native GraphicsWindowOHOS demo entry",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {}
+}
