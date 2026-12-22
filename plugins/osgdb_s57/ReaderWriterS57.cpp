@@ -1,5 +1,6 @@
 #include <osg/io_utils>
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -106,6 +107,8 @@ namespace osgS57
         double lon0 = 0.0, lat0 = 0.0;
         double kx = 111194.93, ky = 111194.93;   // metres per degree
         S57::MolodenskyParams datum;             // dataset datum -> WGS-84
+        bool hopaShift = false;                  // M_HOPA SHIPAM offset present
+        double hopaLatDeg = 0.0, hopaLonDeg = 0.0; // WGS84 = data - this offset
         bool degreesOut = false;                 // true: x=lon, y=lat degrees
 
         void set(double lonMin, double latMin, double lonMax, double latMax)
@@ -125,6 +128,13 @@ namespace osgS57
             double lon = p.lon, lat = p.lat;
             if (!datum.identity)
                 S57::molodenskyToWGS84(datum, p.lon, p.lat, lon, lat);
+            if (hopaShift)
+            {
+                // SHIPAM stores the shift from the specified datum (WGS-84)
+                // to the datum of the data; invert it to reach WGS-84.
+                lat -= hopaLatDeg;
+                lon -= hopaLonDeg;
+            }
             if (degreesOut)
                 return osg::Vec3(static_cast<float>(lon),
                                  static_cast<float>(lat), 0.0f);
@@ -567,18 +577,71 @@ namespace osgS57
     // (metres, default), true = geographic WGS-84 degrees (EPSG:4326).
     static osgVerse::FeatureCollection* assembleChart(const ChartData& chart,
                                                       const S57::DatasetParameters& dspm,
-                                                      bool degreesOut)
+                                                      bool degreesOut,
+                                                      double displayScale = 0.0)
     {
         if (chart.features.empty()) return NULL;
+
+        // ---- M_HOPA horizontal datum shift (HORDAT + SHIPAM) -----------------
+        // S-57 Appendix A: SHIPAM = "latShift,lonShift" in minutes from the
+        // specified horizontal datum (HORDAT) to the datum of the data.
+        bool hopaFound = false, hopaValid = false;
+        int hopaHordat = 2; double hopaLatMin = 0.0, hopaLonMin = 0.0;
+        for (const FeatureRec& fr : chart.features)
+        {
+            if (fr.deleted || fr.objl != 304) continue;   // M_HOPA
+            int hordat = 0; bool haveHordat = false;
+            double latMin = 0.0, lonMin = 0.0; bool haveShipam = false;
+            for (const S57::AttributeInstance& a : fr.attrs)
+            {
+                if (a.code == 400)
+                {
+                    double v = 0.0;
+                    if (S57::attributeAsDouble(a.value, v)) { hordat = static_cast<int>(v); haveHordat = true; }
+                }
+                else if (a.code == 138)
+                {
+                    double la = 0.0, lo = 0.0;
+                    if (std::sscanf(a.value.c_str(), "%lf , %lf", &la, &lo) == 2)
+                        { latMin = la; lonMin = lo; haveShipam = true; }
+                    else if (std::sscanf(a.value.c_str(), "%lf,%lf", &la, &lo) == 2)
+                        { latMin = la; lonMin = lo; haveShipam = true; }
+                }
+            }
+            if (haveShipam)
+            {
+                hopaFound = true; hopaValid = true;
+                hopaHordat = haveHordat ? hordat : 2;
+                hopaLatMin = latMin; hopaLonMin = lonMin;
+                break;
+            }
+        }
 
         // ---- projection centre ------------------------------------------------
         Projection pr;
         if (chart.haveGeo) pr.set(chart.lonMin, chart.latMin, chart.lonMax, chart.latMax);
         pr.degreesOut = degreesOut;
         pr.datum = S57::molodenskyForHdat(dspm.hdat);
+        int shiftMethod = 0;   // 0 = none, 1 = built-in Molodensky, 2 = M_HOPA SHIPAM
+        if (hopaValid && hopaHordat == 2 && dspm.hdat != 2)
+        {
+            // SHIPAM already captures the WGS-84 <-> data datum offset; do not
+            // apply a second (possibly conflicting) built-in datum shift.
+            pr.datum.identity = true; pr.datum.known = true;
+            pr.hopaShift = true;
+            pr.hopaLatDeg = hopaLatMin / 60.0;
+            pr.hopaLonDeg = hopaLonMin / 60.0;
+            shiftMethod = 2;
+        }
+        else if (!pr.datum.identity && pr.datum.known)
+            shiftMethod = 1;
+        else if (hopaFound && hopaHordat != 2)
+            OSG_WARN << "[ReaderWriterS57] M_HOPA specifies HORDAT=" << hopaHordat
+                     << "; only WGS-84 (2) shift parameters are applied automatically"
+                     << std::endl;
         if (!pr.datum.known)
             OSG_WARN << "[ReaderWriterS57] HDAT=" << dspm.hdat
-                     << " is not in the built-in datum table (and no M_HOPA is "
+                     << " is not in the built-in datum table (and no usable M_HOPA is "
                      << "parsed); leaving coordinates in the dataset datum"
                      << std::endl;
 
@@ -587,11 +650,37 @@ namespace osgS57
         collection->setUserValue("CRS", std::string(degreesOut ?
             "WGS84 (EPSG:4326, degrees)" : "LocalTangentPlane (metres)"));
         collection->setUserValue("HorizontalDatum", (double)dspm.hdat);
-        if (pr.datum.known && !pr.datum.identity)
+        if (chart.haveGeo)
+        {
+            collection->setUserValue("LonMin", chart.lonMin);
+            collection->setUserValue("LonMax", chart.lonMax);
+            collection->setUserValue("LatMin", chart.latMin);
+            collection->setUserValue("LatMax", chart.latMax);
+        }
+        if (shiftMethod > 0)
+        {
             collection->setUserValue("DatumShiftedToWGS84", 1.0);
+            collection->setUserValue("DatumShiftMethod",
+                std::string(shiftMethod == 2 ? "M_HOPA(SHIPAM)" : "Molodensky"));
+        }
         for (const FeatureRec& fr : chart.features)
         {
             if (fr.deleted) continue;   // removed by an update cell
+            // Optional SCAMIN display-scale filter (S-52 scale minimum):
+            // feature is shown when displayScale <= SCAMIN.
+            if (displayScale > 0.0)
+            {
+                bool skipByScamin = false;
+                for (const S57::AttributeInstance& a : fr.attrs)
+                {
+                    if (a.code != 133) continue;   // SCAMIN
+                    double scamin = 0.0;
+                    if (S57::attributeAsDouble(a.value, scamin) &&
+                        scamin > 0.0 && displayScale > scamin)
+                        { skipByScamin = true; break; }
+                }
+                if (skipByScamin) continue;
+            }
             S57::ObjectClassInfo oi = S57::objectClass(fr.objl);
             std::string acr = oi.valid ? oi.acronym : "UNK" + std::to_string(fr.objl);
             std::string cls = oi.valid ? oi.name : "(unknown object class)";
@@ -1311,7 +1400,8 @@ namespace osgS57
     // coordinate decoding of every update (known pitfall).
     static osgVerse::FeatureCollection* buildChartWithUpdates(
         const I8211::Iso8211Reader& rdr, const std::string& basePath,
-        bool applyUpdates, bool degreesOut, const std::string& textEncoding = "")
+        bool applyUpdates, bool degreesOut, const std::string& textEncoding = "",
+        double displayScale = 0.0)
     {
         std::size_t n = rdr.recordCount();
         if (n == 0) return NULL;
@@ -1328,7 +1418,7 @@ namespace osgS57
         ChartData chart;
         parseDataset(rdr, dspm, chart);
         if (applyUpdates && !basePath.empty()) applyUpdateCells(basePath, chart, dspm);
-        return assembleChart(chart, dspm, degreesOut);
+        return assembleChart(chart, dspm, degreesOut, displayScale);
     }
 }  // namespace
 
@@ -1351,6 +1441,10 @@ public:
         supportsOption("TextEncoding",
             "8-bit encoding for ATTF/NATF text at lexical levels 0/1: latin1 "
             "(default), cp1251 or cp1250. Level 2 UCS-2 is always detected.");
+        supportsOption("DisplayScale",
+            "Optional display scale denominator (e.g. 25000). Features whose "
+            "SCAMIN is greater than this value are omitted (S-52 scale minimum). "
+            "Default: 0 = keep all features.");
         supportsOption("OutputCRS",
             "Output coordinate system: Local = local tangent plane in metres "
             "(default), WGS84 = geographic degrees (EPSG:4326). readImage "
@@ -1375,9 +1469,12 @@ public:
         std::string basePath = options ? options->getPluginStringData("S57_BASE_PATH") : "";
         std::string crs = options ? options->getPluginStringData("OutputCRS") : "";
         std::string enc = options ? options->getPluginStringData("TextEncoding") : "";
+        std::string scaleStr = options ? options->getPluginStringData("DisplayScale") : "";
+        double displayScale = scaleStr.empty() ? 0.0 : atof(scaleStr.c_str());
         bool degreesOut = forceDegreesOut ||
             (crs == "WGS84" || crs == "wgs84" || crs == "EPSG:4326");
-        return osgS57::buildChartWithUpdates(rdr, basePath, applyUpd, degreesOut, enc);
+        return osgS57::buildChartWithUpdates(rdr, basePath, applyUpd, degreesOut,
+                                             enc, displayScale);
     }
 
     virtual ReadResult readObject(const std::string& path, const Options* options) const
