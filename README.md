@@ -442,6 +442,9 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
     - $ node `<deveco_folder>`/tools/hvigor/bin/hvigorw.js --mode module -p module=entry@default -p product=default assembleHap
     - Result: `harmony/entry/build/default/outputs/default/entry-default-unsigned.hap`
       (contains both `libs/arm64-v8a` and `libs/x86_64` native libraries).
+      The demo renders the Sponza PBR scene with deferred shading and IBL; its
+      shaders/model/skybox are packed in `resources/rawfile/assets/` and unpacked
+      into the app sandbox on first launch (HAP is ~255 MB).
   - Step 3: install and run on a device or emulator with hdc:
     - $ hdc list targets
     - $ hdc app install `entry-default-unsigned.hap`

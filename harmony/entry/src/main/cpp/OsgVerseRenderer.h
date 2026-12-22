@@ -3,21 +3,31 @@
 
 #include <condition_variable>
 #include <mutex>
+#include <string>
 #include <thread>
-#include <vector>
 
 #include <osg/ref_ptr>
 
 namespace osgViewer { class Viewer; }
 namespace osg { class Group; class GraphicsContext; }
+namespace osgVerse { class Pipeline; }
 
-/** Owns the osgViewer and the GraphicsWindowOHOS that renders into the
-    XComponent surface. All EGL/OSG work is performed on one render thread,
-    started after OnSurfaceCreated delivers the OHNativeWindow. */
+/** Owns the osgViewer and the GraphicsWindowOHOS that renders the PBR scene
+    into the XComponent surface. All EGL/OSG work is performed on one render
+    thread, started after OnSurfaceCreated delivers the OHNativeWindow.
+
+    The renderer runs osgVerse's Standard Deferred pipeline over the Sponza
+    model with IBL lighting from the sunset skybox, mirroring the Android and
+    wasm/pbr_demo examples. Resources are read from filesDir/assets, extracted
+    from the HAP rawfile by AssetExtractor before rendering starts. */
 class OsgVerseRenderer
 {
 public:
     static OsgVerseRenderer* instance();
+
+    /** Absolute path of the extracted assets directory (filesDir/assets).
+        Must be set before the render loop builds the scene. */
+    void setAssetDir(const std::string& dir);
 
     /** Called from OnSurfaceCreated / OnSurfaceChanged. The first call starts
         the render thread; later calls resize the existing EGL surface. */
@@ -25,9 +35,6 @@ public:
 
     /** Called from OnSurfaceDestroyed. Stops the render loop and drops EGL. */
     void surfaceDestroyed();
-
-    /** Select which demo scene is shown (see demos list in Index.ets). */
-    void selectDemo(int index);
 
     /** Touch input forwarded from DispatchTouchEvent.
         action: 0=down, 1=up, 2=move, 3=cancel. */
@@ -40,16 +47,14 @@ private:
     OsgVerseRenderer& operator=(const OsgVerseRenderer&);
 
     void renderLoop();
-    osg::ref_ptr<osg::Group> buildScene(int index);
 
     std::mutex _mutex;
     std::condition_variable _cv;
     std::thread _thread;
 
-    void* _window;          // borrowed OHNativeWindow*
+    std::string _assetDir;          // filesDir/assets (set from ArkTS)
+    void* _window;                  // borrowed OHNativeWindow*
     int _width, _height;
-    int _demoIndex;
-    int _appliedDemoIndex;
     bool _running;
     bool _surfaceValid;
 

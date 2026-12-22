@@ -1,0 +1,2 @@
+# Old shader revisions kept on disk while tuning; only the live GLSL is versioned.
+*.bak

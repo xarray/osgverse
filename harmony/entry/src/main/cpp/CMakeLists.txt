@@ -48,7 +48,7 @@ INCLUDE_DIRECTORIES(
     ${OSGVERSE_SDK}/include
 )
 
-LINK_DIRECTORIES(${OSGVERSE_SDK}/lib)
+LINK_DIRECTORIES(${OSGVERSE_SDK}/lib ${OSGVERSE_SDK}/lib/osgPlugins-3.6.5)
 
 # Stage the prebuilt OSG / osgVerse shared libraries (plus the OHOS C++ and
 # OpenMP runtimes) into the HAP's native-libs directory so hvigor packages them.
@@ -77,9 +77,27 @@ FOREACH(RUNTIME_SO libomp.so libc++_shared.so)
     ENDIF()
 ENDFOREACH()
 
+# Stage the OSG/osgVerse plugins required by the PBR pipeline. These live in
+# lib/osgPlugins-* (no "lib" prefix) and are registered explicitly via
+# USE_OSGPLUGIN() in OsgVerseRenderer.cpp, so they must be loaded at startup.
+FILE(GLOB PLUGIN_SO_FILES "${OSGVERSE_SDK}/lib/osgPlugins-*/osgdb_glsl.so"
+                          "${OSGVERSE_SDK}/lib/osgPlugins-*/osgdb_verse_gltf.so"
+                          "${OSGVERSE_SDK}/lib/osgPlugins-*/osgdb_verse_image.so")
+FOREACH(PLUGIN_SO ${PLUGIN_SO_FILES})
+    GET_FILENAME_COMPONENT(PLUGIN_SO_NAME "${PLUGIN_SO}" NAME)
+    EXECUTE_PROCESS(COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${PLUGIN_SO}" "${HAP_LIB_DIR}/${PLUGIN_SO_NAME}")
+ENDFOREACH()
+# The plugin files have no "lib" prefix, so a plain -losgdb_glsl fails. Use the
+# linker's -l:<exact-filename> form; their directory was added to LINK_DIRECTORIES
+# above so the DT_NEEDED entry is the bare file name present in the HAP's libs/<abi>/.
+SET(PBR_PLUGIN_LIBS -l:osgdb_glsl.so -l:osgdb_verse_gltf.so -l:osgdb_verse_image.so)
+MESSAGE(STATUS "[osgVerse] PBR plugins: ${PBR_PLUGIN_LIBS}")
+
 ADD_LIBRARY(osgverse_ohos SHARED
     napi_init.cpp
     OsgVerseRenderer.cpp
+    AssetExtractor.cpp
 )
 
 # ace_ndk.z provides the OH_NativeXComponent APIs, hilog_ndk.z the OHOS log,
@@ -88,6 +106,7 @@ TARGET_LINK_LIBRARIES(osgverse_ohos
     ace_napi.z
     ace_ndk.z
     hilog_ndk.z
+    rawfile.z
     native_window
     EGL
     GLESv3
@@ -100,4 +119,6 @@ TARGET_LINK_LIBRARIES(osgverse_ohos
     osgText
     osg
     OpenThreads
+    # PBR plugins: pass full paths because their files have no "lib" prefix.
+    ${PBR_PLUGIN_LIBS}
 )

@@ -14,6 +14,7 @@
 #include <osgViewer/GraphicsWindow>   // USE_GRAPICSWINDOW_IMPLEMENTATION
 
 #include "OsgVerseRenderer.h"
+#include "AssetExtractor.h"
 
 // Register the "OHOS" windowing system backed by GraphicsWindowOHOS.
 USE_GRAPICSWINDOW_IMPLEMENTATION(OHOS)
@@ -104,17 +105,29 @@ namespace
         return NULL;
     }
 
-    /** NAPI: selectDemo(index) */
-    napi_value SelectDemo(napi_env env, napi_callback_info info)
+    /** NAPI: prepareAssets(resourceManager, filesDir)
+        Extracts the PBR resources from the HAP rawfile into <filesDir>/assets
+        and hands the directory to OsgVerseRenderer before rendering starts. */
+    napi_value PrepareAssets(napi_env env, napi_callback_info info)
     {
-        size_t argc = 1;
-        napi_value args[1] = { NULL };
+        size_t argc = 2;
+        napi_value args[2] = { NULL, NULL };
         napi_get_cb_info(env, info, &argc, args, NULL, NULL);
-        int32_t index = 0;
-        if (argc >= 1 && args[0] != NULL)
-            napi_get_value_int32(env, args[0], &index);
-        LOGI("selectDemo index=%d", index);
-        OsgVerseRenderer::instance()->selectDemo(index);
+        if (argc < 2 || args[0] == NULL || args[1] == NULL)
+        {
+            LOGW("prepareAssets needs (resourceManager, filesDir)");
+            return NULL;
+        }
+
+        size_t len = 0;
+        napi_get_value_string_utf8(env, args[1], NULL, 0, &len);
+        std::string filesDir(len, '\0');
+        if (len > 0)
+            napi_get_value_string_utf8(env, args[1], &filesDir[0], len + 1, &len);
+
+        std::string assetDir = AssetExtractor::extract(env, args[0], filesDir);
+        LOGI("prepareAssets assetDir=%{public}s", assetDir.c_str());
+        OsgVerseRenderer::instance()->setAssetDir(assetDir);
         return NULL;
     }
 
@@ -123,7 +136,7 @@ namespace
         g_env = env;
         napi_property_descriptor desc[] = {
             { "bindContext", NULL, BindContext, NULL, NULL, NULL, napi_default_method, NULL },
-            { "selectDemo", NULL, SelectDemo, NULL, NULL, NULL, napi_default_method, NULL },
+            { "prepareAssets", NULL, PrepareAssets, NULL, NULL, NULL, napi_default_method, NULL },
         };
         napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
 

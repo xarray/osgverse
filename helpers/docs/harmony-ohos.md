@@ -32,6 +32,18 @@ page (`harmony/entry/src/main/ets/pages/Index.ets`) binds the NAPI module
 touch events into the renderer (`harmony/entry/src/main/cpp/napi_init.cpp`,
 `OsgVerseRenderer.cpp`).
 
+The HAP ships a single example: the **PBR Sponza** scene rendered through
+`osgVerse::setupStandardPipeline()` (deferred shading + IBL from `sunset.png`),
+matching the Android and `wasm/pbr_demo` examples. The resources are stored in
+`entry/src/main/resources/rawfile/assets/` (shaders, `models/Sponza`, and
+`skyboxes/sunset.png` + `sunset.ibl.rseq`). Because OSG reads files through the
+normal file API, `AssetExtractor.cpp` copies them from rawfile into
+`<filesDir>/assets` once (guarded by a `.version` marker) when the page starts;
+`napi_init.cpp` exposes this as `prepareAssets(resourceManager, filesDir)`. The
+renderer then uses that directory as `BASE_DIR` and registers the `glsl`,
+`verse_gltf` and `verse_image` plugins before building the pipeline. The old
+three-demo selector (`selectDemo`) has been removed.
+
 ## 2. Prerequisites
 
 1. HarmonyOS command-line tools (API 26 or later) **matching your build host**,
@@ -97,8 +109,11 @@ Verify the result:
 The `harmony/` directory is a standard DevEco "Stage model" application. Its
 `entry/src/main/cpp/CMakeLists.txt` links against `build/sdk_harmony*` and, at
 configure time, copies every SDK `.so` (plus `libomp.so` and
-`libc++_shared.so` from `DEVECO_SDK_HOME`) into `entry/libs/<abi>/`, so hvigor
-packages them into the HAP.
+`libc++_shared.so` from `DEVECO_SDK_HOME`, and the `glsl` / `verse_gltf` /
+`verse_image` plugins from `lib/osgPlugins-*`) into `entry/libs/<abi>/`, so
+hvigor packages them into the HAP. The PBR resources under
+`resources/rawfile/assets/` are included as well, which makes the HAP about
+255 MB (Sponza textures + two 19 MB skybox files).
 
 `entry/build-profile.json5` declares `abiFilters: ["arm64-v8a", "x86_64"]`, so
 one HAP supports both arm64 devices and the x86_64 emulator. To build only one
@@ -178,8 +193,9 @@ requires an x86_64 native library set, which is why `OHOS_ABI=x86_64` exists.
 
 1. **Process**: `hdc shell ps -ef | grep harmonydemo` shows
    `com.osgverse.harmonydemo` running.
-2. **NAPI bridge**: `hilog -x | grep osgVerse` shows
-   `osgVerseNAPI: selectDemo index=...` when a demo is chosen.
+2. **Startup**: `hilog -x | grep osgVerse` shows
+   `osgVerseAsset: extracting rawfile assets ...` on the first launch (then
+   "already extracted"), followed by `osgVerseRender: Standard pipeline ready`.
 3. **Rendering**: `hilog -x | grep DGLES` shows repeated
    `eglSwapBuffers_special ... API_num` lines from the app PID — proof that
    the EGL surface is drawing frames. These are software-GPU throughput
@@ -192,8 +208,10 @@ requires an x86_64 native library set, which is why `OHOS_ABI=x86_64` exists.
 & $hdc file recv /data/local/tmp/osg.jpeg ".\osg.jpeg"
 ```
 
-A correct screenshot shows the demo list UI and a rotating 3D model inside the
-XComponent (not a black screen). Touch gestures (drag to orbit, pinch to zoom)
+A correct screenshot shows the "osgVerse OHOS · PBR" header and the Sponza
+atrium with IBL lighting inside the XComponent (not a black screen). The first
+launch spends a few seconds unpacking ~90 MB into the sandbox before the scene
+appears. Touch gestures (drag to orbit, pinch to zoom)
 cannot be injected with `hdc shell input` on this emulator; they are tested by
 hand in the DevEco emulator window or on a real device.
 
