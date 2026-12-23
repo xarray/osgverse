@@ -2409,6 +2409,18 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
 - 按用户要求，WebGPU/WASM 版本的云验证先写入根目录 `TODO_cn.md`（体积云后续项第①条：WGSL
   `sampler3D`+`textureLod`、RG8 手动 mip 上传、必要时 RGBA8/无 mip 回退、headless wasm 回归）。
 
+## 体积云示例全屏铺满与 HUD 提示（2026-12-23）
+
+- 全屏只占左下角的根因：`ResizeProjectionHandler` 在首个 `FRAME` 事件里用 `ea.getWindowWidth/Height()`，
+  无边框全屏窗口刚创建时事件里仍是 OSG 默认尺寸（1280×1024），HUD `displayCamera` 的视口因此固定在
+  左下 1280×1024；后续窗口没有 RESIZE 事件便一直错位。
+- 修复：处理函数改为从 `GraphicsWindow::getWindowRectangle()`（回退 traits / 相机视口 / 事件）查询真实
+  窗口尺寸，并在尺寸变化时同步更新主相机投影、合成 HUD 视口以及 `HeadUpDisplayCanvas` 相机视口与正交投影。
+- 示例新增 `HeadUpDisplayCanvas` 屏幕文字：顶部状态行（当前云型/种子/侵蚀/密度/散射/雾/模式）随切换与
+  调参实时刷新；底部两行操作提示（云型按键 1~9、参数键 `[ ] - = , . ; '` 与鼠标旋转），白字黑色描边。
+- 验证（Linux/GTX1070）：默认无边框全屏 1920×1080 下清屏色区域 0%（场景铺满四象限）；窗口 640×360
+  与按 `f` 切全屏均铺满且 HUD 正常；单层/`--cloud-stack`/`--cloud-legacy`/`--cloud-atmosphere` 无错误。
+
 ## Contributing
 
 When contributing:

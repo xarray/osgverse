@@ -8,15 +8,19 @@
 #include <osgGA/GUIEventHandler>
 #include <osgGA/StateSetManipulator>
 #include <osgGA/TrackballManipulator>
+#include <osgViewer/GraphicsWindow>
 #include <osgViewer/Viewer>
 #include <osgViewer/ViewerEventHandlers>
 #include <osgViewer/config/SingleWindow>
+#include <iomanip>
 #include <iostream>
 #include <memory>
+#include <sstream>
 
 #include <pipeline/Pipeline.h>
 #include <pipeline/Utilities.h>
 #include <pipeline/VolumetricCloud.h>
+#include <ui/Utilities.h>
 #include <VerseCommon.h>
 
 #ifndef _DEBUG
@@ -194,40 +198,67 @@ static void applyFormationView(osgGA::TrackballManipulator* manipulator,
     manipulator->setHomePosition(eye, focus, osg::Z_AXIS);
 }
 
+static const wchar_t* cloudTypeNameCN(int type)
+{
+    static const wchar_t* names[] = {
+        L"层云", L"层积云", L"积云", L"积雨云", L"卷云",
+        L"荚状云", L"乳状云", L"超级单体", L"云海", L"自定义"
+    };
+    return (type >= 0 && type < 10) ? names[type] : L"未知";
+}
+
 class ResizeProjectionHandler : public osgGA::GUIEventHandler
 {
 public:
-    ResizeProjectionHandler(osg::Camera* cam, osg::Camera* hud, double fovY, double zn, double zf)
-        : _camera(cam), _hud(hud), _fovY(fovY), _znear(zn), _zfar(zf), _synced(false) {}
+    ResizeProjectionHandler(osg::Camera* cam, osg::Camera* hud, double fovY, double zn, double zf,
+                            osg::Camera* canvas = NULL)
+        : _camera(cam), _hud(hud), _canvas(canvas), _fovY(fovY), _znear(zn), _zfar(zf),
+          _lastWidth(0), _lastHeight(0) {}
 
     virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
     {
-        bool firstFrame = (ea.getEventType() == osgGA::GUIEventAdapter::FRAME && !_synced);
-        if ((ea.getEventType() == osgGA::GUIEventAdapter::RESIZE || firstFrame) && _camera.valid())
+        int evType = ea.getEventType();
+        if ((evType != osgGA::GUIEventAdapter::FRAME &&
+             evType != osgGA::GUIEventAdapter::RESIZE) || !_camera.valid())
+            return false;
+
+        // Query the real window size from the graphics context. The first FRAME event still
+        // carries OSG's default size (e.g. 1280x1024) when a borderless fullscreen window was
+        // just created, which used to make the HUD viewport cover only the lower-left part.
+        int w = 0, h = 0;
+        osg::GraphicsContext* gc = _camera->getGraphicsContext();
+        osgViewer::GraphicsWindow* gw = dynamic_cast<osgViewer::GraphicsWindow*>(gc);
+        if (gw) { int x = 0, y = 0; gw->getWindowRectangle(x, y, w, h); }
+        if ((w <= 0 || h <= 0) && gc && gc->getTraits())
         {
-            int w = std::max(1, ea.getWindowWidth()), h = std::max(1, ea.getWindowHeight());
-            if (ea.getWindowWidth() <= 0 || ea.getWindowHeight() <= 0)
-            {
-                osg::GraphicsContext* gc = _camera->getGraphicsContext();
-                if (gc && gc->getTraits())
-                {
-                    w = std::max(1, gc->getTraits()->width);
-                    h = std::max(1, gc->getTraits()->height);
-                }
-            }
-            _camera->setProjectionMatrixAsPerspective(_fovY, (double)w / h, _znear, _zfar);
-            // The scene/cloud buffers keep their allocation, but the HUD viewport has to
-            // follow the window or the composite quad is displayed as a cropped region
-            if (_hud.valid()) _hud->setViewport(0, 0, w, h);
-            _synced = true;
+            w = gc->getTraits()->width; h = gc->getTraits()->height;
+        }
+        if ((w <= 0 || h <= 0) && _camera->getViewport())
+        {
+            const osg::Viewport* vp = _camera->getViewport();
+            w = (int)(vp->width() + 0.5); h = (int)(vp->height() + 0.5);
+        }
+        if (w <= 0 || h <= 0) { w = ea.getWindowWidth(); h = ea.getWindowHeight(); }
+        if (w <= 0 || h <= 0) return false;
+        if (w == _lastWidth && h == _lastHeight) return false;
+        _lastWidth = w; _lastHeight = h;
+
+        _camera->setProjectionMatrixAsPerspective(_fovY, (double)w / std::max(1, h), _znear, _zfar);
+        // The scene/cloud buffers keep their allocation, but the HUD viewports have to
+        // follow the window or the composite quad is displayed as a cropped region
+        if (_hud.valid()) _hud->setViewport(0, 0, w, h);
+        if (_canvas.valid())
+        {
+            _canvas->setViewport(0, 0, w, h);
+            _canvas->setProjectionMatrix(osg::Matrix::ortho(0.0, w, 0.0, h, -1.0, 1.0));
         }
         return false;
     }
 
 protected:
-    osg::observer_ptr<osg::Camera> _camera, _hud;
+    osg::observer_ptr<osg::Camera> _camera, _hud, _canvas;
     double _fovY, _znear, _zfar;
-    bool _synced;
+    int _lastWidth, _lastHeight;
 };
 
 int main(int argc, char** argv)
@@ -404,13 +435,58 @@ int main(int argc, char** argv)
         applyFormationView(manipulator.get(), desc, baseLayer.formationCenter, fovY);
     }
 
+    // On-screen help drawn with HeadUpDisplayCanvas (screen-space text above the composite)
+    osgVerse::HeadUpDisplayCanvas hudCanvas;
+    osg::Camera* hudCamera = hudCanvas.create(width, height);
+    float uiRatio = std::min((float)width / 1920.0f, (float)height / 1080.0f);
+    uiRatio = osg::clampBetween(uiRatio, 0.5f, 2.0f);
+    int statusFont = std::max(11, (int)(20.0f * uiRatio + 0.5f));
+    int hintFont = std::max(10, (int)(18.0f * uiRatio + 0.5f));
+    hudCanvas.createText("status", L"", statusFont, std::max(300, width - 60),
+                         std::max(24, statusFont + 18), "root",
+                         osgVerse::HeadUpDisplayCanvas::FREE,
+                         osgVerse::HeadUpDisplayCanvas::TOP);
+    hudCanvas.createText(
+        "hint",
+        L"云型切换 [1]层云 [2]层积云 [3]积云 [4]积雨云 [5]卷云 [6]荚状云 [7]乳状云 [8]超级单体 [9]云海\n"
+        L"参数 [ [ / ] ]侵蚀  [ - / = ]密度  [ , / . ]散射  [ ; / ' ]雾   鼠标拖拽旋转视角",
+        hintFont, std::max(300, width - 30), std::max(30, (int)(hintFont * 2.8f)), "root",
+        osgVerse::HeadUpDisplayCanvas::FREE, osgVerse::HeadUpDisplayCanvas::BOTTOM);
+    for (std::map<std::string, osg::ref_ptr<osgText::Text>>::iterator it = hudCanvas.texts.begin();
+         it != hudCanvas.texts.end(); ++it)
+    {
+        if (!it->second.valid()) continue;
+        it->second->setColor(osg::Vec4(1.0f, 1.0f, 1.0f, 1.0f));
+        it->second->setBackdropType(osgText::Text::OUTLINE);
+        it->second->setBackdropColor(osg::Vec4(0.0f, 0.0f, 0.0f, 0.9f));
+    }
+    root->addChild(hudCamera);
+
     // Shared editable state for the demo: preset switches and live parameter tuning
     std::shared_ptr<osgVerse::CloudLayerSettings> state =
         std::make_shared<osgVerse::CloudLayerSettings>(baseLayer);
-    auto pushLayer = [clouds, state, stackCloud]()
+    auto refreshHud = [&hudCanvas, state]()
+    {
+        std::map<std::string, osg::ref_ptr<osgText::Text>>::iterator it = hudCanvas.texts.find("status");
+        if (it == hudCanvas.texts.end() || !it->second.valid()) return;
+        std::wostringstream ws;
+        ws << L"当前云型 [" << ((int)state->type + 1) << L"] " << cloudTypeNameCN((int)state->type)
+           << L"   种子 " << state->seed
+           << L"   侵蚀 " << std::fixed << std::setprecision(2) << state->formErosion
+           << L"   密度 " << state->formDensity
+           << L"   散射 " << state->scattering
+           << L"   雾 " << state->haze
+           << (state->formation ? L"   形成模式" : L"   天气层模式");
+        if (state->formationTiling > 1) ws << L"   平铺 x" << state->formationTiling;
+        std::wstring text = ws.str();
+        it->second->setText(text.c_str());
+    };
+    auto pushLayer = [clouds, state, stackCloud, refreshHud]()
     {
         addCloudLayers(clouds.get(), *state, stackCloud);
+        refreshHud();
     };
+    refreshHud();
 
     // Switch cloud presets at runtime: 1..9 = Stratus, Stratocumulus, Cumulus, Cumulonimbus,
     // Cirrus, Lenticular, Mammatus, Supercell, Sea of clouds
@@ -489,7 +565,7 @@ int main(int argc, char** argv)
     viewer.getCamera()->setComputeNearFarMode(osg::Camera::DO_NOT_COMPUTE_NEAR_FAR);
     viewer.getCamera()->setProjectionMatrixAsPerspective(fovY, aspect, znear, zfar);
     viewer.addEventHandler(new ResizeProjectionHandler(
-        viewer.getCamera(), displayCamera, fovY, znear, zfar));
+        viewer.getCamera(), displayCamera, fovY, znear, zfar, hudCamera));
 
     osgVerse::configureViewerForAgent(arguments, &viewer);
     viewer.run();
