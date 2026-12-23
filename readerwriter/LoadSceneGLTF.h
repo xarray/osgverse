@@ -1,8 +1,10 @@
 #ifndef MANA_READERWRITER_LOADSCENE_GLTF_HPP
 #define MANA_READERWRITER_LOADSCENE_GLTF_HPP
 
+#include <osg/Array>
 #include <osg/Texture2D>
 #include <osg/Geode>
+#include <osg/Geometry>
 #include <osg/MatrixTransform>
 #include <iterator>
 #include <fstream>
@@ -13,8 +15,21 @@
 #include "animation/PlayerAnimation.h"
 #include "Export.h"
 
+namespace osgDB { class Options; }
+
 namespace osgVerse
 {
+    class LoaderGLTF;
+
+    /** Callback for application-specific vertex attributes that are not part of
+        glTF, 3D Tiles or 3D Gaussian Splatting (for example _WHEEL / _SLOT / _LAMP).
+        Return true if the attribute was handled. Set it on osgDB::Options with
+        setPluginData("CustomAttributeFunction", (void*)func). */
+    typedef bool (*CustomAttributeFunc)(LoaderGLTF* loader, osg::Geometry* geom,
+                                        const std::string& name,
+                                        const tinygltf::Primitive& primitive,
+                                        const tinygltf::Accessor& accessor);
+
     class LoaderGLTF : public osg::Referenced
     {
     public:
@@ -22,10 +37,16 @@ namespace osgVerse
         // only (no PlayerAnimation / OZZ skinning data), which is what an auto-rigging pipeline
         // needs as input
         LoaderGLTF(std::istream& in, const std::string& d, bool isBinary, int usingPBR,
-                   bool yUp = true, bool skinning = true);
+                   bool yUp = true, bool skinning = true,
+                   const osgDB::Options* options = NULL);
 
         osg::Group* getRoot() { return _root.get(); }
         tinygltf::Model& getModelData() { return _modelDef; }
+
+        /** Decode a scalar accessor (including KHR_mesh_quantization and
+            EXT_meshopt_compression data) into per-vertex floats. Intended for use
+            from a CustomAttributeFunc. */
+        bool readScalarAttribute(const tinygltf::Accessor& accessor, osg::FloatArray& values);
 
     protected:
         struct DeferredMeshData
@@ -91,6 +112,9 @@ namespace osgVerse
         void applyBlendshapeWeights(osg::Geode* geode, const std::vector<double>& weights,
                                     const tinygltf::Value& targetNames);
 
+        bool getAttributeBuffer(const std::string& name, const tinygltf::Accessor& accessor,
+                                const unsigned char*& bufferData, size_t& offset,
+                                size_t& stride, int& size, int& compSize, int& compNum);
         inline void copyBufferData(void* dst, const void* src, size_t size,
                                    size_t stride, size_t count)
         {
@@ -115,14 +139,16 @@ namespace osgVerse
         VrmCharacterData _vrmCharacterData;
         tinygltf::Model _modelDef;
         std::string _workingDir;
+        CustomAttributeFunc _customAttributeFunc;
         int _usingMaterialPBR; bool _3dtilesFormat; bool _enableSkinning;
     };
 
     OSGVERSE_RW_EXPORT osg::ref_ptr<osg::Group> loadGltf(
-        const std::string& file, bool isBinary, int usingPBR, bool yUp = true, bool skinning = true);
+        const std::string& file, bool isBinary, int usingPBR, bool yUp = true, bool skinning = true,
+        const osgDB::Options* options = NULL);
     OSGVERSE_RW_EXPORT osg::ref_ptr<osg::Group> loadGltf2(
         std::istream& in, const std::string& dir, bool isBinary, int usingPBR,
-        bool yUp = true, bool skinning = true);
+        bool yUp = true, bool skinning = true, const osgDB::Options* options = NULL);
 }
 
 #endif

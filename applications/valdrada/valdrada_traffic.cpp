@@ -1,4 +1,5 @@
 #include "valdrada_traffic.h"
+#include "valdrada_gltf.h"
 #include "valdrada_roadnav.h"
 #include "valdrada_glow.h"
 #include "ctl1/Ctl1RoadGraph.h"
@@ -391,7 +392,8 @@ namespace
     static bool loadPrototype(const std::string& path, ValdradaVehiclePrototype& proto)
     {
         GlbMeta meta = readGlbMeta(path);
-        osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(path);
+        osg::ref_ptr<osgDB::Options> options = valdrada::createGltfOptions();
+        osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(path, options.get());
         if (!node.valid()) return false;
         std::vector<LoadedGeom> collected[3];
         collectGeoms(node.get(), osg::Matrix::identity(), 0, collected);

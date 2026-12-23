@@ -31,6 +31,8 @@ public:
         supportsOption("UpAxis", "Set up axis to Y (0) or Z (1) (default = 0)");
         supportsOption("DisabledSkinning", "Load a static mesh only: do not create character "
                        "skeletons / skinning data (useful before auto-rigging)");
+        supportsOption("CustomAttributeFunction", "The custom function from setPluginData() to handle "
+                       "application-specific vertex attributes (returns true when handled)");
         supportsOption("WriteImageHint=<hint>", "Export option: Hint of writing image to stream: "
                        "<IncludeData> writes Image::data() directly; "
                        "<IncludeFile> writes the image file itself to stream; "
@@ -58,7 +60,7 @@ public:
         if (ext == "cmpt")
         {
             std::ifstream fin(fileName, std::ios::in | std::ios::binary);
-            group = readCesiumFormatCmpt(fin, osgDB::getFilePath(fileName), yUp == 0);
+            group = readCesiumFormatCmpt(fin, osgDB::getFilePath(fileName), yUp == 0, options);
         }
         else if (ext == "pnts")
         {
@@ -67,10 +69,10 @@ public:
         }
         else if (ext == "glb" || ext == "b3dm" || ext == "i3dm" || ext == "vrm")
             group = osgVerse::loadGltf(fileName, true, (noPBR == 1) ? 0 : (forcedPBR == 0 ? 1 : 2),
-                                       yUp == 0, skinning).get();
+                                       yUp == 0, skinning, options).get();
         else
             group = osgVerse::loadGltf(fileName, false, (noPBR == 1) ? 0 : (forcedPBR == 0 ? 1 : 2),
-                                       yUp == 0, skinning).get();
+                                       yUp == 0, skinning, options).get();
         if (!group) OSG_WARN << "[ReaderWriterGLTF] Failed to load " << fileName << std::endl;
         return group.get();
     }
@@ -92,7 +94,7 @@ public:
                 std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
                 if (dir.empty()) dir = osgDB::getFilePath(fileName);
 
-                if (ext == "cmpt") return readCesiumFormatCmpt(fin, dir, yUp);
+                if (ext == "cmpt") return readCesiumFormatCmpt(fin, dir, yUp, options);
                 else if (ext == "pnts") return readCesiumFormatPnts(fin, dir);
                 else if (ext != "gltf") isBinary = true;
             }
@@ -108,7 +110,7 @@ public:
 
         if (dir.empty() && options && !options->getDatabasePathList().empty())
             dir = options->getDatabasePathList().front();
-        return osgVerse::loadGltf2(fin, dir, isBinary, pbrMode, yUp, skinning).get();
+        return osgVerse::loadGltf2(fin, dir, isBinary, pbrMode, yUp, skinning, options).get();
     }
 
     virtual WriteResult writeNode(const osg::Node& node, const std::string& path, const osgDB::Options* options) const
@@ -176,7 +178,8 @@ protected:
         return fileName;
     }
 
-    osg::Group* readCesiumFormatCmpt(std::istream& fin, const std::string& dir, bool yUp) const
+    osg::Group* readCesiumFormatCmpt(std::istream& fin, const std::string& dir, bool yUp,
+                                     const osgDB::Options* options = NULL) const
     {
         unsigned char magic[4]; unsigned int version = 0, bytes = 0, tiles = 0;
         fin.read((char*)magic, sizeof(char) * 4); fin.read((char*)&version, sizeof(int));
@@ -201,7 +204,8 @@ protected:
             if ((magic[0] == 'b' && magic[1] == '3' && magic[2] == 'd' && magic[3] == 'm') ||
                 (magic[0] == 'i' && magic[1] == '3' && magic[2] == 'd' && magic[3] == 'm'))
             {
-                osg::ref_ptr<osg::Node> child = osgVerse::loadGltf2(binaryData, dir, true, yUp);
+                osg::ref_ptr<osg::Node> child = osgVerse::loadGltf2(binaryData, dir, true, yUp,
+                                                                    true, true, options);
                 if (child.valid()) group->addChild(child.get());
             }
             else

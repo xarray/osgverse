@@ -7,6 +7,7 @@
 #include <osg/Material>
 #include <osgDB/ConvertUTF>
 #include <osgDB/FileNameUtils>
+#include <osgDB/Options>
 #include <osgDB/ReadFile>
 #include <osgDB/WriteFile>
 
@@ -654,9 +655,11 @@ namespace osgVerse
     }
 
     LoaderGLTF::LoaderGLTF(std::istream& in, const std::string& d, bool isBinary,
-                           int pbr, bool yUp, bool skinning)
-        : _usingMaterialPBR(pbr), _3dtilesFormat(false), _enableSkinning(skinning)
+                           int pbr, bool yUp, bool skinning, const osgDB::Options* options)
+        : _customAttributeFunc(NULL), _usingMaterialPBR(pbr), _3dtilesFormat(false), _enableSkinning(skinning)
     {
+        if (options)
+            _customAttributeFunc = (CustomAttributeFunc)options->getPluginData("CustomAttributeFunction");
         std::string protocol = osgDB::getServerProtocol(d);
         osgDB::ReaderWriter* rwWeb = (protocol.empty()) ? NULL
                                    : osgDB::Registry::instance()->getReaderWriterForExtension("verse_web");
@@ -1240,6 +1243,89 @@ namespace osgVerse
         return instanceCount;
     }
 
+    bool LoaderGLTF::getAttributeBuffer(const std::string& name, const tinygltf::Accessor& attrAccessor,
+                                        const unsigned char*& bufferData, size_t& offset,
+                                        size_t& stride, int& size, int& compSize, int& compNum)
+    {
+        size = attrAccessor.count;
+        if (!size) return false;
+        compNum = (attrAccessor.type != TINYGLTF_TYPE_SCALAR) ? attrAccessor.type : 1;
+        compSize = tinygltf::GetComponentSizeInBytes(attrAccessor.componentType);
+        bufferData = NULL; offset = 0; stride = 0;
+        if (attrAccessor.bufferView >= 0)
+        {
+            const std::vector<unsigned char>& decoded = decodeMeshoptBufferView(attrAccessor.bufferView);
+            if (!decoded.empty())
+            {
+                // A meshopt-compressed bufferView decodes to one shared pool that
+                // several accessors address through their own byteOffset (and a
+                // byteStride when the attributes are interleaved). Reading from
+                // offset 0 for every accessor handed the second primitive the
+                // first one's vertices, and the size check compared against a
+                // packed layout that does not exist in the decoded pool.
+                bufferData = decoded.data();
+                const tinygltf::Value& ext = _modelDef.bufferViews[attrAccessor.bufferView]
+                                            .extensions.at("EXT_meshopt_compression");
+                size_t extStride = ext.Has("byteStride")
+                                   ? (size_t)ext.Get("byteStride").GetNumberAsInt() : 0;
+                stride = (extStride > 0 && extStride != (size_t)(compSize * compNum)) ? extStride : 0;
+                offset = (size_t)attrAccessor.byteOffset;
+                size_t elementSize = (size_t)(compSize * compNum);
+                size_t need = offset + (size - 1) * (stride ? stride : elementSize) + elementSize;
+                if (size <= 0 || decoded.size() < need)
+                {
+                    OSG_WARN << "[LoaderGLTF] meshopt attribute data too small for "
+                             << name << " (need " << need << ", have "
+                             << decoded.size() << ")\n";
+                    return false;
+                }
+            }
+            else
+            {
+                const tinygltf::BufferView& attrView = _modelDef.bufferViews[attrAccessor.bufferView];
+                if (attrView.buffer >= 0)
+                {
+                    const tinygltf::Buffer& buffer = _modelDef.buffers[attrView.buffer];
+                    bufferData = (const unsigned char*)buffer.data.data();
+                }
+                offset = attrView.byteOffset + attrAccessor.byteOffset;
+                stride = (attrView.byteStride > 0 && attrView.byteStride != (compSize * compNum))
+                       ? attrView.byteStride : 0;
+            }
+        }
+        else
+            {}  // TODO: process certain extension buffer?
+
+        if (bufferData == NULL)
+            { OSG_WARN << "[LoaderGLTF] No data buffer for " << name << std::endl; return false; }
+        return true;
+    }
+
+    bool LoaderGLTF::readScalarAttribute(const tinygltf::Accessor& accessor, osg::FloatArray& values)
+    {
+        if (accessor.type != TINYGLTF_TYPE_SCALAR) return false;
+        const unsigned char* bufferData = NULL;
+        size_t offset = 0, stride = 0; int size = 0, compSize = 0, compNum = 0;
+        if (!getAttributeBuffer("", accessor, bufferData, offset, stride, size, compSize, compNum))
+            return false;
+
+        values.resize(size);
+        if (accessor.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT && compSize == 4)
+        {
+            copyBufferData(&values[0], bufferData + offset, (size_t)size * 4, stride, size);
+            return true;
+        }
+        if (compSize != 1 && compSize != 2 && compSize != 4) return false;
+
+        const size_t elemSize = (size_t)compSize;
+        for (int i = 0; i < size; ++i)
+        {
+            const unsigned char* src = bufferData + offset + (stride ? stride : elemSize) * (size_t)i;
+            values[i] = readGltfComponent(src, accessor.componentType, accessor.normalized);
+        }
+        return true;
+    }
+
     bool LoaderGLTF::createMesh(osg::Geode* geode, tinygltf::Mesh& mesh, int meshIndex, int skinIndex)
     {
         SkinningData* sd = (skinIndex < 0) ? NULL : &_skinningDataList[skinIndex];
@@ -1313,58 +1399,12 @@ namespace osgVerse
                  attrib != primitive.attributes.end(); ++attrib)
             {
                 tinygltf::Accessor& attrAccessor = _modelDef.accessors[attrib->second];
-                int size = attrAccessor.count; if (!size) continue;
-                int compNum = (attrAccessor.type != TINYGLTF_TYPE_SCALAR) ? attrAccessor.type : 1;
-                int compSize = tinygltf::GetComponentSizeInBytes(attrAccessor.componentType);
-                int copySize = size * (compSize * compNum);
-
                 size_t offset = 0, stride = 0;
-                if (attrAccessor.bufferView >= 0)
-                {
-                    const std::vector<unsigned char>& decoded = decodeMeshoptBufferView(attrAccessor.bufferView);
-                    if (!decoded.empty())
-                    {
-                        // A meshopt-compressed bufferView decodes to one shared pool that
-                        // several accessors address through their own byteOffset (and a
-                        // byteStride when the attributes are interleaved). Reading from
-                        // offset 0 for every accessor handed the second primitive the
-                        // first one's vertices, and the size check compared against a
-                        // packed layout that does not exist in the decoded pool.
-                        bufferData = decoded.data();
-                        const tinygltf::Value& ext = _modelDef.bufferViews[attrAccessor.bufferView]
-                                                    .extensions.at("EXT_meshopt_compression");
-                        size_t extStride = ext.Has("byteStride")
-                                           ? (size_t)ext.Get("byteStride").GetNumberAsInt() : 0;
-                        stride = (extStride > 0 && extStride != (size_t)(compSize * compNum)) ? extStride : 0;
-                        offset = (size_t)attrAccessor.byteOffset;
-                        size_t elementSize = (size_t)(compSize * compNum);
-                        size_t need = offset + (size - 1) * (stride ? stride : elementSize) + elementSize;
-                        if (size <= 0 || decoded.size() < need)
-                        {
-                            OSG_WARN << "[LoaderGLTF] meshopt attribute data too small for "
-                                     << attrib->first << " (need " << need << ", have "
-                                     << decoded.size() << ")\n";
-                            continue;
-                        }
-                    }
-                    else
-                    {
-                        const tinygltf::BufferView& attrView = _modelDef.bufferViews[attrAccessor.bufferView];
-                        if (attrView.buffer >= 0)
-                        {
-                            const tinygltf::Buffer& buffer = _modelDef.buffers[attrView.buffer];
-                            bufferData = (const unsigned char*)buffer.data.data();
-                        }
-                        offset = attrView.byteOffset + attrAccessor.byteOffset;
-                        stride = (attrView.byteStride > 0 && attrView.byteStride != (compSize * compNum))
-                               ? attrView.byteStride : 0;
-                    }
-                }
-                else
-                    {}  // TODO: process certain extension buffer?
-
-                if (bufferData == NULL)
-                    { OSG_WARN << "[LoaderGLTF] No data buffer for " << attrib->first << std::endl; continue; }
+                int size = 0, compSize = 0, compNum = 0;
+                if (!getAttributeBuffer(attrib->first, attrAccessor, bufferData, offset,
+                                        stride, size, compSize, compNum))
+                    continue;
+                int copySize = size * (compSize * compNum);
                 //std::cout << attrib->first << ": Size = " << size << ", Components = " << compNum
                 //          << ", ComponentBytes = " << compSize << std::endl;
 
@@ -1647,42 +1687,10 @@ namespace osgVerse
                         OSG_WARN << "[LoaderGLTF] Invalid _BATCHID component size "
                                  << compSize << std::endl;
                 }
-                else if (((attrib->first.compare("_WHEEL") == 0 || attrib->first.compare("_LAMP") == 0 ||
-                           attrib->first.compare("_SLOT") == 0 || attrib->first.compare("_CLS") == 0 ||
-                           attrib->first.compare("_PART") == 0) && compNum == 1))
+                else if (_customAttributeFunc &&
+                         _customAttributeFunc(this, geom.get(), attrib->first, primitive, attrAccessor))
                 {
-                    // Per-vertex asset tags: vehicle wheel/lamp roles and crowd body
-                    // slot/class/part ids. KHR_mesh_quantization can store them as
-                    // byte/short/float, so decode every component size.
-                    const char* tagName = "WheelIds";
-                    if (attrib->first == "_LAMP") tagName = "LampRoles";
-                    else if (attrib->first == "_SLOT") tagName = "SlotIds";
-                    else if (attrib->first == "_CLS") tagName = "ClsIds";
-                    else if (attrib->first == "_PART") tagName = "PartIds";
-                    if (attrAccessor.componentType == TINYGLTF_COMPONENT_TYPE_FLOAT && compSize == 4)
-                    {
-                        osg::ref_ptr<osg::FloatArray> tags = new osg::FloatArray(size);
-                        copyBufferData(&(*tags)[0], &bufferData[offset], copySize, stride, size);
-                        tags->setName(tagName);
-                        geom->getOrCreateUserDataContainer()->addUserObject(tags.get());
-                    }
-                    else if (compSize == 1 || compSize == 2 || compSize == 4)
-                    {
-                        osg::ref_ptr<osg::FloatArray> tags = new osg::FloatArray(size);
-                        const size_t elemSize = (size_t)compSize;
-                        for (int ti = 0; ti < size; ++ti)
-                        {
-                            const unsigned char* src = bufferData + offset +
-                                (stride ? stride : elemSize) * (size_t)ti;
-                            (*tags)[ti] = readGltfComponent(src, attrAccessor.componentType,
-                                                            attrAccessor.normalized);
-                        }
-                        tags->setName(tagName);
-                        geom->getOrCreateUserDataContainer()->addUserObject(tags.get());
-                    }
-                    else
-                        OSG_WARN << "[LoaderGLTF] Unsupported " << attrib->first << " component size "
-                                 << compSize << std::endl;
+                    // Handled by the application-provided callback.
                 }
                 else
                 {
@@ -2444,7 +2452,7 @@ namespace osgVerse
     }
 
     osg::ref_ptr<osg::Group> loadGltf(const std::string& file, bool isBinary, int usingPBR,
-                                      bool yUp, bool skinning)
+                                      bool yUp, bool skinning, const osgDB::Options* options)
     {
         std::string workDir = osgDB::getFilePath(file), http = osgDB::getServerProtocol(file);
         if (!http.empty() && http.find("file") == std::string::npos) return NULL;
@@ -2456,15 +2464,18 @@ namespace osgVerse
             return NULL;
         }
 
-        osg::ref_ptr<LoaderGLTF> loader = new LoaderGLTF(in, workDir, isBinary, usingPBR, yUp, skinning);
+        osg::ref_ptr<LoaderGLTF> loader = new LoaderGLTF(in, workDir, isBinary, usingPBR, yUp,
+                                                         skinning, options);
         if (loader->getRoot()) loader->getRoot()->setName(file);
         return loader->getRoot();
     }
 
     osg::ref_ptr<osg::Group> loadGltf2(std::istream& in, const std::string& dir,
-                                       bool isBinary, int usingPBR, bool yUp, bool skinning)
+                                       bool isBinary, int usingPBR, bool yUp, bool skinning,
+                                       const osgDB::Options* options)
     {
-        osg::ref_ptr<LoaderGLTF> loader = new LoaderGLTF(in, dir, isBinary, usingPBR, yUp, skinning);
+        osg::ref_ptr<LoaderGLTF> loader = new LoaderGLTF(in, dir, isBinary, usingPBR, yUp,
+                                                         skinning, options);
         return loader->getRoot();
     }
 }

@@ -1,4 +1,5 @@
 #include "valdrada_crowd.h"
+#include "valdrada_gltf.h"
 #include "valdrada_kit.h"
 #include <readerwriter/LoadTextureKTX.h>
 #include <picojson.h>
@@ -455,7 +456,8 @@ bool ValdradaCrowdLibrary::load(const std::string& modelsDir, int maxTemplates)
         T.hipsH = T.skel.refT[T.hips].length();
         if (T.hipsH < 0.1f) T.hipsH = 1.0f;
 
-        osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(dir + "/" + bodyFile);
+        osg::ref_ptr<osgDB::Options> options = valdrada::createGltfOptions();
+        osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(dir + "/" + bodyFile, options.get());
         if (!node.valid())
         { OSG_WARN << "[Crowd] failed to read body " << bodyFile << std::endl; continue; }
         node->setNodeMask(0);
