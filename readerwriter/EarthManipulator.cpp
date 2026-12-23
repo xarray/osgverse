@@ -339,7 +339,18 @@ void EarthManipulator::computePosition(const osg::Vec3& eye, const osg::Vec3& ce
     osg::Quat rot = rotation_matrix.getRotate();
 
     _initEyeDir = -fv;
-    _center = _initEyeDir * _ellipsoid->getRadiusPolar();
+    // Use the ellipsoid radius in the view direction instead of the polar radius:
+    // at low/mid latitudes the polar radius is several km inside the surface, which
+    // makes zooming head underground and clips the near plane through the globe.
+    double radius = osg::WGS_84_RADIUS_POLAR;
+    if (_ellipsoid.valid())
+    {
+        const double rE = _ellipsoid->getRadiusEquator(), rP = _ellipsoid->getRadiusPolar();
+        double inv = (_initEyeDir.x() * _initEyeDir.x() + _initEyeDir.y() * _initEyeDir.y()) / (rE * rE)
+                   + (_initEyeDir.z() * _initEyeDir.z()) / (rP * rP);
+        if (inv > 1e-30) radius = 1.0 / sqrt(inv);
+    }
+    _center = _initEyeDir * radius;
     _distance = (eye - _center).length();
     _initRotation = rot.inverse();
     _worldRotation.set(0.0, 0.0, 0.0, 1.0);

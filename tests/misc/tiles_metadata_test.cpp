@@ -119,6 +119,25 @@ static void testCoordinateTransforms(Test::Context& ctx)
         }
     }
 
+    // ContextCapture ENU anchor: "ENU:latitude,longitude" with SRSOrigin as local offset
+    {
+        TilesMetadata::CoordinateResult res;
+        bool ok = TilesMetadata::convertOrigin(
+            "ENU:48.21221,124.61605", osg::Vec3d(0, 0, 0), res);
+        ctx.check(ok && near(osg::RadiansToDegrees(res.lla[0]), 48.21221, 1e-6) &&
+                  near(osg::RadiansToDegrees(res.lla[1]), 124.61605, 1e-6),
+                  "coordinate: ENU:lat,lon anchor converts to the expected location");
+        if (ok)
+        {
+            osg::Vec3d trans = res.localToECEF.getTrans();
+            osg::EllipsoidModel ellipsoid;
+            double x = 0.0, y = 0.0, z = 0.0;
+            ellipsoid.convertLatLongHeightToXYZ(res.lla[0], res.lla[1], 0.0, x, y, z);
+            ctx.check((trans - osg::Vec3d(x, y, z)).length() < 1e-3,
+                      "coordinate: ENU local origin maps to WGS84 ECEF");
+        }
+    }
+
     // EPSG:4528 is the same 3-degree Gauss-Kruger CM 120E but with zone-prefixed false
     // easting (zone 40 -> 40,500,000), so adding 40,000,000 gives the same location.
     {
@@ -155,12 +174,17 @@ static void testCoordinateTransforms(Test::Context& ctx)
 
     // Unsupported systems: clear failure message, no transform
     {
-        TilesMetadata::CoordinateResult res;
-        bool ok = TilesMetadata::convertOrigin("EPSG:999999", osg::Vec3d(1, 2, 3), res);
-        ctx.check(!ok && res.message.find("Not implemented") != std::string::npos,
+        TilesMetadata::CoordinateResult epsgRes;
+        bool ok = TilesMetadata::convertOrigin("EPSG:999999", osg::Vec3d(1, 2, 3), epsgRes);
+        ctx.check(!ok && !epsgRes.ok &&
+                  epsgRes.message.find("Not implemented") != std::string::npos,
                   "coordinate: unknown EPSG reports 'Not implemented'");
-        ok = TilesMetadata::convertOrigin("LOCAL:site", osg::Vec3d(1, 2, 3), res);
-        ctx.check(!ok && res.message.find("Not implemented") != std::string::npos,
+    }
+    {
+        TilesMetadata::CoordinateResult localRes;
+        bool ok = TilesMetadata::convertOrigin("LOCAL:site", osg::Vec3d(1, 2, 3), localRes);
+        ctx.check(!ok && !localRes.ok &&
+                  localRes.message.find("Not implemented") != std::string::npos,
                   "coordinate: non-EPSG SRS reports 'Not implemented'");
     }
 }

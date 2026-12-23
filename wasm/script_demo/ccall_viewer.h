@@ -97,6 +97,7 @@ public:
 
     osgVerse::JsonScript* scripter() { return _scripter.get(); }
     void setViewer(osgViewer::Viewer* v) { _viewer = v; }
+    osgViewer::Viewer* viewer() { return _viewer.get(); }
     void frame() { _viewer->frame(); }
 
 protected:

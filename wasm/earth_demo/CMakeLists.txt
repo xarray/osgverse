@@ -4,14 +4,14 @@ SET(EXECUTABLE_FILES
     earth_viewer.h earth_viewer.cpp
 )
 
-SET(VERSE_WASM_OBLIQUE_DATA_DIR "${CMAKE_SOURCE_DIR}/../generic-osgb/examples/data" CACHE PATH
-    "OSGB oblique-photogrammetry dataset preloaded into the Earth WASM demo")
+SET(VERSE_WASM_TILE_DATA_DIR "${CMAKE_SOURCE_DIR}/assets/models/TileData" CACHE PATH
+    "OSGB tile dataset (metadata.xml + Tile_*) preloaded into the Earth WASM demo")
 SET(WASM_FLAGS_DATA "")
-IF(EXISTS "${VERSE_WASM_OBLIQUE_DATA_DIR}/Tile_1/Tile_1.osgb")
-    SET(WASM_FLAGS_DATA "--preload-file ${VERSE_WASM_OBLIQUE_DATA_DIR}@assets/models/Oblique")
-    MESSAGE(STATUS "[osgVerse] Earth WASM will include OSGB data from ${VERSE_WASM_OBLIQUE_DATA_DIR}")
+IF(EXISTS "${VERSE_WASM_TILE_DATA_DIR}/metadata.xml" AND EXISTS "${VERSE_WASM_TILE_DATA_DIR}/Tile_1/Tile_1.osgb")
+    SET(WASM_FLAGS_DATA "--preload-file ${VERSE_WASM_TILE_DATA_DIR}@assets/models/TileData")
+    MESSAGE(STATUS "[osgVerse] Earth WASM will include OSGB data from ${VERSE_WASM_TILE_DATA_DIR}")
 ELSE()
-    MESSAGE(STATUS "[osgVerse] OSGB demo data not found; Earth WASM will request it from assets/models/Oblique")
+    MESSAGE(STATUS "[osgVerse] OSGB demo data not found; Earth WASM will request it from assets/models/TileData")
 ENDIF()
 
 SET(WASM_FLAGS3 "--post-js ${CMAKE_CURRENT_SOURCE_DIR}/earth_init.js ${WASM_FLAGS_DATA} -s STACK_SIZE=1MB")

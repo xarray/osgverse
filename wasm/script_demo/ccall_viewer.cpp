@@ -43,6 +43,34 @@ void applyProgram(osg::Node* scene)
     stateSet->addUniform(new osg::Uniform("DiffuseMap", (int)0));
 }
 
+class AutoHomeHandler : public osgGA::GUIEventHandler
+{
+public:
+    AutoHomeHandler(osgViewer::Viewer* viewer, osg::Group* root)
+        : _viewer(viewer), _root(root), _homed(false) {}
+
+    virtual bool handle(const osgGA::GUIEventAdapter& ea, osgGA::GUIActionAdapter&)
+    {
+        if (_homed || ea.getEventType() != osgGA::GUIEventAdapter::FRAME) return false;
+        if (!_root.valid() || _root->getNumChildren() == 0) return false;
+
+        // Wait until the asynchronously loaded proxy tiles provide a valid bound.
+        _root->dirtyBound();
+        osg::BoundingSphere bs = _root->getBound();
+        if (bs.valid() && bs.radius() > 0.0f)
+        {
+            _viewer->home();
+            _homed = true;
+        }
+        return false;
+    }
+
+protected:
+    osg::observer_ptr<osgViewer::Viewer> _viewer;
+    osg::observer_ptr<osg::Group> _root;
+    bool _homed;
+};
+
 extern "C"
 {
     const char* EMSCRIPTEN_KEEPALIVE execute(const char* cmd, const char* json)
@@ -121,10 +149,9 @@ int main(int argc, char** argv)
     // Post-HUD display
     osg::ref_ptr<osgVerse::SkyBox> skybox = new osgVerse::SkyBox;
     {
-        osgVerse::StandardPipelineParameters params(SHADER_DIR, SERVER_ADDR "/skyboxes/sunset.png");
         skybox->setSkyShaders(osgDB::readShaderFile(osg::Shader::VERTEX, SHADER_DIR + "skybox.vert.glsl"),
                               osgDB::readShaderFile(osg::Shader::FRAGMENT, SHADER_DIR + "skybox.frag.glsl"));
-        skybox->setEnvironmentMap(params.skyboxMap.get(), false);
+        skybox->setSkyColor(osg::Vec4ub(90, 130, 180, 255));
         osgVerse::Pipeline::setPipelineMask(*skybox, FORWARD_SCENE_MASK);
         postCamera->addChild(skybox.get());
     }
@@ -136,6 +163,7 @@ int main(int argc, char** argv)
     viewer->setCameraManipulator(new osgGA::TrackballManipulator);
     viewer->setThreadingModel(osgViewer::Viewer::SingleThreaded);
     viewer->setSceneData(root.get());
+    viewer->addEventHandler(new AutoHomeHandler(viewer, root.get()));
 
     // Create the graphics window
     osg::ref_ptr<osg::GraphicsContext::Traits> traits = new osg::GraphicsContext::Traits;

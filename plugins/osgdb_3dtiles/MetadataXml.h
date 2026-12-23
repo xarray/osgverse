@@ -158,6 +158,30 @@ namespace TilesMetadata
         latDeg = swap ? x : y;
     }
 
+    /** Parse an ENU:<latitude>,<longitude> SRS anchor (e.g. "ENU:48.21221,124.61605"). */
+    inline bool parseEnuSRS(const std::string& srs, double& latDeg, double& lonDeg)
+    {
+        std::string text = trim(srs);
+        std::string upper = text;
+        for (size_t i = 0; i < upper.size(); ++i)
+            upper[i] = (char)std::toupper((unsigned char)upper[i]);
+        if (upper.compare(0, 4, "ENU:") != 0) return false;
+
+        std::string values = text.substr(text.find(':') + 1);
+        for (size_t i = 0; i < values.size(); ++i)
+            if (values[i] == ',') values[i] = ' ';
+        std::istringstream iss(values);
+        double v[3] = { 0.0, 0.0, 0.0 };
+        if (!(iss >> v[0] >> v[1])) return false;
+        iss >> v[2];  // optional altitude, ignored for the anchor
+        std::string extra;
+        if (iss >> extra) return false;
+        if (!std::isfinite(v[0]) || !std::isfinite(v[1]) ||
+            std::fabs(v[0]) > 90.0 || std::fabs(v[1]) > 180.0) return false;
+        latDeg = v[0]; lonDeg = v[1];
+        return true;
+    }
+
     /** Resolve metadata <SRS> and <SRSOrigin> into a local-ENU to ECEF transform.
         Returns ok=false with "Not implemented..." for unsupported coordinate systems. */
     inline bool convertOrigin(const std::string& srs, const osg::Vec3d& origin,
@@ -165,6 +189,29 @@ namespace TilesMetadata
     {
         result = CoordinateResult();
         const int code = parseEpsgCode(srs);
+
+        // Local ENU anchor (ContextCapture writes "ENU:lat,lon"): SRSOrigin holds the
+        // model origin's east/north/up offset from that anchor.
+        std::string srsTrimmed = trim(srs);
+        std::string srsUpper = srsTrimmed;
+        for (size_t i = 0; i < srsUpper.size(); ++i)
+            srsUpper[i] = (char)std::toupper((unsigned char)srsUpper[i]);
+        if (srsUpper.compare(0, 4, "ENU:") == 0)
+        {
+            double latDeg = 0.0, lonDeg = 0.0;
+            if (!parseEnuSRS(srsTrimmed, latDeg, lonDeg))
+            {
+                result.message = "Invalid ENU coordinate system: " + srs;
+                return false;
+            }
+            result.lla.set(osg::inDegrees(latDeg), osg::inDegrees(lonDeg), origin.z());
+            result.localToECEF = Coordinate::convertLLAtoENU(result.lla, Coordinate::WGS84());
+            if (origin.x() != 0.0 || origin.y() != 0.0)
+                result.localToECEF.preMultTranslate(osg::Vec3d(origin.x(), origin.y(), 0.0));
+            result.ok = true;
+            return true;
+        }
+
         if (code < 0)
         {
             result.message = "Not implemented coordinate system: " + srs;

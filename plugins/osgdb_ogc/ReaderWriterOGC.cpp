@@ -1301,10 +1301,13 @@ protected:
         plod->setFileName(1, "m" + std::to_string(level) + "-" + std::to_string(col)
                             + "-" + std::to_string(row) + ".verse_ogc");
         plod->setRangeMode(osg::LOD::PIXEL_SIZE_ON_SCREEN);
+        // Keep the inline tile visible as a fallback while sub-tiles are loading or
+        // unavailable, matching osgEarth's parent-tile retention behavior.
+        plod->setRange(0, 0.0f, FLT_MAX);
         if (config.flatten)
-            { plod->setRange(0, 0.0f, 500.0f); plod->setRange(1, 500.0f, FLT_MAX); }
+            plod->setRange(1, 500.0f, FLT_MAX);
         else
-            { plod->setRange(0, 0.0f, 1000.0f); plod->setRange(1, 1000.0f, FLT_MAX); }
+            plod->setRange(1, 1000.0f, FLT_MAX);
         return plod.release();
     }
 

@@ -49,6 +49,9 @@ public:
 
     virtual ReadResult readNode(const std::string& path, const osgDB::Options* options) const
     {
+        // Remote URLs are downloaded by ReaderWriterWeb and parsed from a stream; trying to
+        // open them as local files here only produces a spurious "Failed to load" warning.
+        if (osgDB::containsServerAddress(path)) return ReadResult::FILE_NOT_HANDLED;
         std::string ext; std::string fileName = getRealFileName(path, ext);
         if (fileName.empty()) return ReadResult::FILE_NOT_HANDLED;
         int noPBR = options ? atoi(options->getPluginStringData("DisabledPBR").c_str()) : 0;

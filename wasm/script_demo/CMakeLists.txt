@@ -4,7 +4,17 @@ SET(EXECUTABLE_FILES
     ccall_viewer.h ccall_viewer.cpp
 )
 
-SET(WASM_FLAGS3 "-s EXPORTED_RUNTIME_METHODS=\"['cwrap']\" --post-js ${CMAKE_CURRENT_SOURCE_DIR}/caller.js")
+SET(VERSE_WASM_TILE_DATA_DIR "${CMAKE_SOURCE_DIR}/assets/models/TileData" CACHE PATH
+    "OSGB tile dataset (metadata.xml + Tile_*) preloaded into the JsCaller WASM demo")
+SET(WASM_FLAGS_DATA "")
+IF(EXISTS "${VERSE_WASM_TILE_DATA_DIR}/metadata.xml" AND EXISTS "${VERSE_WASM_TILE_DATA_DIR}/Tile_1/Tile_1.osgb")
+    SET(WASM_FLAGS_DATA "--preload-file ${VERSE_WASM_TILE_DATA_DIR}@assets/models/TileData")
+    MESSAGE(STATUS "[osgVerse] JsCaller WASM will include OSGB data from ${VERSE_WASM_TILE_DATA_DIR}")
+ELSE()
+    MESSAGE(STATUS "[osgVerse] OSGB demo data not found; JsCaller WASM expects assets/models/TileData on the server")
+ENDIF()
+
+SET(WASM_FLAGS3 "-s EXPORTED_RUNTIME_METHODS=\"['cwrap']\" --post-js ${CMAKE_CURRENT_SOURCE_DIR}/caller.js ${WASM_FLAGS_DATA}")
 NEW_EXECUTABLE(${EXE_NAME} SHARED)
 SET_TARGET_PROPERTIES(${EXE_NAME} PROPERTIES LINK_FLAGS
                       "${WASM_FLAGS0} ${WASM_FLAGS1} ${WASM_FLAGS2} ${WASM_FLAGS3} ${WASM_FLAGS_EX}")

@@ -420,7 +420,8 @@ protected:
     osg::Node* createFromMetadata(const std::string& prefix,
                                   const osgVerse::TilesMetadata::Metadata& metadata) const
     {
-        std::string dataFolder = prefix + "/Data/";
+        std::string dataFolder = prefix + "/Data";
+        if (!osgDB::fileExists(dataFolder)) dataFolder = prefix;  // e.g. metadata.xml beside Tile_1/
         osg::ref_ptr<osg::Node> tileGroup = createFromFolder(dataFolder);
         if (metadata.hasOrigin) tileGroup->setUserValue("SRSOrigin", metadata.origin);
         if (metadata.hasSRS) tileGroup->setUserValue("SRS", metadata.srs);
@@ -466,11 +467,17 @@ protected:
             if (tName.empty() || tName[0] == '.') continue;
 
             std::string ext = osgDB::getFileExtension(tName);
+            if (ext == "xml") continue;  // metadata.xml in the same folder as Tile_* subfolders
             if (ext.empty())
-            {
+            {   // For Tile folder: load the small root .osgb synchronously so the metadata root
+                // has a usable bound for camera placement; its PagedLOD children stay paged.
                 std::string file = prefix + "/" + tName + "/" + tName + ".osgb";
-                osg::ref_ptr<osg::ProxyNode> tileProxy = new osg::ProxyNode;
-                tileProxy->setFileName(0, file); group->addChild(tileProxy.get());
+                osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(file);
+                if (node.valid()) group->addChild(node.get());
+                else
+                {
+                    OSG_INFO << "[ReaderWriter3dtiles] Top tile not found synchronously: " << file << std::endl;
+                }
             }
             else
             {
