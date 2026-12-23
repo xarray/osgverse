@@ -227,7 +227,7 @@ gles-on-webgpu wasm SDK (`include/` + `lib/*.a`) as the second and third ones.
 Setup.bat DEFAULT       :: Desktop OpenGL -> build/verse_def, install -> build/sdk_def
 Setup.bat GLES3         :: OpenGL ES 3   -> build/verse_es,  install -> build/sdk_es
 Setup.bat WEBGL2 D:\emsdk   :: WebAssembly  -> build/verse_wasm2, install -> build/sdk_wasm2
-Setup.bat WEBGPU D:\angle-wasm-sdk  :: WebGPU -> build/verse_wasm_webgpu, demo -> build/wgpu_simple_wasm/out
+Setup.bat WEBGPU D:\angle-wasm-sdk  :: WebGPU -> build/verse_wasm_webgpu, demos -> build/wgpu_{simple,earth,gaussian}_wasm/out
 ```
 
 **Linux/macOS:** same modes with `./Setup.sh DEFAULT` etc.
@@ -2307,6 +2307,42 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
 - 验证：用 `assets/misc/LXGWFasmartGothic.ttf` 按调用方算法（`canvasW = maxWidth + size`,
   `canvasH = size*1.5 + size*1.1*(lines-1)`, `x=(W-width)/2-bbox[0]`, `y=size+bbox[1]/2`）绘制
   `Hello World` / `Ag` / `你好世界` / 多行文本，修改前像素包围盒顶边为 y=0（被裁切），修改后全部落在画布内且水平居中。
+
+## WebGPU 版 Earth / Gaussian 示例与 wasm/shared（2026-12-23）
+
+- 新增独立 WebGPU 示例 `wasm/wgpu_earth_demo`（目标 `osgVerse_WebGPUEarth`）与
+  `wasm/wgpu_gaussian_demo`（`osgVerse_WebGPUGaussian`），场景搭建与 WebGL 版共用 `wasm/shared`：
+  - `EarthScene.h`（WMTS 地球 + 预载 OSGB TileData、500m 偏移、`LocalEarthManipulator`、径向 up 的
+    home 视角、`EarthProjectionMatrixCallback`）
+  - `GaussianScene.h`（`3dgs_parrot.splat` TEX2D 路径、`GaussianSortCallback` 等）
+  - `DemoCommon.h`（状态/帧计数上报）、`WgpuInput.h`（canvas 输入转发）、`OffscreenDump.h`
+    （pbuffer 回读/ASCII 图/PNG）、`wgpu_demo_common.cmake`（ANGLE/OSG/osgVerse 静态库链接顺序）、
+    `wgpu_shell.html.in`（不调用 `canvas.getContext()` 的 shell）
+- `wasm/earth_demo/earth_viewer.cpp`、`wasm/gaussian_demo/gaussian_viewer.cpp` 重构为仅保留 SDL 主循环，
+  场景构建调用 shared 实现。
+- `assets/shaders/gaussian_splatting.vert.glsl`：TEX2D 顶点着色器在 `VERSE_GLES3` 下改用
+  `textureLod(t, uv, 0.0)`，避免 WGSL 禁止 vertex 阶段带导数 `textureSample`。
+- WebGPU 示例补 `-sASYNCIFY_IMPORTS=["emscripten_sleep_using_raf"]`（与 WebGL WASM 一致，远程 fetch
+  等待所需）与 `USE_OSGPLUGIN(png)`（离屏截图写出 PNG）。
+- 修补 gles-on-webgpu（外部仓库，重新打包进 `out-wasm-pthread/angle-wasm-sdk/lib`）：
+  - `cmake/angle.cmake` 新增 `wgpu_pipeline_state.h` 补丁：`PackedVertexAttribute.format` 位宽
+    5 → 6（`pad1 : 2`）。原 5 位会截断 `WGPUVertexFormat_Uint32 (0x20)` 等整数顶点格式为
+    Undefined，`createRenderPipeline` 报 attribute `format` undefined（3DGS `osg_UserIndex`）。
+  - `cmake/angle.cmake` 的 wasm 设备特性补丁追加请求可选 `float32-filterable`（适配器支持时），
+    使 RGBA32F 属性纹理可按 GLES `sampler2D`（Float）绑定；否则报
+    `supported sample types (UnfilterableFloat) ... expected (Float)`（3DGS TEX2D 属性纹理）。
+- 验证（Linux + NVIDIA GPU Chrome）：
+  - `wgpu_earth_offscreen`（pbuffer 回读）：120 帧无 WebGPU 错误，`earth_60/120.png` 默认视角可见中央
+    OSGB 与周边地球。
+  - `wgpu_gaussian_offscreen`：60 帧，`gaussian_20/60.png` 中鹦鹉约 1.2 万非清屏像素
+    （bbox 344,68–483,298），无错误。
+  - 非离屏 `osgVerse_WebGPUEarth.html` / `osgVerse_WebGPUGaussian.html` 在真实 GPU Chrome 首帧正常提交、
+    无 WebGPU 错误；headless SwiftShader 下 3DGS 单帧极慢，只用于离屏回读验证。
+  - 回归：WebGL 版 `osgVerse_GaussianWASM.html`（840 帧、`Parrot loaded`）与
+    `osgVerse_EarthWASM.html`（240 帧、`Earth globe and OSGB tiles loaded`）正常；
+    `wgpu_simple_demo` / `wgpu_pbr_demo` 重链后仍可用。
+- `Setup.sh` / `Setup.bat` 的 WEBGPU 模式现在构建 `wgpu_simple_demo`、`wgpu_earth_demo`、
+  `wgpu_gaussian_demo`，并额外构建 `osgdb_verse_tiles/ogc/web/3dgs` 插件。
 
 ## Contributing
 

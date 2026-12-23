@@ -702,25 +702,32 @@ if "!BuildMode!"=="7" (
         -DOSG_ROOT="%CurrentDir%\build\sdk_wasm_webgpu" %CurrentDir%
     cmake --build . -j8 --config Release --target osgVerseDependency osgVerseAnimation osgVerseModeling ^
         osgVerseReaderWriter osgVersePipeline osgVerseScript osgVerseWrappers osgVerseUI osgVerseAI ^
-        osgdb_verse_ktx osgdb_verse_image
+        osgdb_verse_ktx osgdb_verse_image osgdb_verse_tiles osgdb_verse_ogc osgdb_verse_web osgdb_verse_3dgs
     if not !errorlevel! == 0 (goto exit)
 
-    rem The WebGPU demo is configured as its own project because a WebGPU build
-    rem links different libraries than the WebGL 2 build above.
-    echo *** Building wasm\wgpu_simple_demo...
-    if not exist %CurrentDir%\build\wgpu_simple_wasm\ mkdir %CurrentDir%\build\wgpu_simple_wasm
-    cd %CurrentDir%\build\wgpu_simple_wasm
-    cmake !BasicCmakeOptions! -DCMAKE_TOOLCHAIN_FILE="%EmsdkToolchain%" ^
-        -DANGLE_WASM_ROOT=!AngleWasmRoot! ^
-        -DOSG_SDK=%CurrentDir%\build\sdk_wasm_webgpu ^
-        -DVERSE_BUILD=%CurrentDir%\build\verse_wasm_webgpu ^
-        -DOSGVERSE_SRC=%CurrentDir% ^
-        -DTHIRDPARTY_WASM=%ThirdPartyBuildDir% ^
-        %CurrentDir%\wasm\wgpu_simple_demo
-    cmake --build . -j8
-    if not !errorlevel! == 0 (goto exit)
-    echo The page is ready: %CurrentDir%\build\wgpu_simple_wasm\out\osgVerse_WebGPUSimple.html
-    echo Serve it with wasm\run_webserver.py ^(COOP/COEP headers are required for SharedArrayBuffer^)
+    rem The WebGPU demos are configured as their own projects because a WebGPU
+    rem build links different libraries than the WebGL 2 build above.
+    for %%D in (wgpu_simple_demo:wgpu_simple_wasm wgpu_earth_demo:wgpu_earth_wasm wgpu_gaussian_demo:wgpu_gaussian_wasm) do (
+        for /f "tokens=1,2 delims=:" %%A in ("%%D") do (
+            echo *** Building wasm\%%A...
+            if not exist %CurrentDir%\build\%%B\ mkdir %CurrentDir%\build\%%B
+            cd %CurrentDir%\build\%%B
+            cmake !BasicCmakeOptions! -DCMAKE_TOOLCHAIN_FILE="%EmsdkToolchain%" ^
+                -DANGLE_WASM_ROOT=!AngleWasmRoot! ^
+                -DOSG_SDK=%CurrentDir%\build\sdk_wasm_webgpu ^
+                -DVERSE_BUILD=%CurrentDir%\build\verse_wasm_webgpu ^
+                -DOSGVERSE_SRC=%CurrentDir% ^
+                -DTHIRDPARTY_WASM=%ThirdPartyBuildDir% ^
+                %CurrentDir%\wasm\%%A
+            cmake --build . -j8
+            if not !errorlevel! == 0 (goto exit)
+        )
+    )
+    echo The pages are ready:
+    echo   build\wgpu_simple_wasm\out\osgVerse_WebGPUSimple.html
+    echo   build\wgpu_earth_wasm\out\osgVerse_WebGPUEarth.html
+    echo   build\wgpu_gaussian_wasm\out\osgVerse_WebGPUGaussian.html
+    echo Serve one output folder with wasm\run_webserver.py ^(COOP/COEP headers are required for SharedArrayBuffer^)
 )
 goto exit
 

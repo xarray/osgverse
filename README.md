@@ -505,7 +505,10 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
   - (Experimental) WebGPU rendering: build gles-on-webgpu (https://github.com/xarray/gles-on-webgpu) for wasm first, then use mode "6. WASM / WebGPU (Experimental)".
     - Linux/WSL: $ ./Setup.sh WEBGPU `<emsdk_folder>` `<gles-on-webgpu_folder>`/out-wasm-pthread/angle-wasm-sdk
     - Windows: $ Setup.bat WEBGPU `<gles-on-webgpu_folder>`\out-wasm-pthread\angle-wasm-sdk
-    - The demo page is generated in `<osgverse_folder>`/build/wgpu_simple_wasm/out (source: wasm/wgpu_simple_demo), served the same way.
+    - Demo pages are generated in `build/wgpu_simple_wasm/out` (source: wasm/wgpu_simple_demo),
+      `build/wgpu_earth_wasm/out` (wasm/wgpu_earth_demo) and `build/wgpu_gaussian_wasm/out`
+      (wasm/wgpu_gaussian_demo), served the same way. Code shared by the WebGL and WebGPU
+      demos lives in `wasm/shared`.
 
 #### Core CMake options
 | Option                      | Type    | Default Value | Notes |

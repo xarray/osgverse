@@ -1,6 +1,14 @@
 #extension GL_EXT_draw_instanced : enable
 #extension GL_EXT_gpu_shader4 : enable
 #pragma import_defines(USE_INSTANCING, USE_INSTANCING_TEX, USE_INSTANCING_TEX2D, FULL_SH, CUSTOMIZED_TEX)
+// Vertex-stage texture fetch with an explicit LOD: WGSL forbids derivative-based
+// textureSample() in the vertex pipeline, while textureLod() maps to
+// textureSampleLevel() (needed by the WebGPU/GLES3 back-end).
+#if defined(USE_INSTANCING_TEX2D) && defined(VERSE_GLES3)
+#   define VERSE_VS_TEX2D(t, uv) textureLod(t, uv, 0.0)
+#else
+#   define VERSE_VS_TEX2D(t, uv) VERSE_TEX2D(t, uv)
+#endif
 #if defined(VERSE_GLES2)
 precision highp sampler2D;
 #endif
@@ -20,7 +28,7 @@ void customizeColorChanging(inout vec4 color, vec4 param)
 #   if defined(USE_INSTANCING_TEX2D)
 uniform sampler2D ParamTexture;
 void customizeColor(inout vec4 color, in int index, in vec2 uvIndex)
-{ customizeColorChanging(color, VERSE_TEX2D(ParamTexture, uvIndex)); }
+{ customizeColorChanging(color, VERSE_VS_TEX2D(ParamTexture, uvIndex)); }
 #   else
 uniform samplerBuffer ParamTexture;
 void customizeColor(inout vec4 color, in int index, in vec2 uvIndex)
@@ -246,10 +254,10 @@ void main()
 #  elif defined(USE_INSTANCING_TEX2D)
     float r = float(osg_UserIndex) / TextureSize.x;
     float c = floor(r) / TextureSize.y; paramUV = vec2(fract(r), c);
-    vec4 posAlpha = VERSE_TEX2D(CoreTexture0, paramUV);
-    vec4 cov0 = VERSE_TEX2D(CoreTexture1, paramUV);
-    vec4 cov1 = VERSE_TEX2D(CoreTexture2, paramUV);
-    vec4 cov2 = VERSE_TEX2D(CoreTexture3, paramUV);
+    vec4 posAlpha = VERSE_VS_TEX2D(CoreTexture0, paramUV);
+    vec4 cov0 = VERSE_VS_TEX2D(CoreTexture1, paramUV);
+    vec4 cov1 = VERSE_VS_TEX2D(CoreTexture2, paramUV);
+    vec4 cov2 = VERSE_VS_TEX2D(CoreTexture3, paramUV);
 #  else
     index = int(osg_UserIndex);
     vec4 posAlpha = corePos[index];

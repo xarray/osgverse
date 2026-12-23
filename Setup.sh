@@ -1044,7 +1044,7 @@ elif [ "$BuildMode" = '7' ]; then
 
     # Only the libraries are built: the wasm demos shipped with osgVerse target
     # WebGL 2 (SDL window + -sFULL_ES3), which this build does not use. The
-    # WebGPU counterpart is wasm/wgpu_simple_demo, built below.
+    # WebGPU counterparts are wasm/wgpu_*_demo, built below.
     OsgRootLocation="$CurrentDir/build/sdk_wasm_webgpu"
     cd $CurrentDir/build/verse_wasm_webgpu
     $CMakeExe -DUSE_WASM_OPTIONS=$UseWasmOption -DVERSE_USE_WEBGPU=ON \
@@ -1055,34 +1055,38 @@ elif [ "$BuildMode" = '7' ]; then
         -DCMAKE_C_FLAGS="-I$AngleWasmRoot/include" \
         -DCMAKE_CXX_FLAGS="-I$AngleWasmRoot/include" \
         -DOSG_ROOT="$OsgRootLocation" $ThirdDepOptions $ExtraOptions $CurrentDir
-    cmake --build . -j8 --config Release --target $VerseLibraryTargets osgdb_verse_ktx || exit 1
+    cmake --build . -j8 --config Release --target $VerseLibraryTargets \
+        osgdb_verse_ktx osgdb_verse_tiles osgdb_verse_ogc osgdb_verse_web osgdb_verse_3dgs || exit 1
 
     if [ ! -f "$CurrentDir/build/verse_wasm_webgpu/lib/libosgVersePipeline.a" ]; then
         echo "osgVerse libraries were not produced in build/verse_wasm_webgpu/lib"
         exit 1
     fi
 
-    # The WebGPU demo is configured as its own project because a WebGPU build
+    # The WebGPU demos are configured as their own projects because a WebGPU build
     # links different libraries than the WebGL 2 build above.
-    echo "*** Building wasm/wgpu_simple_demo..."
-    if [ ! -d "$CurrentDir/build/wgpu_simple_wasm" ]; then
-        mkdir $CurrentDir/build/wgpu_simple_wasm
-    fi
+    for DemoName in wgpu_simple_demo wgpu_earth_demo wgpu_gaussian_demo; do
+        DemoBuildDir="$CurrentDir/build/${DemoName%_demo}_wasm"
+        echo "*** Building wasm/$DemoName..."
+        if [ ! -d "$DemoBuildDir" ]; then
+            mkdir -p "$DemoBuildDir"
+        fi
+        cd "$DemoBuildDir"
+        $CMakeExe -DCMAKE_TOOLCHAIN_FILE="$EmsdkToolchain" \
+            -DANGLE_WASM_ROOT=$AngleWasmRoot \
+            -DOSG_SDK=$CurrentDir/build/sdk_wasm_webgpu \
+            -DVERSE_BUILD=$CurrentDir/build/verse_wasm_webgpu \
+            -DOSGVERSE_SRC=$CurrentDir \
+            -DTHIRDPARTY_WASM=$ThirdPartyBuildDir \
+            "$CurrentDir/wasm/$DemoName" || exit 1
+        cmake --build . -j8 || exit 1
+    done
 
-    cd $CurrentDir/build/wgpu_simple_wasm
-    $CMakeExe -DCMAKE_TOOLCHAIN_FILE="$EmsdkToolchain" \
-        -DANGLE_WASM_ROOT=$AngleWasmRoot \
-        -DOSG_SDK=$CurrentDir/build/sdk_wasm_webgpu \
-        -DVERSE_BUILD=$CurrentDir/build/verse_wasm_webgpu \
-        -DOSGVERSE_SRC=$CurrentDir \
-        -DTHIRDPARTY_WASM=$ThirdPartyBuildDir \
-        $CurrentDir/wasm/wgpu_simple_demo
-    cmake --build . -j8 || exit 1
-
-    echo "The page is ready. Serve it with a COOP/COEP server for SharedArrayBuffer:"
-    echo "  cd $CurrentDir/build/wgpu_simple_wasm/out"
-    echo "  python3 $CurrentDir/wasm/run_webserver.py"
-    echo "  then open http://127.0.0.1:8000/osgVerse_WebGPUSimple.html"
+    echo "The pages are ready. Serve one output folder with a COOP/COEP server for SharedArrayBuffer:"
+    echo "  build/wgpu_simple_wasm/out   -> osgVerse_WebGPUSimple.html"
+    echo "  build/wgpu_earth_wasm/out    -> osgVerse_WebGPUEarth.html"
+    echo "  build/wgpu_gaussian_wasm/out -> osgVerse_WebGPUGaussian.html"
+    echo "  cd <that folder> && python3 $CurrentDir/wasm/run_webserver.py"
 
 elif [ "$BuildMode" = '8' ]; then
 
