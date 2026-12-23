@@ -884,7 +884,8 @@ static bool readTopGridOptions(osg::ArgumentParser& arguments, osgVerse::TileTop
 
 static bool exportTo3dtiles(osg::ArgumentParser& arguments,
                             const std::vector<std::string>& rootTileFiles,
-                            const std::string& outDir, bool defaultOsgbContent);
+                            const std::string& outDir, bool defaultOsgbContent,
+                            bool hasOrigin = false, double lon = 0.0, double lat = 0.0, double h = 0.0);
 
 static bool exportTo3dtiles(osg::ArgumentParser& arguments,
                             const std::vector<std::string>& rootTileFiles,
@@ -897,7 +898,8 @@ static bool exportTo3dtiles(osg::ArgumentParser& arguments,
 
 static bool exportTo3dtiles(osg::ArgumentParser& arguments,
                             const std::vector<std::string>& rootTileFiles,
-                            const std::string& outDir, bool defaultOsgbContent)
+                            const std::string& outDir, bool defaultOsgbContent,
+                            bool hasOrigin, double lon, double lat, double h)
 {
     if (outDir.empty()) return true;  // not requested
 
@@ -913,8 +915,8 @@ static bool exportTo3dtiles(osg::ArgumentParser& arguments,
     std::string tableName;
     if (arguments.read("--batch-table-name", tableName) && !tableName.empty())
         p3.batchTableName = tableName;
-    double lon = 0.0, lat = 0.0, h = 0.0;
-    if (arguments.read("--origin", lon, lat, h))
+    if (!hasOrigin) hasOrigin = arguments.read("--origin", lon, lat, h);
+    if (hasOrigin)
     { p3.hasOrigin = true; p3.lonDeg = lon; p3.latDeg = lat; p3.heightM = h; }
 
     osg::ref_ptr<osgVerse::SaveScene3dtiles> saver = new osgVerse::SaveScene3dtiles;
@@ -942,6 +944,8 @@ static int runCreate(osg::ArgumentParser& arguments)
     if (arguments.read("--lod-ratio", tmpf)) params.lodSimplifyRatio = tmpf;
     if (arguments.read("--lod-max-error", tmpf)) params.lodSimplifyMaxError = tmpf;
     if (arguments.read("--lod-keep-all")) params.lodDropSmallObjects = false;
+    if (arguments.read("--no-simplify-extent", tmpf) && tmpf >= 0.0f)
+        params.simplifyMaxExtent = tmpf;  // 0 disables the large-sheet simplification skip
     if (arguments.read("--pixel", tmpf)) params.pixelSizeThreshold = tmpf;
     if (arguments.read("--no-weld")) params.weldVertices = false;
     if (arguments.read("--draco")) params.withDraco = true;
@@ -966,6 +970,10 @@ static int runCreate(osg::ArgumentParser& arguments)
     // for a positional argument of the multi-file input list below
     std::string tilesOutDir;
     arguments.read("--3dtiles", tilesOutDir);
+    // Consume the 3-value --origin here too: gatherPositional() only skips the single token
+    // after an option, so leaving latitude/height behind would add them as input files.
+    double originLon = 0.0, originLat = 0.0, originH = 0.0;
+    bool hasOrigin = arguments.read("--origin", originLon, originLat, originH);
 
     std::vector<std::string> pos = gatherPositional(arguments);
     if (pos.size() < 2) { printShortUsage(arguments, "create"); return 1; }
@@ -1015,7 +1023,8 @@ static int runCreate(osg::ArgumentParser& arguments)
               << creator->getRootTileFileNames().size() << " root tiles, "
               << creator->getNumSnappedObjects() << " objects kept whole)\n";
     if (keepKtx) osgVerse::setReadingKtxFlag(osgVerse::ReadKtx_PassThrough, 0);
-    if (!exportTo3dtiles(arguments, creator->getRootTileFileNames(), tilesOutDir, false))
+    if (!exportTo3dtiles(arguments, creator->getRootTileFileNames(), tilesOutDir, false,
+                         hasOrigin, originLon, originLat, originH))
         return 1;
     if (noView) return 0;
 
