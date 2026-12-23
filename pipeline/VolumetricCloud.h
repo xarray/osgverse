@@ -88,8 +88,9 @@ namespace osgVerse
         META_Node(osgVerse, VolumetricCloud)
         virtual ~VolumetricCloud() {}
 
-        /** Add a cloud layer. Layers are kept in order; the current raymarch pass evaluates
-            the first one (additional layers are reserved for the multi-layer pass) */
+        /** Add a cloud layer. Layers are kept in order. In formation mode up to three
+            formation layers are marched and composited in one pass (sorted near to far);
+            weather-layer/planet mode still evaluates the first layer only. */
         void addLayer(const CloudLayerSettings& s);
         void clearLayers() { _layers.clear(); }
         unsigned int getNumLayers() const { return (unsigned int)_layers.size(); }
@@ -183,8 +184,10 @@ namespace osgVerse
         void createWeatherTexture();
         void createWeatherVolume();
         void createCellsVolume();
-        bool ensureFormation(unsigned int index, const CloudLayerSettings& layer);
-        void bindFormationTextures(osg::StateSet* ss, unsigned int index);
+        bool ensureFormation(unsigned int slot, const CloudLayerSettings& layer);
+        int countFormationLayers() const;
+        void prepareFormationSlots();
+        void bindFormationTextures(osg::StateSet* ss);
         void createUniforms();
         osg::Shader* loadShader(osg::Shader::Type type, const std::string& file);
         osg::Uniform* findUniform(const std::string& name) const;

@@ -677,14 +677,47 @@ bool VolumetricCloud::ensureFormation(unsigned int index, const CloudLayerSettin
     return f->formTexture.valid() && f->fieldTexture.valid() && f->lightTexture.valid();
 }
 
-void VolumetricCloud::bindFormationTextures(osg::StateSet* ss, unsigned int index)
+int VolumetricCloud::countFormationLayers() const
 {
-    if (!ss || index >= _formations.size() || !_formations[index].valid()) return;
-    Formation* f = _formations[index].get();
-    applyTextureAttributeAndModes(ss, 9, _cellsVolume.get());
-    applyTextureAttributeAndModes(ss, 10, f->formTexture.get());
-    applyTextureAttributeAndModes(ss, 11, f->fieldTexture.get());
-    applyTextureAttributeAndModes(ss, 12, f->lightTexture.get());
+    int n = 0;
+    for (size_t i = 0; i < _layers.size() && n < 3; ++i)
+        if (_layers[i].formation) ++n;
+    return n;
+}
+
+void VolumetricCloud::prepareFormationSlots()
+{
+    if (_formations.size() < 3) _formations.resize(3);
+    for (int s = 0; s < 3; ++s)
+    {
+        if (!_formations[s].valid()) _formations[s] = new Formation;
+        Formation* f = _formations[s].get();
+        if (!f->fieldTexture.valid())
+        {
+            unsigned char z[2] = { 0, 0 };
+            applyFormationTexture(f->fieldTexture, 1, 1, 1, z, 2, GL_RG8, GL_RG, false,
+                                  false, false);
+        }
+        if (!f->lightTexture.valid())
+        {
+            unsigned char z[4] = { 0, 0, 0, 255 };
+            applyFormationTexture(f->lightTexture, 1, 1, 1, z, 4, GL_RGBA8, GL_RGBA, false,
+                                  false, false);
+        }
+    }
+}
+
+void VolumetricCloud::bindFormationTextures(osg::StateSet* ss)
+{
+    if (!ss) return;
+    prepareFormationSlots();
+    applyTextureAttributeAndModes(ss, 8, _cellsVolume.get());
+    for (int s = 0; s < 3; ++s)
+    {
+        Formation* f = _formations[s].get();
+        applyTextureAttributeAndModes(ss, 9 + 2 * s, f->fieldTexture.get());
+        applyTextureAttributeAndModes(ss, 10 + 2 * s, f->lightTexture.get());
+    }
 }
 
 void VolumetricCloud::createUniforms()
@@ -740,24 +773,41 @@ void VolumetricCloud::createUniforms()
     u["CloudWeatherMap"] = new osg::Uniform("CloudWeatherMap", 3);
     u["CloudWeatherVolume"] = new osg::Uniform("CloudWeatherVolume", 8);
 
-    // Seeded formation (cloud-lab style) uniforms
-    u["CloudCellsVolume"] = new osg::Uniform("CloudCellsVolume", 9);
-    u["CloudFormVolume"] = new osg::Uniform("CloudFormVolume", 10);
-    u["CloudFieldVolume"] = new osg::Uniform("CloudFieldVolume", 11);
-    u["CloudLightVolume"] = new osg::Uniform("CloudLightVolume", 12);
-    u["CloudFormSpan"] = new osg::Uniform("CloudFormSpan", osg::Vec3(11.6f, 7.5f, 11.6f));
-    u["CloudFormOrigin"] = new osg::Uniform("CloudFormOrigin", osg::Vec3(0.0f, 2.0f, 0.0f));
-    u["CloudFormOffset"] = new osg::Uniform("CloudFormOffset", osg::Vec3(0.0f, 0.0f, 0.0f));
-    u["CloudFormOriginWorld"] = new osg::Uniform("CloudFormOriginWorld", osg::Vec3(0.0f, 0.0f, 1200.0f));
-    u["CloudFormScale"] = new osg::Uniform("CloudFormScale", 1000.0f);
-    u["CloudFormTiling"] = new osg::Uniform("CloudFormTiling", 1);
+    // Seeded formation (cloud-lab style) uniforms. Up to three formation layers are
+    // marched in one pass, each with its own density/lighting textures and parameters.
+    u["CloudCellsVolume"] = new osg::Uniform("CloudCellsVolume", 8);
+    u["CloudFieldVolume0"] = new osg::Uniform("CloudFieldVolume0", 9);
+    u["CloudLightVolume0"] = new osg::Uniform("CloudLightVolume0", 10);
+    u["CloudFieldVolume1"] = new osg::Uniform("CloudFieldVolume1", 11);
+    u["CloudLightVolume1"] = new osg::Uniform("CloudLightVolume1", 12);
+    u["CloudFieldVolume2"] = new osg::Uniform("CloudFieldVolume2", 13);
+    u["CloudLightVolume2"] = new osg::Uniform("CloudLightVolume2", 14);
+    u["CloudFormSpan"] = new osg::Uniform(osg::Uniform::FLOAT_VEC3, "CloudFormSpan", 3);
+    u["CloudFormOrigin"] = new osg::Uniform(osg::Uniform::FLOAT_VEC3, "CloudFormOrigin", 3);
+    u["CloudFormOffset"] = new osg::Uniform(osg::Uniform::FLOAT_VEC3, "CloudFormOffset", 3);
+    u["CloudFormOriginWorld"] = new osg::Uniform(osg::Uniform::FLOAT_VEC3,
+                                                 "CloudFormOriginWorld", 3);
+    u["CloudFormFlow"] = new osg::Uniform(osg::Uniform::FLOAT_VEC3, "CloudFormFlow", 3);
+    u["CloudFormScale"] = new osg::Uniform(osg::Uniform::FLOAT, "CloudFormScale", 3);
+    u["CloudFormExtinction"] = new osg::Uniform(osg::Uniform::FLOAT, "CloudFormExtinction", 3);
+    u["CloudFormErosion"] = new osg::Uniform(osg::Uniform::FLOAT, "CloudFormErosion", 3);
+    u["CloudFormScattering"] = new osg::Uniform(osg::Uniform::FLOAT, "CloudFormScattering", 3);
+    u["CloudFormHaze"] = new osg::Uniform(osg::Uniform::FLOAT, "CloudFormHaze", 3);
+    u["CloudFormRays"] = new osg::Uniform(osg::Uniform::FLOAT, "CloudFormRays", 3);
+    u["CloudFormTime"] = new osg::Uniform(osg::Uniform::FLOAT, "CloudFormTime", 3);
+    u["CloudFormKind"] = new osg::Uniform(osg::Uniform::FLOAT, "CloudFormKind", 3);
+    u["CloudFormFadeStart"] = new osg::Uniform(osg::Uniform::FLOAT, "CloudFormFadeStart", 3);
+    u["CloudFormFadeEnd"] = new osg::Uniform(osg::Uniform::FLOAT, "CloudFormFadeEnd", 3);
+    u["CloudFormTiling"] = new osg::Uniform(osg::Uniform::INT, "CloudFormTiling", 3);
     u["CloudFormQuality"] = new osg::Uniform("CloudFormQuality", 1);
-    u["CloudKind"] = new osg::Uniform("CloudKind", 0.0f);
-    u["CloudErosion"] = new osg::Uniform("CloudErosion", 1.38f);
-    u["CloudScattering"] = new osg::Uniform("CloudScattering", 1.0f);
-    u["CloudHaze"] = new osg::Uniform("CloudHaze", 1.0f);
-    u["CloudRays"] = new osg::Uniform("CloudRays", 1.0f);
-    u["CloudFlow"] = new osg::Uniform("CloudFlow", osg::Vec3(0.36f, 0.55f, 0.32f));
+    u["CloudFormLayerCount"] = new osg::Uniform("CloudFormLayerCount", 0);
+    for (int i = 0; i < 3; ++i)
+    {
+        findUniform("CloudFormScale")->setElement(i, 1000.0f);
+        findUniform("CloudFormTiling")->setElement(i, 1);
+        findUniform("CloudFormFadeStart")->setElement(i, 30000.0f);
+        findUniform("CloudFormFadeEnd")->setElement(i, 80000.0f);
+    }
 }
 
 osg::Uniform* VolumetricCloud::findUniform(const std::string& name) const
@@ -837,9 +887,17 @@ osg::Texture2D* VolumetricCloud::createDepthTexture(int w, int h)
 osg::Camera* VolumetricCloud::createCloudPass(osg::Texture* sceneDepth, int width, int height)
 {
     if (_layers.empty()) _layers.push_back(CloudLayerSettings());
-    _useFormation = !_planetMode && _layers[0].formation;
+    _useFormation = !_planetMode && countFormationLayers() > 0;
     initialize();
-    if (_useFormation) ensureFormation(0, _layers[0]);
+    if (_useFormation)
+    {
+        int slot = 0;
+        for (size_t i = 0; i < _layers.size() && slot < 3; ++i)
+        {
+            if (_layers[i].formation) ensureFormation(slot++, _layers[i]);
+        }
+        prepareFormationSlots();
+    }
     if (!_raymarchProgram.valid()) return NULL;
 
     _width = width; _height = height;
@@ -882,7 +940,7 @@ osg::Camera* VolumetricCloud::createCloudPass(osg::Texture* sceneDepth, int widt
     if (depthTex == NULL) depthTex = createDefaultTexture(osg::Vec4(0.0f, 0.0f, 0.0f, 1.0f));
     applyTextureAttributeAndModes(ss, 0, depthTex);
     if (_useFormation)
-        bindFormationTextures(ss, 0);
+        bindFormationTextures(ss);
     else
     {
         applyTextureAttributeAndModes(ss, 1, _shapeVolume.get());
@@ -1002,33 +1060,45 @@ void VolumetricCloud::updateMatrices(const osg::Matrix& viewMatrix,
         const CloudLayerSettings& layer = _layers[0];
         if (_useFormation && !_planetMode)
         {
-            ensureFormation(0, layer);
-            CloudFormDesc desc = getCloudFormDesc((int)layer.type);
-            if (!_formations.empty() && _formations[0].valid())
+            int slot = 0;
+            for (size_t i = 0; i < _layers.size() && slot < 3; ++i)
             {
-                const CloudFormVolume& form = _formations[0]->baked.form;
-                findUniform("CloudFormOffset")->set(
-                    osg::Vec3(form.offset[0], form.offset[1], form.offset[2]));
+                const CloudLayerSettings& layer = _layers[i];
+                if (!layer.formation) continue;
+                ensureFormation(slot, layer);
+                CloudFormDesc desc = getCloudFormDesc((int)layer.type);
+                float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+                if (slot < (int)_formations.size() && _formations[slot].valid())
+                {
+                    const CloudFormVolume& form = _formations[slot]->baked.form;
+                    ox = form.offset[0]; oy = form.offset[1]; oz = form.offset[2];
+                }
+                findUniform("CloudFormSpan")->setElement(
+                    slot, osg::Vec3(desc.span[0], desc.span[1], desc.span[2]));
+                findUniform("CloudFormOrigin")->setElement(
+                    slot, osg::Vec3(0.0f, desc.center, 0.0f));
+                findUniform("CloudFormOffset")->setElement(slot, osg::Vec3(ox, oy, oz));
+                findUniform("CloudFormOriginWorld")->setElement(slot, layer.formationCenter);
+                findUniform("CloudFormFlow")->setElement(slot, layer.flow);
+                findUniform("CloudFormScale")->setElement(
+                    slot, std::max(1.0f, layer.formationScale) * 1000.0f);
+                findUniform("CloudFormExtinction")->setElement(
+                    slot, layer.formExtinction * layer.formDensity);
+                findUniform("CloudFormErosion")->setElement(slot, layer.formErosion);
+                findUniform("CloudFormScattering")->setElement(slot, layer.scattering);
+                findUniform("CloudFormHaze")->setElement(slot, layer.haze);
+                findUniform("CloudFormRays")->setElement(slot, layer.rays);
+                findUniform("CloudFormTime")->setElement(slot, _time * layer.windTime);
+                findUniform("CloudFormKind")->setElement(slot, (float)desc.kind);
+                findUniform("CloudFormFadeStart")->setElement(slot, layer.fadeStart);
+                findUniform("CloudFormFadeEnd")->setElement(slot, layer.fadeEnd);
+                findUniform("CloudFormTiling")->setElement(
+                    slot, std::max(1, layer.formationTiling));
+                ++slot;
             }
-            findUniform("CloudFormSpan")->set(
-                osg::Vec3(desc.span[0], desc.span[1], desc.span[2]));
-            findUniform("CloudFormOrigin")->set(osg::Vec3(0.0f, desc.center, 0.0f));
-            findUniform("CloudFormOriginWorld")->set(layer.formationCenter);
-            findUniform("CloudFormScale")->set(std::max(1.0f, layer.formationScale) * 1000.0f);
-            findUniform("CloudFormTiling")->set(std::max(1, layer.formationTiling));
+            findUniform("CloudFormLayerCount")->set(slot);
             findUniform("CloudFormQuality")->set((int)_settings.quality >= 3
                                                  ? 2 : (int)_settings.quality);
-            findUniform("CloudKind")->set((float)desc.kind);
-            findUniform("CloudExtinction")->set(layer.formExtinction * layer.formDensity);
-            findUniform("CloudAlbedo")->set(layer.albedo);
-            findUniform("CloudErosion")->set(layer.formErosion);
-            findUniform("CloudScattering")->set(layer.scattering);
-            findUniform("CloudHaze")->set(layer.haze);
-            findUniform("CloudRays")->set(layer.rays);
-            findUniform("CloudFlow")->set(layer.flow);
-            findUniform("CloudTime")->set(_time * layer.windTime);
-            findUniform("CloudFadeStart")->set(layer.fadeStart);
-            findUniform("CloudFadeEnd")->set(layer.fadeEnd);
             findUniform("CloudMaxDistance")->set(_settings.maxDistance);
             return;
         }

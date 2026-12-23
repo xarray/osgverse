@@ -158,6 +158,28 @@ static osg::Program* createDemoProgram(const char* vsCode, const char* fsCode, c
     return program.release();
 }
 
+static void addCloudLayers(osgVerse::VolumetricCloud* clouds,
+                           const osgVerse::CloudLayerSettings& base, bool stack)
+{
+    clouds->clearLayers();
+    clouds->addLayer(base);
+    if (!stack) return;
+
+    // Optional second high-altitude cirrus deck to demo multi-layer formation marching
+    osgVerse::CloudLayerSettings high(osgVerse::CloudLayerSettings::Cirrus);
+    high.formation = base.formation;
+    high.seed = base.seed + 7u;
+    high.windTime = base.windTime;
+    high.scattering = base.scattering;
+    high.haze = base.haze;
+    high.rays = base.rays;
+    high.formationScale = base.formationScale;
+    high.formationTiling = base.formationTiling;
+    high.formDensity = 0.35f;  // thin high deck so the lower cloud stays visible
+    high.formationCenter = base.formationCenter + osg::Vec3(0.0f, 7000.0f, 3800.0f);
+    clouds->addLayer(high);
+}
+
 static void applyFormationView(osgGA::TrackballManipulator* manipulator,
                                const osgVerse::CloudFormDesc& desc,
                                const osg::Vec3& center, double fovY)
@@ -246,6 +268,7 @@ int main(int argc, char** argv)
     // weather/noise slab shader instead of the baked formation path.
     bool legacyCloud = arguments.read("--cloud-legacy");
     bool atmosphereCloud = arguments.read("--cloud-atmosphere");
+    bool stackCloud = arguments.read("--cloud-stack");
     int cloudSeed = 18; arguments.read("--cloud-seed", cloudSeed);
     float formErosion = -1.0f, formDensity = -1.0f, formExtinction = -1.0f;
     arguments.read("--cloud-erosion", formErosion);
@@ -291,7 +314,7 @@ int main(int argc, char** argv)
     if (windTime >= 0.0f) baseLayer.windTime = windTime;
     baseLayer.flow = flow;
     baseLayer.formationCenter = formCenter;
-    clouds->addLayer(baseLayer);
+    addCloudLayers(clouds.get(), baseLayer, stackCloud);
 
     // Optional Earth atmosphere LUT integration (demo the future atmosphere coupling):
     // the local scene is placed on the planet surface by shifting EarthOrigin accordingly
@@ -384,10 +407,9 @@ int main(int argc, char** argv)
     // Shared editable state for the demo: preset switches and live parameter tuning
     std::shared_ptr<osgVerse::CloudLayerSettings> state =
         std::make_shared<osgVerse::CloudLayerSettings>(baseLayer);
-    auto pushLayer = [clouds, state]()
+    auto pushLayer = [clouds, state, stackCloud]()
     {
-        clouds->clearLayers();
-        clouds->addLayer(*state);
+        addCloudLayers(clouds.get(), *state, stackCloud);
     };
 
     // Switch cloud presets at runtime: 1..9 = Stratus, Stratocumulus, Cumulus, Cumulonimbus,

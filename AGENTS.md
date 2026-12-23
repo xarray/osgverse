@@ -2389,6 +2389,26 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
   地球球壳上的形成实例化需要给 formation 增加球面放置/朝向变换；WebGPU/WGSL 下 sampler3D 的
   `textureLod` 与 mip 上传需实测。
 
+## 体积云后续：多层 formation 同 pass + 文档/TODO（2026-12-23）
+
+- 已提交首批云重建：`fb5dba4a Rebuild volumetric clouds with seeded cloud-lab formations and lighting cache`。
+- 多层 formation 同 pass：
+  - `cloud_formation.module.glsl` 改为 uniform 数组（`CloudFormSpan/Origin/Offset/OriginWorld/Scale/
+    Extinction/Erosion/Scattering/Haze/Rays/Time/Kind/FadeStart/FadeEnd/Flow/Tiling` 各 3 个元素）+
+    `CloudFormLayerCount`，纹理单元：`CloudCellsVolume=8`，每层 `CloudFieldVolume0..2`(9/11/13) 与
+    `CloudLightVolume0..2`(10/12/14)（去掉了运行时不再使用的 form 体积绑定）。
+  - 相机 pass 对最多 3 层分别求交、按最近命中世界距离插入排序，再按近→远做 `sum += T*rad; T *= trans` 合成；
+    距离 fade 移入每层 `clIntegrate()` 内；空中太阳光柱的加性辉光改为每像素只由最近层加一次
+    （原先每层都加一次，会让空路径也整体变亮）。
+  - `VolumetricCloud::prepareFormationSlots()/bindFormationTextures()` 为 3 个槽位建立占位 3D 纹理并绑定，
+    保证运行中增删层仍能原地替换图像；`ensureFormation(slot, layer)` 以槽位为索引。
+  - 示例加 `--cloud-stack`：在主云层之上叠加一个高空 Cirrus 层（`formationCenter + (0,7000,3800)`，
+    `formDensity=0.35`），用于验证多层排序、缓冲与合成；单层与叠加对比 changed>2 = 16.5%、无 GL 报错。
+  - 回归：`--cloud-legacy`、`--cloud-atmosphere`、`--cloud-stack` 与按键切换/调参均正常，
+    `osgVerse_Test_Earth` 继续编译通过。
+- 按用户要求，WebGPU/WASM 版本的云验证先写入根目录 `TODO_cn.md`（体积云后续项第①条：WGSL
+  `sampler3D`+`textureLod`、RG8 手动 mip 上传、必要时 RGBA8/无 mip 回退、headless wasm 回归）。
+
 ## Contributing
 
 When contributing:
