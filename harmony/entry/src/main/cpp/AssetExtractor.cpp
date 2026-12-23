@@ -26,7 +26,7 @@ namespace
     const char* const RAW_ASSETS_DIR = "assets";       // rawfile/assets
     const char* const EXTRACT_FOLDER = "assets";       // <filesDir>/assets
     const char* const VERSION_FILE = ".version";
-    const int ASSET_VERSION = 3;                       // bump when rawfile assets change
+    const int ASSET_VERSION = 4;                       // bump when rawfile assets change
 
     bool pathExists(const std::string& path)
     {

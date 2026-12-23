@@ -20,6 +20,9 @@ node_modules/
 entry/libs/
 entry/src/libs/
 
+# HAP resources staged from <repo>/assets by sync_assets.sh (auto-generated)
+entry/src/main/resources/rawfile/assets/
+
 # DevEco local machine settings (SDK paths are user-specific)
 local.properties
 

@@ -437,6 +437,14 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
       set `OHOS_ABI=x86_64` first; that produces `build/sdk_harmonyx86_64` instead.
   - Step 2: package the runnable HAP (the HarmonyOS equivalent of an Android APK).
     The `harmony/` project links the libraries from step 1 and copies them into the HAP:
+    - First stage the demo resources into the HAP project (required because
+      hvigor only packages files under `harmony/entry/src/main/resources/rawfile/`
+      and OSG cannot read directly from inside the HAP):
+      - $ ./harmony/sync_assets.sh
+        (Git Bash on Windows works too; it copies `assets/shaders`,
+        `assets/models/Sponza` and `assets/skyboxes/sunset.*` into
+        `harmony/entry/src/main/resources/rawfile/assets/`, which is generated
+        and excluded from git. Re-run it whenever `assets/` changes.)
     - $ set DEVECO_SDK_HOME=`<deveco_folder>`/sdk
     - $ cd `<osgverse_folder>`/harmony
     - $ node `<deveco_folder>`/tools/hvigor/bin/hvigorw.js --mode module -p module=entry@default -p product=default assembleHap

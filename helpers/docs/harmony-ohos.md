@@ -44,6 +44,21 @@ renderer then uses that directory as `BASE_DIR` and registers the `glsl`,
 `verse_gltf` and `verse_image` plugins before building the pipeline. The old
 three-demo selector (`selectDemo`) has been removed.
 
+`rawfile/assets/` is a **generated staging directory**, not a second copy of
+`<repo>/assets`: hvigor only packages files inside
+`entry/src/main/resources/rawfile/`, so the resources required by the HAP must
+exist there, while the repository's `assets/` directory is the single source of
+truth. `harmony/sync_assets.sh` mirrors the used subset (all of `shaders/`,
+`models/Sponza/` and `skyboxes/sunset.*`) into `rawfile/assets/`; the directory
+is listed in `harmony/.gitignore` and must be re-synced after changing
+`assets/` (see section 4).
+
+| Resource | Source in repo | Packed path in HAP |
+|----------|----------------|--------------------|
+| Shaders | `assets/shaders/` | `resources/rawfile/assets/shaders/` |
+| Sponza model | `assets/models/Sponza/` | `resources/rawfile/assets/models/Sponza/` |
+| IBL skybox | `assets/skyboxes/sunset.png`, `sunset.ibl.rseq` | `resources/rawfile/assets/skyboxes/` |
+
 ## 2. Prerequisites
 
 1. HarmonyOS command-line tools (API 26 or later) **matching your build host**,
@@ -111,9 +126,23 @@ The `harmony/` directory is a standard DevEco "Stage model" application. Its
 configure time, copies every SDK `.so` (plus `libomp.so` and
 `libc++_shared.so` from `DEVECO_SDK_HOME`, and the `glsl` / `verse_gltf` /
 `verse_image` plugins from `lib/osgPlugins-*`) into `entry/libs/<abi>/`, so
-hvigor packages them into the HAP. The PBR resources under
-`resources/rawfile/assets/` are included as well, which makes the HAP about
-255 MB (Sponza textures + two 19 MB skybox files).
+hvigor packages them into the HAP.
+
+Before assembling the HAP, stage the PBR resources into the HAP project:
+
+```bash
+./harmony/sync_assets.sh
+```
+
+This is a required pre-packaging step: hvigor only packages files under
+`entry/src/main/resources/rawfile/`, and OSG cannot read from inside the HAP,
+so the resources used by the renderer must be placed there. The script copies
+the subset of `<repo>/assets` used by the demo (all `shaders/`,
+`models/Sponza/`, `skyboxes/sunset.png` and `sunset.ibl.rseq`) into
+`entry/src/main/resources/rawfile/assets/`. That directory is generated and
+ignored by git (`harmony/.gitignore`), so there is no duplicated resource in
+the repository; re-run the script whenever `assets/` changes. The packaged
+resources make the HAP about 255 MB (Sponza textures + two 19 MB skybox files).
 
 `entry/build-profile.json5` declares `abiFilters: ["arm64-v8a", "x86_64"]`, so
 one HAP supports both arm64 devices and the x86_64 emulator. To build only one
