@@ -10,18 +10,29 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "CloudFormBaker.h"
 
 namespace osgVerse
 {
     class Pipeline;
 
     /** Settings of one cloud layer. Multiple layers can be added to describe e.g. a low
-        cumulus deck and a high cirrus deck in the same scene */
+        cumulus deck and a high cirrus deck in the same scene.
+
+        A layer can be rendered in two ways:
+        - Seeded formation mode (formation = true): a cloud-lab style ellipsoid recipe is
+          baked per seed into a dense density field and a lighting cache, then ray-marched
+          with advection, erosion and multiple scattering. Eight cloud families are provided
+          (Stratus, Stratocumulus, Cumulus, Cumulonimbus, Cirrus, Lenticular, Mammatus,
+          Supercell, SeaOfClouds) and can be tiled to form large cloud fields.
+        - Weather layer mode (formation = false): the classic 2D/3D weather + noise slab,
+          also used by the planet/globe mode for Earth atmosphere integration. */
     struct CloudLayerSettings
     {
         enum Type
         {
-            Stratus = 0, Stratocumulus, Cumulus, Cumulonimbus, Cirrus, Custom
+            Stratus = 0, Stratocumulus, Cumulus, Cumulonimbus, Cirrus,
+            Lenticular, Mammatus, Supercell, SeaOfClouds, Custom
         };
 
         Type type;
@@ -33,6 +44,17 @@ namespace osgVerse
         osg::Vec2 windDirection; float windSpeed;
         bool castShadow; float fadeStart, fadeEnd;
         std::string weatherMap, shapeVolume, detailVolume;  // optional user data
+
+        // Seeded volumetric formation (cloud-lab style) parameters
+        bool formation;                  // enable baked formation rendering (local mode)
+        unsigned int seed;               // form seed
+        float formDensity, formExtinction, formErosion;
+        float scattering, haze, rays;    // multiple scattering gain, air depth, sun shafts
+        float windTime;                  // time multiplier for advection (0 freezes motion)
+        osg::Vec3 flow;                  // x: shear, y: lift, z: swirl
+        osg::Vec3 formationCenter;       // world position of the recipe origin (meters)
+        float formationScale;            // world meters per kilometre (1.0 => 1000 m/km)
+        int formationTiling;             // horizontal mirror-repeat count (1 = one formation)
 
         CloudLayerSettings(Type t = Cumulus);
         void applyPreset(Type t);
@@ -94,7 +116,9 @@ namespace osgVerse
         bool getTemporalJitter() const { return _temporalJitter; }
 
         /** Enable the globe/planet mode: cloud layers are spherical shells at
-            [radius+bottom, radius+top] instead of a local horizontal slab */
+            [radius+bottom, radius+top] instead of a local horizontal slab. Planet mode
+            uses the weather-layer shader path; seeded formations are local (world-space)
+            volumes and can be placed on the globe in a later step. */
         void setPlanetMode(bool enable, const osg::Vec3& center = osg::Vec3(),
                            float radius = 6371000.0f);
         bool getPlanetMode(osg::Vec3& center, float& radius) const
@@ -102,7 +126,8 @@ namespace osgVerse
 
         /** Optional atmosphere integration: the transmittance/inscatter LUTs (Proland /
             Bruneton, as created by EarthAtmosphereOcean) are used to fade the clouds into
-            the atmosphere. Call it before createCloudPass() */
+            the atmosphere. Both weather layers and seeded formations use the LUTs through
+            their atmosphere shader variants. Call it before createCloudPass() */
         void setAtmosphereIntegration(osg::Texture* transmittance, osg::Texture* irradiance,
                                       osg::Texture* inscatter, osg::Texture* glare = NULL,
                                       const osg::Vec3& earthOrigin = osg::Vec3());
@@ -146,9 +171,20 @@ namespace osgVerse
         static osg::Texture2D* createDepthTexture(int w, int h);
 
     protected:
+        struct Formation : public osg::Referenced
+        {
+            CloudFormBakeResult baked;
+            std::string shapeKey, lightKey;
+            osg::ref_ptr<osg::Texture3D> formTexture, fieldTexture, lightTexture;
+            Formation() {}
+        };
+
         void initialize();
         void createWeatherTexture();
         void createWeatherVolume();
+        void createCellsVolume();
+        bool ensureFormation(unsigned int index, const CloudLayerSettings& layer);
+        void bindFormationTextures(osg::StateSet* ss, unsigned int index);
         void createUniforms();
         osg::Shader* loadShader(osg::Shader::Type type, const std::string& file);
         osg::Uniform* findUniform(const std::string& name) const;
@@ -160,6 +196,10 @@ namespace osgVerse
         osg::ref_ptr<osg::Texture3D> _weatherVolume;
         osg::ref_ptr<osg::Texture3D> _shapeVolume;
         osg::ref_ptr<osg::Texture3D> _detailVolume;
+        CloudFormCellNoise _cellNoise;
+        osg::ref_ptr<osg::Texture3D> _cellsVolume;
+        std::vector<osg::ref_ptr<Formation>> _formations;
+        bool _useFormation;
         osg::ref_ptr<osg::Texture> _cloudBuffer;
         osg::observer_ptr<osg::Camera> _cloudCamera;
         osg::ref_ptr<osg::Program> _raymarchProgram, _raymarchAtmoProgram, _compositeProgram;

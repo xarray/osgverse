@@ -10,7 +10,10 @@
 #include <osgDB/ReadFile>
 #include <osgUtil/CullVisitor>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstring>
+#include <sstream>
 #include <thread>
 using namespace osgVerse;
 
@@ -198,6 +201,86 @@ namespace
         tex->setUseHardwareMipMapGeneration(false);
         return tex.release();
     }
+
+    // Replace the image of a 3D texture in place so existing StateSet bindings stay valid
+    // when a formation is re-baked after a custom parameter change.
+    osg::Texture3D* applyFormationTexture(osg::ref_ptr<osg::Texture3D>& ref,
+                                          int w, int h, int d, const unsigned char* data,
+                                          int channels, GLenum internalFormat, GLenum pixelFormat,
+                                          bool mipmap, bool repeatAll, bool mirrorXZ)
+    {
+        size_t bytes = (size_t)w * h * d * channels;
+        unsigned char* copy = new unsigned char[bytes];
+        std::memcpy(copy, data, bytes);
+        osg::ref_ptr<osg::Image> image = new osg::Image;
+        image->setImage(w, h, d, internalFormat, pixelFormat, GL_UNSIGNED_BYTE, copy,
+                        osg::Image::USE_NEW_DELETE);
+        image->dirty();
+        if (!ref.valid()) ref = new osg::Texture3D;
+        osg::Texture3D* tex = ref.get();
+        tex->setResizeNonPowerOfTwoHint(false);
+        tex->setImage(image.get());
+        tex->setFilter(osg::Texture3D::MIN_FILTER,
+                       mipmap ? osg::Texture3D::LINEAR_MIPMAP_LINEAR : osg::Texture3D::LINEAR);
+        tex->setFilter(osg::Texture3D::MAG_FILTER, osg::Texture3D::LINEAR);
+        osg::Texture3D::WrapMode wrapXZ = repeatAll ? osg::Texture3D::REPEAT :
+            (mirrorXZ ? osg::Texture3D::MIRROR : osg::Texture3D::CLAMP_TO_EDGE);
+        tex->setWrap(osg::Texture3D::WRAP_S, wrapXZ);
+        tex->setWrap(osg::Texture3D::WRAP_T,
+                     repeatAll ? osg::Texture3D::REPEAT : osg::Texture3D::CLAMP_TO_EDGE);
+        tex->setWrap(osg::Texture3D::WRAP_R, wrapXZ);
+        tex->setUseHardwareMipMapGeneration(mipmap);
+        tex->dirtyTextureObject();
+        tex->dirtyTextureParameters();
+        return tex;
+    }
+
+    // Pack a CPU mip chain into one osg::Image (osg uploads each level through the
+    // image mipmap offsets) so textureLod() resolves real mip levels on all backends.
+    template<typename Level>
+    osg::Texture3D* applyFormationMipTexture(osg::ref_ptr<osg::Texture3D>& ref,
+                                             const std::vector<Level>& levels, int channels,
+                                             GLenum internalFormat, GLenum pixelFormat,
+                                             bool repeatAll, bool mirrorXZ)
+    {
+        if (levels.empty()) return NULL;
+        size_t total = 0;
+        for (size_t i = 0; i < levels.size(); ++i)
+            total += (size_t)levels[i].width * levels[i].height * levels[i].depth * channels;
+        unsigned char* packed = new unsigned char[total];
+        osg::Image::MipmapDataType offsets;
+        size_t cursor = 0;
+        for (size_t i = 0; i < levels.size(); ++i)
+        {
+            const Level& l = levels[i];
+            size_t bytes = (size_t)l.width * l.height * l.depth * channels;
+            std::memcpy(packed + cursor, l.data.data(), bytes);
+            cursor += bytes;
+            if (i > 0) offsets.push_back((unsigned int)(cursor - bytes));
+        }
+        const Level& base = levels[0];
+        osg::ref_ptr<osg::Image> image = new osg::Image;
+        image->setImage(base.width, base.height, base.depth, internalFormat, pixelFormat,
+                        GL_UNSIGNED_BYTE, packed, osg::Image::USE_NEW_DELETE);
+        if (offsets.size() > 0) image->setMipmapLevels(offsets);
+        image->dirty();
+        if (!ref.valid()) ref = new osg::Texture3D;
+        osg::Texture3D* tex = ref.get();
+        tex->setResizeNonPowerOfTwoHint(false);
+        tex->setImage(image.get());
+        tex->setFilter(osg::Texture3D::MIN_FILTER, osg::Texture3D::LINEAR_MIPMAP_LINEAR);
+        tex->setFilter(osg::Texture3D::MAG_FILTER, osg::Texture3D::LINEAR);
+        osg::Texture3D::WrapMode wrapXZ = repeatAll ? osg::Texture3D::REPEAT :
+            (mirrorXZ ? osg::Texture3D::MIRROR : osg::Texture3D::CLAMP_TO_EDGE);
+        tex->setWrap(osg::Texture3D::WRAP_S, wrapXZ);
+        tex->setWrap(osg::Texture3D::WRAP_T,
+                     repeatAll ? osg::Texture3D::REPEAT : osg::Texture3D::CLAMP_TO_EDGE);
+        tex->setWrap(osg::Texture3D::WRAP_R, wrapXZ);
+        tex->setUseHardwareMipMapGeneration(false);
+        tex->dirtyTextureObject();
+        tex->dirtyTextureParameters();
+        return tex;
+    }
 }
 
 CloudLayerSettings::CloudLayerSettings(Type t)
@@ -209,6 +292,11 @@ CloudLayerSettings::CloudLayerSettings(Type t)
     shapeBias.set(0.5f, 0.5f, 0.5f, 0.5f);
     windDirection.set(1.0f, 0.0f); windSpeed = 8.0f;
     castShadow = true; fadeStart = 30000.0f; fadeEnd = 80000.0f;
+
+    formation = true; seed = 18; formDensity = 1.0f; formExtinction = 36.0f;
+    formErosion = 1.38f; scattering = 1.0f; haze = 1.0f; rays = 1.0f;
+    windTime = 1.0f; flow.set(0.36f, 0.55f, 0.32f);
+    formationCenter.set(0.0f, 0.0f, 1200.0f); formationScale = 1.0f; formationTiling = 1;
     applyPreset(t);
 }
 
@@ -237,12 +325,33 @@ void CloudLayerSettings::applyPreset(Type t)
         shapeAmount = 0.55f; detailAmount = 0.5f;
         shapeBias.set(0.72f, 0.5f, 0.5f, 0.5f);
         heightGradient.set(0.05f, 0.2f, 0.8f, 1.0f); break;
+    case Lenticular:
+        bottomAltitude = 4000.0f; topAltitude = 7000.0f;
+        coverage = 0.58f; density = 0.012f;
+        heightGradient.set(0.05f, 0.25f, 0.7f, 0.9f); break;
+    case Mammatus:
+        bottomAltitude = 1800.0f; topAltitude = 3200.0f;
+        coverage = 0.72f; density = 0.022f;
+        heightGradient.set(0.0f, 0.12f, 0.75f, 0.95f); break;
+    case Supercell:
+        bottomAltitude = 800.0f; topAltitude = 9000.0f;
+        coverage = 0.68f; density = 0.03f; anvilBias = 0.6f;
+        heightGradient.set(0.0f, 0.08f, 0.9f, 1.0f); break;
+    case SeaOfClouds:
+        bottomAltitude = 800.0f; topAltitude = 2400.0f;
+        coverage = 0.8f; density = 0.02f;
+        heightGradient.set(0.0f, 0.1f, 0.7f, 0.95f); break;
     case Cumulus:
         bottomAltitude = 1200.0f; topAltitude = 3200.0f;
         coverage = 0.55f; density = 0.02f;
         heightGradient.set(0.0f, 0.1625f, 0.88f, 0.98f); break;
     default: break;
     }
+
+    CloudFormDesc desc = getCloudFormDesc((int)t);
+    formExtinction = desc.extinction;
+    formErosion = desc.erosion;
+    formDensity = 1.0f;
 }
 
 CloudRenderSettings::CloudRenderSettings(Quality q)
@@ -278,8 +387,8 @@ VolumetricCloud::VolumetricCloud(Pipeline* p)
 :   osg::Group(), _pipeline(p), _settings(CloudRenderSettings::Medium),
     _sunDirection(0.4f, 0.7f, 0.5f), _sunColor(1.4f, 1.35f, 1.25f),
     _ambientColor(0.18f, 0.22f, 0.3f), _earthOrigin(), _planetCenter(),
-    _planetRadius(6371000.0f), _planetMode(false), _time(0.0f), _frame(0),
-    _initialized(false), _temporalJitter(false), _timeFrozen(false),
+    _planetRadius(6371000.0f), _planetMode(false), _useFormation(false),
+    _time(0.0f), _frame(0), _initialized(false), _temporalJitter(false), _timeFrozen(false),
     _width(0), _height(0), _cloudWidth(0), _cloudHeight(0)
 {
     _sunDirection.normalize();
@@ -297,6 +406,8 @@ VolumetricCloud::VolumetricCloud(const VolumetricCloud& copy, const osg::CopyOp&
 :   osg::Group(copy, copyop), _pipeline(copy._pipeline), _layers(copy._layers),
     _settings(copy._settings), _weatherMap(copy._weatherMap), _weatherVolume(copy._weatherVolume),
     _shapeVolume(copy._shapeVolume), _detailVolume(copy._detailVolume),
+    _cellNoise(copy._cellNoise), _cellsVolume(copy._cellsVolume),
+    _formations(copy._formations), _useFormation(copy._useFormation),
     _cloudBuffer(copy._cloudBuffer), _cloudCamera(copy._cloudCamera),
     _raymarchProgram(copy._raymarchProgram), _raymarchAtmoProgram(copy._raymarchAtmoProgram),
     _compositeProgram(copy._compositeProgram), _atmoTransmittance(copy._atmoTransmittance),
@@ -350,8 +461,9 @@ void VolumetricCloud::setDetailVolume(osg::Texture3D* tex) { _detailVolume = tex
 
 void VolumetricCloud::addLayer(const CloudLayerSettings& s)
 {
+    // Uniforms (and, for formation layers, the baked volumes) are refreshed on the next
+    // cull traversal with the real camera matrices
     _layers.push_back(s);
-    if (_initialized) updateMatrices(osg::Matrix::identity(), osg::Matrix::identity(), _time);
 }
 
 bool VolumetricCloud::createNoiseVolumes(bool force)
@@ -492,6 +604,89 @@ void VolumetricCloud::createWeatherVolume()
     _weatherVolume = createVolumeTexture(size, data);
 }
 
+void VolumetricCloud::createCellsVolume()
+{
+    if (_cellsVolume.valid() && _cellNoise.size > 0) return;
+    generateCloudFormCellNoise(_cellNoise, 96);
+    applyFormationTexture(_cellsVolume, _cellNoise.size, _cellNoise.size, _cellNoise.size,
+                          _cellNoise.data.data(), 4, GL_RGBA8, GL_RGBA, false, true, false);
+}
+
+bool VolumetricCloud::ensureFormation(unsigned int index, const CloudLayerSettings& layer)
+{
+    createCellsVolume();
+    CloudFormDesc desc = getCloudFormDesc((int)layer.type);
+    int quality = osg::clampBetween((int)_settings.quality, 0, 3);
+    const bool blanket = (desc.kind == 5 || desc.kind == 7);
+
+    std::ostringstream sk;
+    sk << (int)layer.type << "|" << layer.seed << "|" << quality << "|"
+       << (int)(layer.formErosion * 1000.0f) << "|" << desc.kind << "|" << desc.recipe;
+    std::string shapeKey = sk.str();
+
+    if (_formations.size() <= index) _formations.resize(index + 1);
+    osg::ref_ptr<Formation>& ref = _formations[index];
+    if (!ref.valid()) ref = new Formation;
+    Formation* f = ref.get();
+
+    float sunLocal[3] = { _sunDirection.x(), _sunDirection.z(), _sunDirection.y() };
+    std::ostringstream lk;
+    lk << shapeKey << "|" << (int)(layer.formDensity * 1000.0f) << "|"
+       << (int)(layer.formExtinction * 1000.0f) << "|"
+       << (int)(sunLocal[0] * 10000.0f) << "," << (int)(sunLocal[1] * 10000.0f) << ","
+       << (int)(sunLocal[2] * 10000.0f);
+    std::string lightKey = lk.str();
+
+    bool shapeChanged = (f->shapeKey != shapeKey);
+    if (shapeChanged)
+    {
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        f->baked.desc = desc; f->baked.seed = layer.seed; f->baked.erosion = layer.formErosion;
+        bakeCloudFormScaffold(layer.seed, desc, f->baked.form);
+        int fw, fh, fd; getCloudFormFieldSize(quality, fw, fh, fd);
+        bakeCloudFormField(f->baked.form, _cellNoise, desc, layer.formErosion, fw, fh, fd,
+                           f->baked.fieldLevels);
+        f->shapeKey = shapeKey; f->lightKey.clear();
+
+        applyFormationTexture(f->formTexture, f->baked.form.width, f->baked.form.height,
+                              f->baked.form.depth, f->baked.form.data.data(), 1,
+                              GL_R8, GL_RED, false, false, false);
+        applyFormationMipTexture(f->fieldTexture, f->baked.fieldLevels, 2,
+                                 GL_RG8, GL_RG, false, blanket);
+        double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        OSG_NOTICE << "[VolumetricCloud] Baked formation '" << desc.name << "' seed=" << layer.seed
+                   << " field=" << fw << "x" << fh << "x" << fd << " in " << ms << " ms" << std::endl;
+    }
+
+    if (f->lightKey != lightKey)
+    {
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        int lw, lh, ld; getCloudFormLightSize(quality, lw, lh, ld);
+        float extinction = layer.formExtinction * layer.formDensity;
+        bakeCloudFormLight(f->baked.fieldLevels, desc, layer.formErosion, extinction,
+                           sunLocal, lw, lh, ld, f->baked.lightLevels);
+        f->lightKey = lightKey;
+        applyFormationMipTexture(f->lightTexture, f->baked.lightLevels, 4,
+                                 GL_RGBA8, GL_RGBA, false, blanket);
+        double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        OSG_NOTICE << "[VolumetricCloud] Baked light cache " << lw << "x" << lh << "x" << ld
+                   << " in " << ms << " ms" << std::endl;
+    }
+    return f->formTexture.valid() && f->fieldTexture.valid() && f->lightTexture.valid();
+}
+
+void VolumetricCloud::bindFormationTextures(osg::StateSet* ss, unsigned int index)
+{
+    if (!ss || index >= _formations.size() || !_formations[index].valid()) return;
+    Formation* f = _formations[index].get();
+    applyTextureAttributeAndModes(ss, 9, _cellsVolume.get());
+    applyTextureAttributeAndModes(ss, 10, f->formTexture.get());
+    applyTextureAttributeAndModes(ss, 11, f->fieldTexture.get());
+    applyTextureAttributeAndModes(ss, 12, f->lightTexture.get());
+}
+
 void VolumetricCloud::createUniforms()
 {
     std::map<std::string, osg::ref_ptr<osg::Uniform>>& u = _uniforms;
@@ -544,6 +739,25 @@ void VolumetricCloud::createUniforms()
     u["CloudDetailVolume"] = new osg::Uniform("CloudDetailVolume", 2);
     u["CloudWeatherMap"] = new osg::Uniform("CloudWeatherMap", 3);
     u["CloudWeatherVolume"] = new osg::Uniform("CloudWeatherVolume", 8);
+
+    // Seeded formation (cloud-lab style) uniforms
+    u["CloudCellsVolume"] = new osg::Uniform("CloudCellsVolume", 9);
+    u["CloudFormVolume"] = new osg::Uniform("CloudFormVolume", 10);
+    u["CloudFieldVolume"] = new osg::Uniform("CloudFieldVolume", 11);
+    u["CloudLightVolume"] = new osg::Uniform("CloudLightVolume", 12);
+    u["CloudFormSpan"] = new osg::Uniform("CloudFormSpan", osg::Vec3(11.6f, 7.5f, 11.6f));
+    u["CloudFormOrigin"] = new osg::Uniform("CloudFormOrigin", osg::Vec3(0.0f, 2.0f, 0.0f));
+    u["CloudFormOffset"] = new osg::Uniform("CloudFormOffset", osg::Vec3(0.0f, 0.0f, 0.0f));
+    u["CloudFormOriginWorld"] = new osg::Uniform("CloudFormOriginWorld", osg::Vec3(0.0f, 0.0f, 1200.0f));
+    u["CloudFormScale"] = new osg::Uniform("CloudFormScale", 1000.0f);
+    u["CloudFormTiling"] = new osg::Uniform("CloudFormTiling", 1);
+    u["CloudFormQuality"] = new osg::Uniform("CloudFormQuality", 1);
+    u["CloudKind"] = new osg::Uniform("CloudKind", 0.0f);
+    u["CloudErosion"] = new osg::Uniform("CloudErosion", 1.38f);
+    u["CloudScattering"] = new osg::Uniform("CloudScattering", 1.0f);
+    u["CloudHaze"] = new osg::Uniform("CloudHaze", 1.0f);
+    u["CloudRays"] = new osg::Uniform("CloudRays", 1.0f);
+    u["CloudFlow"] = new osg::Uniform("CloudFlow", osg::Vec3(0.36f, 0.55f, 0.32f));
 }
 
 osg::Uniform* VolumetricCloud::findUniform(const std::string& name) const
@@ -578,19 +792,26 @@ void VolumetricCloud::initialize()
 {
     if (_initialized) return;
     if (_layers.empty()) _layers.push_back(CloudLayerSettings());
-    if (!_shapeVolume.valid() || !_detailVolume.valid()) createNoiseVolumes();
-    if (!_weatherMap.valid()) createWeatherTexture();
-    if (!_weatherVolume.valid()) createWeatherVolume();
     createUniforms();
+    if (!_useFormation)
+    {
+        if (!_shapeVolume.valid() || !_detailVolume.valid()) createNoiseVolumes();
+        if (!_weatherMap.valid()) createWeatherTexture();
+        if (!_weatherVolume.valid()) createWeatherVolume();
+    }
+    else
+        createCellsVolume();
 
     osg::ref_ptr<osg::Shader> vs = loadShader(osg::Shader::VERTEX, "nature/cloud_raymarch.vert.glsl");
-    osg::ref_ptr<osg::Shader> fs = loadShader(osg::Shader::FRAGMENT, "nature/cloud_raymarch.frag.glsl");
+    osg::ref_ptr<osg::Shader> fs = loadShader(osg::Shader::FRAGMENT, _useFormation
+        ? "nature/cloud_formation.frag.glsl" : "nature/cloud_raymarch.frag.glsl");
     if (vs.valid() && fs.valid())
     {
         _raymarchProgram = new osg::Program;
         _raymarchProgram->addShader(vs.get());
         _raymarchProgram->addShader(fs.get());
-        _raymarchProgram->setName("VolumetricCloud_Raymarch");
+        _raymarchProgram->setName(_useFormation ? "VolumetricCloud_Formation"
+                                                : "VolumetricCloud_Raymarch");
     }
     _initialized = true;
 }
@@ -615,7 +836,10 @@ osg::Texture2D* VolumetricCloud::createDepthTexture(int w, int h)
 
 osg::Camera* VolumetricCloud::createCloudPass(osg::Texture* sceneDepth, int width, int height)
 {
+    if (_layers.empty()) _layers.push_back(CloudLayerSettings());
+    _useFormation = !_planetMode && _layers[0].formation;
     initialize();
+    if (_useFormation) ensureFormation(0, _layers[0]);
     if (!_raymarchProgram.valid()) return NULL;
 
     _width = width; _height = height;
@@ -638,8 +862,9 @@ osg::Camera* VolumetricCloud::createCloudPass(osg::Texture* sceneDepth, int widt
         if (!_raymarchAtmoProgram.valid())
         {
             osg::ref_ptr<osg::Shader> vs = loadShader(osg::Shader::VERTEX, "nature/cloud_raymarch.vert.glsl");
-            osg::ref_ptr<osg::Shader> fs = loadShader(osg::Shader::FRAGMENT,
-                                                      "nature/cloud_raymarch_atmosphere.frag.glsl");
+            osg::ref_ptr<osg::Shader> fs = loadShader(osg::Shader::FRAGMENT, _useFormation
+                ? "nature/cloud_formation_atmosphere.frag.glsl"
+                : "nature/cloud_raymarch_atmosphere.frag.glsl");
             if (vs.valid() && fs.valid())
             {
                 _raymarchAtmoProgram = new osg::Program;
@@ -656,10 +881,15 @@ osg::Camera* VolumetricCloud::createCloudPass(osg::Texture* sceneDepth, int widt
     osg::Texture* depthTex = sceneDepth;
     if (depthTex == NULL) depthTex = createDefaultTexture(osg::Vec4(0.0f, 0.0f, 0.0f, 1.0f));
     applyTextureAttributeAndModes(ss, 0, depthTex);
-    applyTextureAttributeAndModes(ss, 1, _shapeVolume.get());
-    applyTextureAttributeAndModes(ss, 2, _detailVolume.get());
-    applyTextureAttributeAndModes(ss, 3, _weatherMap.get());
-    applyTextureAttributeAndModes(ss, 8, _weatherVolume.get());
+    if (_useFormation)
+        bindFormationTextures(ss, 0);
+    else
+    {
+        applyTextureAttributeAndModes(ss, 1, _shapeVolume.get());
+        applyTextureAttributeAndModes(ss, 2, _detailVolume.get());
+        applyTextureAttributeAndModes(ss, 3, _weatherMap.get());
+        applyTextureAttributeAndModes(ss, 8, _weatherVolume.get());
+    }
     if (useAtmosphere)
     {
         applyTextureAttributeAndModes(ss, 4, _atmoTransmittance.get());
@@ -770,6 +1000,39 @@ void VolumetricCloud::updateMatrices(const osg::Matrix& viewMatrix,
     if (!_layers.empty())
     {
         const CloudLayerSettings& layer = _layers[0];
+        if (_useFormation && !_planetMode)
+        {
+            ensureFormation(0, layer);
+            CloudFormDesc desc = getCloudFormDesc((int)layer.type);
+            if (!_formations.empty() && _formations[0].valid())
+            {
+                const CloudFormVolume& form = _formations[0]->baked.form;
+                findUniform("CloudFormOffset")->set(
+                    osg::Vec3(form.offset[0], form.offset[1], form.offset[2]));
+            }
+            findUniform("CloudFormSpan")->set(
+                osg::Vec3(desc.span[0], desc.span[1], desc.span[2]));
+            findUniform("CloudFormOrigin")->set(osg::Vec3(0.0f, desc.center, 0.0f));
+            findUniform("CloudFormOriginWorld")->set(layer.formationCenter);
+            findUniform("CloudFormScale")->set(std::max(1.0f, layer.formationScale) * 1000.0f);
+            findUniform("CloudFormTiling")->set(std::max(1, layer.formationTiling));
+            findUniform("CloudFormQuality")->set((int)_settings.quality >= 3
+                                                 ? 2 : (int)_settings.quality);
+            findUniform("CloudKind")->set((float)desc.kind);
+            findUniform("CloudExtinction")->set(layer.formExtinction * layer.formDensity);
+            findUniform("CloudAlbedo")->set(layer.albedo);
+            findUniform("CloudErosion")->set(layer.formErosion);
+            findUniform("CloudScattering")->set(layer.scattering);
+            findUniform("CloudHaze")->set(layer.haze);
+            findUniform("CloudRays")->set(layer.rays);
+            findUniform("CloudFlow")->set(layer.flow);
+            findUniform("CloudTime")->set(_time * layer.windTime);
+            findUniform("CloudFadeStart")->set(layer.fadeStart);
+            findUniform("CloudFadeEnd")->set(layer.fadeEnd);
+            findUniform("CloudMaxDistance")->set(_settings.maxDistance);
+            return;
+        }
+
         findUniform("CloudLayerBottom")->set(layer.bottomAltitude);
         findUniform("CloudLayerTop")->set(layer.topAltitude);
         findUniform("CloudCoverage")->set(layer.coverage);

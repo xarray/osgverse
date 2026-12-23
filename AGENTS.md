@@ -2344,6 +2344,51 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
 - `Setup.sh` / `Setup.bat` 的 WEBGPU 模式现在构建 `wgpu_simple_demo`、`wgpu_earth_demo`、
   `wgpu_gaussian_demo`，并额外构建 `osgdb_verse_tiles/ogc/web/3dgs` 插件。
 
+## 体积云重建：移植 cloud-lab 的种子化云体与光照缓存（2026-12-23）
+
+- 参考工程：`/home/wangrui/Public/Misc/Rendering/cloud-lab`。其做法：
+  - 每种云型在 CPU 用带种子的椭球配方（`forms.mjs`）splat 出 112×80×112 的粗 SDF scaffold；
+  - GPU 把 `structure()`（按 kind 区分的侵蚀/域扭曲/卷云纤维/荚状波/乳状囊/超单胞/云海等）
+    烘焙为 160×112×160 的 RG8 密度场与 96×72×96 的 RGBA8 光照缓存（太阳方向光深、
+    openSky、邻域散射质量、下半球可见度）；
+  - 相机 pass 再采样 `cells` 3D 噪声做平流（shear/lift/swirl）、边界侵蚀、多阶散射相位+
+    环境/反弹填充、近场雾、空中太阳可视度光柱，并用时间累积/诊断通道与胶片曲线收尾。
+- osgVerse 实现（不新增库/目标，全部并入 `osgVersePipeline`）：
+  - 新增 `pipeline/CloudFormBaker.{h,cpp}`：C++ 移植 `noise.mjs` 的 96³ cells 噪声、
+    8 种云型 + Stratus 配方、`volume.glsl` 的 `structure()`、场烘焙（含 CPU mip 链）与
+    光照缓存烘焙（含 CPU mip 链），多线程并行（Wasm 无 pthread 时退化为单线程）。
+  - `pipeline/VolumetricCloud.{h,cpp}`：
+    - `CloudLayerSettings` 新增 `Lenticular/Mammatus/Supercell/SeaOfClouds` 类型（保留原 0~4 序号）
+      以及 `formation/seed/formDensity/formExtinction/formErosion/scattering/haze/rays/windTime/
+      flow(x=shear,y=lift,z=swirl)/formationCenter/formationScale/formationTiling` 参数；
+    - 形成模式：`ensureFormation()` 按 key 懒烘焙/复用，纹理原地 `setImage` 保持 StateSet 绑定；
+      场/光照纹理用 `osg::Image::setMipmapLevels` 打包 CPU mip（避免 core profile 下 OSG
+      `Texture3D` 的 `GL_GENERATE_MIPMAP_SGIS` 触发 GL_INVALID_ENUM）；世界坐标 Z-up 与
+      cloud-lab Y-up 在着色器内做轴交换；`formationTiling>1` 用 XZ 镜像重复铺满“云海”，
+      blanket 类型（Stratus/Stratocumulus/SeaOfClouds）按 cloud-lab 方式在 ±70km 内镜像无限延展。
+    - 大气结合：保留原 `planet mode`/天气层路径与 Earth LUT 接口；新增
+      `cloud_formation_atmosphere.frag.glsl`，形成模式同样可用 `setAtmosphereIntegration()` 做
+      大气消光雾化。`_planetMode` 下自动回退到天气层路径（球壳模式）。
+  - 新增着色器：`assets/shaders/nature/cloud_formation.module.glsl`、
+    `cloud_formation.frag.glsl`、`cloud_formation_atmosphere.frag.glsl`（`textureLod` 对 mip 有效，
+    GLES3 下声明 `precision highp sampler3D`）。
+  - `tests/cloud_rendering_example.cpp`：默认启用形成模式；`--cloud-type 0..9`、`--cloud-seed`、
+    `--cloud-erosion`、`--cloud-form-density`、`--cloud-extinction`、`--cloud-tiling`、
+    `--cloud-scatter/--cloud-haze/--cloud-rays/--cloud-wind/--cloud-flow`、`--cloud-center`、
+    `--cloud-legacy`；按键 `1..9` 切换 9 种云型并按 cloud-lab 的 `focus/distance/pitch/fov` 复位视角，
+    `[ ]` 调侵蚀、`- =` 调密度、`, .` 调散射、`; '` 调雾；`--cloud-debug 1/2` 可看云缓冲 RGB/alpha。
+  - `wrappers/pipeline/VolumetricCloud.cpp` 补齐新增参数的序列化。
+- 验证（Linux/GTX1070，`build/verse_core` → `build/sdk_core`）：
+  - `--cloud-type 0..8` 全部烘焙成功且无 GL 报错；烘焙耗时（High）：field ≈ 40–83ms，
+    light cache ≈ 50ms；Medium 约 24ms + 16ms。
+  - 1280×720 默认 High 约 33fps，Medium（`--quality 1`）约 75fps。
+  - 切类型触发原地重烘焙（`--agent-keys "5"`）与实时调参（`--agent-keys "."`）正常；
+    `--cloud-tiling 3` 与单块相比边缘像素产生镜像副本；`--cloud-legacy` 旧路径回归正常；
+    `osgVerse_Test_Earth`、Wrappers 编译通过。
+- 已知取舍/后续：形成模式目前只处理第 0 层（多层叠置仍待做）；太阳方向变化会重烘光照缓存；
+  地球球壳上的形成实例化需要给 formation 增加球面放置/朝向变换；WebGPU/WGSL 下 sampler3D 的
+  `textureLod` 与 mip 上传需实测。
+
 ## Contributing
 
 When contributing:

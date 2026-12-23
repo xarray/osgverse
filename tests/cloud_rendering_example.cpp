@@ -12,6 +12,7 @@
 #include <osgViewer/ViewerEventHandlers>
 #include <osgViewer/config/SingleWindow>
 #include <iostream>
+#include <memory>
 
 #include <pipeline/Pipeline.h>
 #include <pipeline/Utilities.h>
@@ -157,6 +158,20 @@ static osg::Program* createDemoProgram(const char* vsCode, const char* fsCode, c
     return program.release();
 }
 
+static void applyFormationView(osgGA::TrackballManipulator* manipulator,
+                               const osgVerse::CloudFormDesc& desc,
+                               const osg::Vec3& center, double fovY)
+{
+    const double rad = osg::PI / 180.0;
+    double pitch = desc.pitch;
+    double dist = desc.distance * std::tan(desc.fov * 0.5 * rad) / std::tan(fovY * 0.5 * rad);
+    osg::Vec3d focus = center + osg::Vec3d(desc.focus[0], desc.focus[2], desc.focus[1]) * 1000.0;
+    osg::Vec3d dirWorld(0.0, std::cos(pitch), std::sin(pitch));
+    osg::Vec3d eye = focus - dirWorld * (dist * 1000.0);
+    manipulator->setTransformation(eye, focus, osg::Z_AXIS);
+    manipulator->setHomePosition(eye, focus, osg::Z_AXIS);
+}
+
 class ResizeProjectionHandler : public osgGA::GUIEventHandler
 {
 public:
@@ -222,10 +237,31 @@ int main(int argc, char** argv)
     int debugMode = 0; arguments.read("--cloud-debug", debugMode);
     int cloudType = (int)osgVerse::CloudLayerSettings::Cumulus;
     arguments.read("--cloud-type", cloudType);
-    cloudType = osg::clampBetween(cloudType, 0, 4);
+    cloudType = osg::clampBetween(cloudType, 0, 9);
     float coverage = -1.0f, density = -1.0f;
     arguments.read("--cloud-coverage", coverage);
     arguments.read("--cloud-density", density);
+
+    // Seeded formation parameters (cloud-lab style). --cloud-legacy selects the classic
+    // weather/noise slab shader instead of the baked formation path.
+    bool legacyCloud = arguments.read("--cloud-legacy");
+    bool atmosphereCloud = arguments.read("--cloud-atmosphere");
+    int cloudSeed = 18; arguments.read("--cloud-seed", cloudSeed);
+    float formErosion = -1.0f, formDensity = -1.0f, formExtinction = -1.0f;
+    arguments.read("--cloud-erosion", formErosion);
+    arguments.read("--cloud-form-density", formDensity);
+    arguments.read("--cloud-extinction", formExtinction);
+    int cloudTiling = 1; arguments.read("--cloud-tiling", cloudTiling);
+    float scatter = -1.0f, haze = -1.0f, rays = -1.0f, windTime = -1.0f;
+    arguments.read("--cloud-scatter", scatter);
+    arguments.read("--cloud-haze", haze);
+    arguments.read("--cloud-rays", rays);
+    arguments.read("--cloud-wind", windTime);
+    osg::Vec3 flow(0.36f, 0.55f, 0.32f);
+    arguments.read("--cloud-flow", flow.x(), flow.y(), flow.z());
+    osg::Vec3 formCenter(0.0f, 0.0f, 1200.0f);
+    if (arguments.read("--cloud-center", formCenter.x(), formCenter.y(), formCenter.z()))
+        { /* custom placement */ }
 
     osg::Vec3 sunDir(0.35f, 0.55f, 0.42f); sunDir.normalize();
     arguments.read("--sun-dir", sunDir.x(), sunDir.y(), sunDir.z()); sunDir.normalize();
@@ -235,15 +271,46 @@ int main(int argc, char** argv)
     clouds->setRenderSettings(osgVerse::CloudRenderSettings(
         (osgVerse::CloudRenderSettings::Quality)quality));
     clouds->setSunDirection(sunDir);
-    clouds->setSunColor(osg::Vec3(1.55f, 1.48f, 1.36f));
-    clouds->setAmbientColor(osg::Vec3(0.58f, 0.64f, 0.76f));
+    clouds->setSunColor(osg::Vec3(1.80f, 1.55f, 1.20f));
+    clouds->setAmbientColor(osg::Vec3(0.55f, 0.65f, 0.85f));
     clouds->setTemporalJitter(temporalJitter);
     if (freezeClouds) clouds->setTime(0.0f);
+
+    osgVerse::CloudLayerSettings baseLayer((osgVerse::CloudLayerSettings::Type)cloudType);
+    if (coverage >= 0.0f) baseLayer.coverage = coverage;
+    if (density >= 0.0f) baseLayer.density = density;
+    baseLayer.formation = !legacyCloud;
+    baseLayer.seed = (unsigned int)cloudSeed;
+    if (formErosion >= 0.0f) baseLayer.formErosion = formErosion;
+    if (formDensity >= 0.0f) baseLayer.formDensity = formDensity;
+    if (formExtinction >= 0.0f) baseLayer.formExtinction = formExtinction;
+    baseLayer.formationTiling = std::max(1, cloudTiling);
+    if (scatter >= 0.0f) baseLayer.scattering = scatter;
+    if (haze >= 0.0f) baseLayer.haze = haze;
+    if (rays >= 0.0f) baseLayer.rays = rays;
+    if (windTime >= 0.0f) baseLayer.windTime = windTime;
+    baseLayer.flow = flow;
+    baseLayer.formationCenter = formCenter;
+    clouds->addLayer(baseLayer);
+
+    // Optional Earth atmosphere LUT integration (demo the future atmosphere coupling):
+    // the local scene is placed on the planet surface by shifting EarthOrigin accordingly
+    std::unique_ptr<osgVerse::EarthAtmosphereOcean> earthAtmo;
+    if (atmosphereCloud)
     {
-        osgVerse::CloudLayerSettings layer((osgVerse::CloudLayerSettings::Type)cloudType);
-        if (coverage >= 0.0f) layer.coverage = coverage;
-        if (density >= 0.0f) layer.density = density;
-        clouds->addLayer(layer);
+        earthAtmo.reset(new osgVerse::EarthAtmosphereOcean);
+        if (earthAtmo->create(BASE_DIR + "/textures/transmittance.raw",
+                              BASE_DIR + "/textures/irradiance.raw",
+                              BASE_DIR + "/textures/sunglare.png",
+                              BASE_DIR + "/textures/inscatter.raw"))
+        {
+            clouds->setAtmosphereIntegration(earthAtmo->transmittance.get(),
+                earthAtmo->irradiance.get(), earthAtmo->inscatter.get(),
+                earthAtmo->glare.get(), osg::Vec3(0.0f, 0.0f, 6360000.0f));
+        }
+        else
+            OSG_WARN << "[CloudTest] Failed to load atmosphere LUTs for --cloud-atmosphere"
+                     << std::endl;
     }
 
     // The opaque scene is rendered to an RTT color texture plus a depth texture, so that the
@@ -262,7 +329,7 @@ int main(int argc, char** argv)
     {
         osg::ref_ptr<osg::Geode> skyGeode = new osg::Geode;
         osg::ref_ptr<osg::ShapeDrawable> sky = new osg::ShapeDrawable(
-            new osg::Sphere(osg::Vec3(), 15000.0f), new osg::TessellationHints);
+            new osg::Sphere(osg::Vec3(), 60000.0f), new osg::TessellationHints);
         sky->getOrCreateStateSet()->setAttributeAndModes(
             new osg::CullFace(osg::CullFace::FRONT), osg::StateAttribute::ON);
         sky->getOrCreateStateSet()->setMode(GL_DEPTH_TEST, osg::StateAttribute::OFF);
@@ -306,18 +373,81 @@ int main(int argc, char** argv)
                  ->set(debugMode);
     root->addChild(displayCamera);
 
-    // Switch cloud presets at runtime: 1=Stratus 2=Stratocumulus 3=Cumulus 4=Cumulonimbus 5=Cirrus
+    osg::ref_ptr<osgGA::TrackballManipulator> manipulator = new osgGA::TrackballManipulator;
+    manipulator->setAutoComputeHomePosition(false);
+    const double fovY = 55.0, znear = 1.0, zfar = 150000.0;
+    {
+        osgVerse::CloudFormDesc desc = osgVerse::getCloudFormDesc((int)cloudType);
+        applyFormationView(manipulator.get(), desc, baseLayer.formationCenter, fovY);
+    }
+
+    // Shared editable state for the demo: preset switches and live parameter tuning
+    std::shared_ptr<osgVerse::CloudLayerSettings> state =
+        std::make_shared<osgVerse::CloudLayerSettings>(baseLayer);
+    auto pushLayer = [clouds, state]()
+    {
+        clouds->clearLayers();
+        clouds->addLayer(*state);
+    };
+
+    // Switch cloud presets at runtime: 1..9 = Stratus, Stratocumulus, Cumulus, Cumulonimbus,
+    // Cirrus, Lenticular, Mammatus, Supercell, Sea of clouds
     osg::ref_ptr<osgVerse::QuickEventHandler> handler = new osgVerse::QuickEventHandler;
-    for (int i = 0; i < 5; ++i)
+    for (int i = 0; i < 9; ++i)
     {
         osgVerse::CloudLayerSettings::Type type = (osgVerse::CloudLayerSettings::Type)i;
-        handler->addKeyDownCallback('1' + i, [clouds, type](int)
+        handler->addKeyDownCallback('1' + i, [state, pushLayer, manipulator, type, fovY](int)
         {
-            clouds->clearLayers();
-            clouds->addLayer(osgVerse::CloudLayerSettings(type));
-            OSG_NOTICE << "[CloudTest] Switched to cloud preset " << (int)type << std::endl;
+            state->applyPreset(type);
+            pushLayer();
+            osgVerse::CloudFormDesc desc = osgVerse::getCloudFormDesc((int)type);
+            applyFormationView(manipulator.get(), desc, state->formationCenter, fovY);
+            OSG_NOTICE << "[CloudTest] Switched to cloud preset " << (int)type
+                       << " (" << desc.name << ")" << std::endl;
         });
     }
+
+    // Live parameter keys: [ ] erosion, - = density, , . scattering, ; ' haze
+    handler->addKeyDownCallback('[', [state, pushLayer](int)
+    {
+        state->formErosion = osg::clampBetween(state->formErosion - 0.15f, 0.25f, 2.2f);
+        pushLayer(); OSG_NOTICE << "[CloudTest] erosion = " << state->formErosion << std::endl;
+    });
+    handler->addKeyDownCallback(']', [state, pushLayer](int)
+    {
+        state->formErosion = osg::clampBetween(state->formErosion + 0.15f, 0.25f, 2.2f);
+        pushLayer(); OSG_NOTICE << "[CloudTest] erosion = " << state->formErosion << std::endl;
+    });
+    handler->addKeyDownCallback('-', [state, pushLayer](int)
+    {
+        state->formDensity = osg::clampBetween(state->formDensity - 0.1f, 0.15f, 2.5f);
+        pushLayer(); OSG_NOTICE << "[CloudTest] density = " << state->formDensity << std::endl;
+    });
+    handler->addKeyDownCallback('=', [state, pushLayer](int)
+    {
+        state->formDensity = osg::clampBetween(state->formDensity + 0.1f, 0.15f, 2.5f);
+        pushLayer(); OSG_NOTICE << "[CloudTest] density = " << state->formDensity << std::endl;
+    });
+    handler->addKeyDownCallback(',', [state, pushLayer](int)
+    {
+        state->scattering = osg::clampBetween(state->scattering - 0.15f, 0.12f, 2.0f);
+        pushLayer(); OSG_NOTICE << "[CloudTest] scattering = " << state->scattering << std::endl;
+    });
+    handler->addKeyDownCallback('.', [state, pushLayer](int)
+    {
+        state->scattering = osg::clampBetween(state->scattering + 0.15f, 0.12f, 2.0f);
+        pushLayer(); OSG_NOTICE << "[CloudTest] scattering = " << state->scattering << std::endl;
+    });
+    handler->addKeyDownCallback(';', [state, pushLayer](int)
+    {
+        state->haze = osg::clampBetween(state->haze - 0.15f, 0.0f, 2.5f);
+        pushLayer(); OSG_NOTICE << "[CloudTest] haze = " << state->haze << std::endl;
+    });
+    handler->addKeyDownCallback('\'', [state, pushLayer](int)
+    {
+        state->haze = osg::clampBetween(state->haze + 0.15f, 0.0f, 2.5f);
+        pushLayer(); OSG_NOTICE << "[CloudTest] haze = " << state->haze << std::endl;
+    });
 
     osgViewer::Viewer viewer;
     viewer.addEventHandler(handler.get());
@@ -325,9 +455,6 @@ int main(int argc, char** argv)
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getOrCreateStateSet()));
 
-    osg::ref_ptr<osgGA::TrackballManipulator> manipulator = new osgGA::TrackballManipulator;
-    manipulator->setHomePosition(osg::Vec3(0.0f, -9000.0f, 4500.0f),
-                                 osg::Vec3(0.0f, 0.0f, 1500.0f), osg::Z_AXIS);
     viewer.setCameraManipulator(manipulator.get());
     viewer.setSceneData(root.get());
     viewer.setRealizeOperation(new osgVerse::RealizeOperation);
@@ -336,8 +463,6 @@ int main(int argc, char** argv)
         new osgViewer::SingleWindow(0, 0, width, height, 0);
     windowConfig->setWindowDecoration(customResolution);
     viewer.apply(windowConfig.get());
-
-    const double fovY = 55.0, znear = 1.0, zfar = 150000.0;
     double aspect = (double)width / std::max(1, height);
     viewer.getCamera()->setComputeNearFarMode(osg::Camera::DO_NOT_COMPUTE_NEAR_FAR);
     viewer.getCamera()->setProjectionMatrixAsPerspective(fovY, aspect, znear, zfar);

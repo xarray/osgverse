@@ -26,6 +26,14 @@ static bool readCloudSettings(osgDB::InputStream& is, VolumetricCloud& cloud)
         is >> is.PROPERTY("WeatherMap"); is.readWrappedString(layer.weatherMap);
         is >> is.PROPERTY("ShapeVolume"); is.readWrappedString(layer.shapeVolume);
         is >> is.PROPERTY("DetailVolume"); is.readWrappedString(layer.detailVolume);
+        is >> is.PROPERTY("Formation") >> layer.formation >> layer.seed
+                                          >> layer.formDensity >> layer.formExtinction
+                                          >> layer.formErosion;
+        is >> is.PROPERTY("Scatter") >> layer.scattering >> layer.haze
+                                      >> layer.rays >> layer.windTime;
+        is >> is.PROPERTY("Flow") >> layer.flow;
+        is >> is.PROPERTY("Placement") >> layer.formationCenter >> layer.formationScale
+                                       >> layer.formationTiling;
         layer.type = (CloudLayerSettings::Type)type;
         cloud.getLayers().push_back(layer);
     }
@@ -78,6 +86,14 @@ static bool writeCloudSettings(osgDB::OutputStream& os, const VolumetricCloud& c
         os << os.PROPERTY("WeatherMap"); os.writeWrappedString(layer.weatherMap); os << std::endl;
         os << os.PROPERTY("ShapeVolume"); os.writeWrappedString(layer.shapeVolume); os << std::endl;
         os << os.PROPERTY("DetailVolume"); os.writeWrappedString(layer.detailVolume); os << std::endl;
+        os << os.PROPERTY("Formation") << layer.formation << layer.seed
+                                       << layer.formDensity << layer.formExtinction
+                                       << layer.formErosion << std::endl;
+        os << os.PROPERTY("Scatter") << layer.scattering << layer.haze
+                                     << layer.rays << layer.windTime << std::endl;
+        os << os.PROPERTY("Flow") << layer.flow << std::endl;
+        os << os.PROPERTY("Placement") << layer.formationCenter << layer.formationScale
+                                       << layer.formationTiling << std::endl;
     }
     os << os.END_BRACKET << std::endl;
 
