@@ -11,6 +11,9 @@
 #include <osgDB/Options>
 #include <osgDB/Registry>
 #include <osgDB/Archive>
+#if defined(OSG_GLES2_AVAILABLE) || defined(OSG_GLES3_AVAILABLE) || defined(OSG_GL3_AVAILABLE)
+#   define __GL_H__  // don't include GL/gl.h (conflicts with glcorearb.h in core builds)
+#endif
 #include <cuda.h>
 #include <cudaGL.h>
 #include <chrono>
