@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2025 Erin Catto
 // SPDX-License-Identifier: MIT
 
-// Required on Linux to expose pthread_setname_np. Must be defined before any
-// system header is included.
-#if defined( __linux__ ) && !defined( _GNU_SOURCE )
+// Required on Linux to expose pthread_setname_np, and on Emscripten to expose
+// POSIX declarations such as nanosleep under the strict -std=c17 build. Must
+// be defined before any system header is included.
+#if ( defined( __linux__ ) || defined( __EMSCRIPTEN__ ) ) && !defined( _GNU_SOURCE )
 #define _GNU_SOURCE
 #endif
 
