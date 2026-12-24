@@ -1,3 +1,79 @@
+// Cloud rendering example / player for the ZLMediaKit media streaming plugin (osgdb_verse_ms):
+//
+//   Player (default):          osgVerse_Test_Media_Stream --stream rtmp://127.0.0.1:1935/live/stream
+//   Pusher only:               osgVerse_Test_Media_Stream --pusher --stream rtmp://host/live/stream scene.osgb
+//   Pusher + built-in server:  osgVerse_Test_Media_Stream --pusher --server scene.osgb
+//                              (serves assets/tests/webrtc/index.html on http://<host>:8080/ by default)
+//   GPU pusher + server:       osgVerse_Test_Media_Stream --pusher --server --gpu scene.osgb
+//                              (optional --gpu-codec h265)
+//
+// The browser page is a pure WebRTC viewer (ZLMRTCClient.js) that sends mouse events through the
+// RTC data channel ("move,btn,x,y" / "press,btn,x,y" / "release,btn,x,y" / "wheel,1,0,0").
+// ReaderWriterZLMedia receives the SCTP messages through the on_mk_rtc_sctp_received event and
+// queues them in the media server archive ("rtcp"); CaptureCallback polls them every frame and
+// dispatches them into the viewer event queue. The old WebSocket command channel is still
+// available with --ws-port <port> (0 = disabled).
+//
+// With --gpu, frames are captured/encoded by the NVENC encoder plugin (encoder.codec_nv) through
+// GpuResourceWriterBase and pushed as pre-encoded H264/H265 packets; otherwise a CPU readback +
+// ZLMediaKit software encoding path is used.
+//
+// Options:
+//   --pusher / --player     Capture+push mode or pull+display mode (default: --player).
+//   --stream <url>          Stream URL; default rtmp://127.0.0.1:<rtmp-port>/live/stream.
+//   --server                Start built-in ZLMediaKit server (HTTP/RTSP/RTMP/WebRTC) in pusher mode.
+//   --page <html>           Static page served at / (default finds assets/tests/webrtc/index.html).
+//   --http-port/--rtsp-port/--rtmp-port/--rtc-port <port>   Built-in server ports (0 disables).
+//   --gpu                   Pusher uses GPU encoding (encoder.codec_nv) when CUDA is available.
+//   --gpu-codec <name>      GPU codec: h264 (default) or h265 (maps to Options "Codec").
+//   --ws-port <port>        Legacy WebSocket command channel (0 = disabled; page uses data channel).
+//
+// Data flow:
+//   CPU push path:  CaptureCallback glReadPixels(GL_RGB) -> writeImage -> ReaderWriterZLMedia
+//                   convertRGBtoYUV(YV12) -> mk_media_input_yuv -> ZLMediaKit H264 encoder.
+//   GPU push path:  CuvidResourceWriter (GL PBO -> CUDA-GL interop -> RGBA32ToNv12 -> NvEncoderCuda)
+//                   -> MediaStreamMuxer packs EncodedFrameObject -> ReaderWriterZLMedia
+//                   mk_media_input_h264/h265.
+//   RTCP events:    on_mk_rtc_sctp_received queues messages -> readObject("rtcp") ->
+//                   dispatchStreamCommand -> osgGA::EventQueue (x from left, y from bottom).
+//
+// Typical test procedure (run from a build bin dir, e.g. build/verse_core/bin, with DISPLAY=:0):
+//   export OSG_LIBRARY_PATH=$PWD
+//   export LD_LIBRARY_PATH=/home/wangrui/Public/Dependencies/x86_64/lib:$LD_LIBRARY_PATH
+//   P=/home/wangrui/Public/osgverse/assets/tests/webrtc/index.html
+//   S=/home/wangrui/Public/osgverse/assets/models/Sponza.osgb
+//   # 1) CPU path with built-in server + WebRTC page:
+//   stdbuf -oL -eL ./osgVerse_Test_Media_Stream --pusher --server --page $P $S 2>&1 | tee cpu.log
+//   # 2) GPU (NVENC) path:
+//   stdbuf -oL -eL ./osgVerse_Test_Media_Stream --pusher --server --gpu --page $P $S 2>&1 | tee gpu.log
+//      Expect "[MediaStream] GPU encoding enabled (H264)" and periodic
+//      "[CuvidResourceWriter] Encoded N frames (800x600, H264, ...)" in gpu.log.
+//   # 3) Browser WebRTC test: open http://127.0.0.1:8080/ and click Start (or use headless Chrome
+//      with --remote-debugging-port to click the button and inspect the page). Verify:
+//      video.videoWidth=800, videoHeight=600, readyState=4, currentTime increases,
+//      RTC connectionState="connected", datachannel.readyState="open".
+//   # 4) Data channel interaction: drag the mouse on the video element; the page sends
+//      press/move/release messages that must rotate the OSG camera (view matrix changes).
+//   # 5) External stream pull check (RTMP; RTSP requires auth):
+//   ffmpeg -v error -i rtmp://127.0.0.1:1935/live/stream -frames:v 1 -y frame.png
+//      Compare CPU and GPU frames (mean colours/size should be close; a vertical flip mismatch can
+//      be detected by comparing top/bottom halves against the CPU frame).
+//   # 6) Player mode (second process or after stopping pusher):
+//   ./osgVerse_Test_Media_Stream --stream rtmp://127.0.0.1:1935/live/stream
+//   # 7) Legacy WebSocket commands (optional): run pusher with --ws-port 9998 and send
+//      "press,0,0.5,0.5" / "move,0,0.55,0.6" / "release,0,0.55,0.6" to ws://127.0.0.1:9998.
+//
+// Notes:
+//   - stdout from the example is block-buffered when redirected; use stdbuf -oL (or run on a tty)
+//     to see log lines immediately.
+//   - Use the same working directory layout as the build (shaders are looked up relative to
+//     ../bin in some examples); missing shader warnings do not affect streaming.
+//   - Built-in server + local mk_media_create source with the same RTMP URL logs a harmless
+//     "Publish.BadName" warning (onMkRegisterMediaSource tries to re-publish to itself); local
+//     source registration, WebRTC and RTMP/RTSP playback still work.
+//   - Typical ports: HTTP 8080, RTSP 8554, RTMP 1935, RTC 8000; if ports are busy, stop old
+//     processes or override with --http-port/--rtsp-port/--rtmp-port/--rtc-port.
+
 #include <osg/io_utils>
 #include <osg/ImageStream>
 #include <osg/Texture2D>
@@ -5,12 +81,14 @@
 #include <osg/MatrixTransform>
 #include <osgDB/Archive>
 #include <osgDB/FileNameUtils>
+#include <osgDB/Options>
 #include <osgDB/ReadFile>
 #include <osgDB/WriteFile>
 #include <osgGA/TrackballManipulator>
 #include <osgUtil/CullVisitor>
 #include <osgViewer/Viewer>
 #include <osgViewer/ViewerEventHandlers>
+#include <pipeline/ExternalTexture2D.h>
 #include <pipeline/Pipeline.h>
 #include <readerwriter/Utilities.h>
 #include <cstdlib>
@@ -24,20 +102,6 @@
 namespace backward { backward::SignalHandling sh; }
 #endif
 
-// Cloud rendering example / player for the ZLMediaKit media streaming plugin (osgdb_verse_ms):
-//
-//   Player (default):          osgVerse_Test_Media_Stream --stream rtmp://127.0.0.1:1935/live/stream
-//   Pusher only:               osgVerse_Test_Media_Stream --pusher --stream rtmp://host/live/stream scene.osgb
-//   Pusher + built-in server:  osgVerse_Test_Media_Stream --pusher --server scene.osgb
-//                              (serves assets/tests/webrtc/index.html on http://<host>:8080/ by default)
-//
-// The browser page is a pure WebRTC viewer (ZLMRTCClient.js) that sends mouse events through the
-// RTC data channel ("move,btn,x,y" / "press,btn,x,y" / "release,btn,x,y" / "wheel,1,0,0").
-// ReaderWriterZLMedia receives the SCTP messages through the on_mk_rtc_sctp_received event and
-// queues them in the media server archive ("rtcp"); CaptureCallback polls them every frame and
-// dispatches them into the viewer event queue. The old WebSocket command channel is still
-// available with --ws-port <port> (0 = disabled).
-
 static void printUsage(const char* name)
 {
     std::cout << "Usage: " << name << " [options] [scene files...]\n"
@@ -46,6 +110,8 @@ static void printUsage(const char* name)
               << "  --player                 Pull and display the stream from --stream\n"
               << "Options:\n"
               << "  --stream <url>           Stream URL (default: rtmp://127.0.0.1:<rtmp-port>/live/stream)\n"
+              << "  --gpu                    Use GPU encoding (NVENC) in --pusher mode when available\n"
+              << "  --gpu-codec <name>       GPU codec: h264 (default) or h265\n"
               << "  --server                 Start the built-in ZLMediaKit server in --pusher mode\n"
               << "  --page <html>            HTML page served at / (default: assets/tests/webrtc/index.html)\n"
               << "  --http-port <port>       Built-in HTTP port, 0 disables (default 8080)\n"
@@ -166,12 +232,57 @@ struct MediaServerConfig
     MediaServerConfig() : enabled(false), httpPort(8080), rtspPort(8554), rtmpPort(1935), rtcPort(8000) {}
 };
 
+// Pushes encoded packets from GpuResourceWriterBase to the ZLMediaKit plugin as EncodedFrameObject
+class MediaStreamMuxer : public osgVerse::GpuResourceWriterBase::Muxer
+{
+public:
+    MediaStreamMuxer(osgDB::ReaderWriter* rw, const std::string& url)
+        : _writer(rw), _url(url), _codec(osgVerse::CODEC_H264), _width(0), _height(0),
+          _packetCount(0), _failCount(0) {}
+
+    virtual osgVerse::VideoCodecType getVideoCodec() { return _codec; }
+    virtual int getWidth() { return _width; }
+    virtual int getHeight() { return _height; }
+    virtual double getFrameRate() const { return 30.0; }
+
+    virtual void setVideoInfo(osgVerse::VideoCodecType codec, int width, int height)
+    { _codec = codec; _width = width; _height = height; }
+
+    virtual bool mux(const unsigned char* data, size_t bytes, long long dts, long long pts, bool keyFrame)
+    {
+        if (!_writer.valid() || !data || bytes == 0 || _width <= 0 || _height <= 0) return false;
+        osg::ref_ptr<osgVerse::EncodedFrameObject> frame = new osgVerse::EncodedFrameObject(
+            _codec == osgVerse::CODEC_HEVC ? osgVerse::EncodedFrameObject::FRAME_H265
+                                           : osgVerse::EncodedFrameObject::FRAME_H264,
+            _width, _height, (unsigned long long)dts);
+        frame->getData().assign(data, data + bytes);
+        osgDB::ReaderWriter::WriteResult result = _writer->writeObject(*frame, _url);
+        if (!result.success())
+        {
+            if ((_failCount++ % 100) == 0)
+                OSG_WARN << "[MediaStreamMuxer] Failed to push encoded frame: " << result.message() << std::endl;
+            return false;
+        }
+        ++_packetCount;
+        return true;
+    }
+
+protected:
+    osg::ref_ptr<osgDB::ReaderWriter> _writer;
+    std::string _url;
+    osgVerse::VideoCodecType _codec;
+    int _width, _height;
+    size_t _packetCount, _failCount;
+};
+
 class CaptureCallback : public osg::Camera::DrawCallback
 {
 public:
     CaptureCallback(osgViewer::View* v, const std::string& streamURL,
-                    const MediaServerConfig& serverConfig)
-        : _view(v), _streamURL(streamURL), _width(800), _height(600), _frameCount(0)
+                    const MediaServerConfig& serverConfig,
+                    osgVerse::GpuResourceWriterBase* gpuWriter = NULL)
+        : _view(v), _streamURL(streamURL), _width(800), _height(600), _frameCount(0),
+          _gpuWriter(gpuWriter)
     {
         _msWriter = osgDB::Registry::instance()->getReaderWriterForExtension("verse_ms");
         if (!_msWriter.valid())
@@ -250,7 +361,11 @@ public:
             }
         }
 
-        if (_msWriter.valid())
+        if (_gpuWriter.valid())
+        {
+            (*_gpuWriter)(renderInfo);
+        }
+        else if (_msWriter.valid())
         {
             osg::ref_ptr<osg::Image> image = new osg::Image;
             image->readPixels(0, 0, _width, _height, GL_RGB, GL_UNSIGNED_BYTE);
@@ -270,6 +385,7 @@ protected:
     std::string _streamURL;
     mutable int _width, _height;
     mutable unsigned long long _frameCount;
+    osg::ref_ptr<osgVerse::GpuResourceWriterBase> _gpuWriter;
 };
 
 int main(int argc, char** argv)
@@ -305,8 +421,12 @@ int main(int argc, char** argv)
     std::string msAddr;
     if (!arguments.read("--stream", msAddr))
         msAddr = "rtmp://127.0.0.1:" + std::to_string(serverConfig.rtmpPort) + "/live/stream";
+    bool gpuEncode = arguments.read("--gpu");
+    std::string gpuCodec = "h264"; arguments.read("--gpu-codec", gpuCodec);
     if (serverMode && !pusherMode)
         OSG_WARN << "[MediaStream] --server is only used with --pusher, ignored" << std::endl;
+    if (gpuEncode && !pusherMode)
+        OSG_WARN << "[MediaStream] --gpu is only used with --pusher, ignored" << std::endl;
 
     osg::ref_ptr<osg::Node> scene = osgDB::readNodeFiles(arguments);
     if (!scene) scene = osgDB::readNodeFile("cessna.osg");
@@ -327,6 +447,10 @@ int main(int argc, char** argv)
     viewer.setUpViewInWindow(50, 50, 800, 600);
 
     osg::ref_ptr<osg::ImageStream> stream;
+    osg::ref_ptr<osgVerse::GpuResourceReaderWriterContainer> gpuEncoder;
+    osg::ref_ptr<MediaStreamMuxer> gpuMuxer;
+    osgVerse::GpuResourceWriterBase* gpuWriter = NULL;
+    CUcontext cuContext = NULL;
     if (pusherMode)
     {
         if (serverMode)
@@ -340,7 +464,45 @@ int main(int argc, char** argv)
         else
             OSG_NOTICE << "[MediaStream] Pusher mode: stream = " << msAddr << std::endl;
 
-        CaptureCallback* cap = new CaptureCallback(&viewer, msAddr, serverConfig);
+        if (gpuEncode)
+        {
+#ifdef VERSE_WITH_CUDA
+            cuContext = osgVerse::CudaAlgorithm::initializeContext(0);
+            osgDB::ReaderWriter* msWriter =
+                osgDB::Registry::instance()->getReaderWriterForExtension("verse_ms");
+            if (cuContext && msWriter)
+            {
+                bool useH265 = (gpuCodec == "h265" || gpuCodec == "hevc" ||
+                                gpuCodec == "H265" || gpuCodec == "HEVC");
+                osg::ref_ptr<osgDB::Options> encOptions = new osgDB::Options;
+                encOptions->setPluginData("Context", cuContext);
+                encOptions->setPluginStringData("Codec", useH265 ? "H265" : "H264");
+                encOptions->setPluginStringData("Bitrate", "4000000");
+                encOptions->setPluginStringData("FrameRate", "30");
+                gpuEncoder = dynamic_cast<osgVerse::GpuResourceReaderWriterContainer*>(
+                    osgDB::readObjectFile("encoder.codec_nv", encOptions.get()));
+                if (gpuEncoder.valid() && gpuEncoder->getWriter())
+                {
+                    gpuMuxer = new MediaStreamMuxer(msWriter, msAddr);
+                    gpuWriter = gpuEncoder->getWriter();
+                    gpuWriter->openResource(gpuMuxer.get());
+                    OSG_NOTICE << "[MediaStream] GPU encoding enabled (" << (useH265 ? "HEVC" : "H264")
+                               << ") -> " << msAddr << std::endl;
+                }
+                else
+                {
+                    OSG_WARN << "[MediaStream] GPU encoder unavailable, fallback to CPU encoding" << std::endl;
+                    gpuWriter = NULL;
+                }
+            }
+            else
+                OSG_WARN << "[MediaStream] Failed to create CUDA context for GPU encoding" << std::endl;
+#else
+            OSG_WARN << "[MediaStream] --gpu requires a CUDA-enabled build, fallback to CPU encoding" << std::endl;
+#endif
+        }
+
+        CaptureCallback* cap = new CaptureCallback(&viewer, msAddr, serverConfig, gpuWriter);
         viewer.getCamera()->setFinalDrawCallback(cap);
     }
     else
@@ -387,5 +549,14 @@ int main(int argc, char** argv)
         server.start();
         OSG_NOTICE << "[MediaStream] WebSocket command server started at port " << wsPort << std::endl;
     }
-    return viewer.run();
+
+    int runResult = viewer.run();
+    if (gpuEncoder.valid() && gpuEncoder->getWriter())
+        gpuEncoder->getWriter()->closeResource();
+    viewer.getCamera()->setFinalDrawCallback(NULL);
+    gpuWriter = NULL; gpuMuxer = NULL; gpuEncoder = NULL;
+#ifdef VERSE_WITH_CUDA
+    if (cuContext) osgVerse::CudaAlgorithm::deinitializeContext(cuContext);
+#endif
+    return runResult;
 }

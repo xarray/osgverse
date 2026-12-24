@@ -728,7 +728,10 @@ protected:
             if (frame->getFrameWidth() > 0 && frame->getFrameHeight() > 0)
             {
                 std::vector<unsigned char>& data = frame->getData();
-                data.insert(data.begin(), header, header + 4);
+                bool hasStartCode = (data.size() >= 4 && data[0] == 0 && data[1] == 0 &&
+                                     data[2] == 0 && data[3] == 1) ||
+                                    (data.size() >= 3 && data[0] == 0 && data[1] == 0 && data[2] == 1);
+                if (!hasStartCode) data.insert(data.begin(), header, header + 4);
                 if (frame->getImageType() == osgVerse::EncodedFrameObject::FRAME_H264)
                 { mk_media_input_h264(media, data.data(), data.size(), dts, pts); return WriteResult::FILE_SAVED; }
                 else if (frame->getImageType() == osgVerse::EncodedFrameObject::FRAME_H265)

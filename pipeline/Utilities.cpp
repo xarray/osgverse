@@ -416,6 +416,8 @@ namespace osgVerse
         regObject->addFileExtensionAlias("rseq", "verse_image");
         regObject->addFileExtensionAlias("jpg", "verse_image");
         regObject->addFileExtensionAlias("jpeg", "verse_image");
+        regObject->addFileExtensionAlias("mp4", "verse_video");
+        regObject->addFileExtensionAlias("m4v", "verse_video");
         // BIM formats (osgdb_bim, based on bim_reader)
         regObject->addFileExtensionAlias("ifc", "verse_bim");
         regObject->addFileExtensionAlias("ifczip", "verse_bim");

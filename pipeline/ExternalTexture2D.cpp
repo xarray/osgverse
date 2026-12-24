@@ -170,7 +170,7 @@ void GpuResourceReaderBase::EglResourceHandle::createImage(int dmabuf_fd, int w,
 }
 
 GpuResourceWriterBase::GpuResourceWriterBase(CUcontext cu)
-:   osg::Camera::DrawCallback(), _muxerParent(NULL)
+:   osg::Camera::DrawCallback(), _muxerParent(NULL), _state(INVALID)
 { _cuContext = (CUcontext)cu; }
 
 bool GpuResourceWriterBase::openResource(GpuResourceDemuxerMuxerContainer* c)

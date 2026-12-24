@@ -170,10 +170,21 @@ namespace osgVerse
         class Muxer : public osg::Referenced
         {
         public:
-            virtual VideoCodecType getVideoCodec() { return CODEC_INVALID; }
+            virtual VideoCodecType getVideoCodec() { return CODEC_H264; }
             virtual int getWidth() { return 0; }
             virtual int getHeight() { return 0; }
+            virtual double getFrameRate() const { return 30.0; }
+
+            /** Notify muxer of the resolved codec and frame size before the first packet */
+            virtual void setVideoInfo(VideoCodecType codec, int width, int height) {}
+            /** Consume one encoded packet (Annex-B for H264/H265), return false on failure */
+            virtual bool mux(const unsigned char* data, size_t bytes, long long dts, long long pts,
+                             bool keyFrame) { return false; }
+            /** Finalize and flush the output; must be safe to call more than once */
+            virtual void close() {}
         };
+
+        enum ResourceState { INVALID = 0, RECORDING, STOPPED, PAUSED };
 
         GpuResourceWriterBase(CUcontext cu);
         virtual void operator()(osg::RenderInfo& renderInfo) const {}
@@ -185,9 +196,8 @@ namespace osgVerse
         virtual bool openResource(Muxer* muxer) = 0;
         virtual void closeResource() { _muxer = NULL; }
 
-        enum ResourceState { INVALID = 0, RECORDING, STOPPED, PAUSED };
-        //void setState(ResourceState s) { _state = s; }
-        //ResourceState getState() const { return _state; }
+        void setState(ResourceState s) const { _state = s; }
+        ResourceState getState() const { return _state; }
 
     protected:
         virtual ~GpuResourceWriterBase() {}
@@ -195,6 +205,7 @@ namespace osgVerse
         osg::ref_ptr<Muxer> _muxer;
         GpuResourceDemuxerMuxerContainer* _muxerParent;
         CUcontext _cuContext;
+        mutable ResourceState _state;
     };
 
     // The Gpu demuxer/muxer container

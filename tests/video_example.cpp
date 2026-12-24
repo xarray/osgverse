@@ -1,6 +1,70 @@
+// Video decode/encode example on the GPU using the NVENC/NVDEC codec plugin (osgdb_codec_nv)
+// and VAAPI fallback (osgdb_codec_va). The frame path is:
+//
+//   Decode: demuxer (.mp4/.verse_video/.verse_ffmpeg) -> GpuResourceReaderBase (CuvidResourceReader
+//           using NvDecoder) -> CUDA kernel converts NV12/YUV444/P016 to BGRA32 -> CUDA-GL PBO
+//           interop uploads to ExternalTexture2D.
+//   Encode: GpuResourceWriterBase (CuvidResourceWriter using NvEncoderCuda) captures the GL back
+//           buffer into a PBO, maps it through CUDA-GL interop, converts RGBA8 -> NV12 with
+//           RGBA32ToNv12() from pipeline/CudaUtils/ColorSpace.cu, encodes with NVENC and sends
+//           Annex-B packets to the muxer.
+//
+// Usage:
+//   osgVerse_Test_Video --file <movie> [--frames N] [scene files...]       # decode/play
+//   osgVerse_Test_Video --record --file <out.mp4> [--codec H264|H265] [--frames N] [scene files...]
+//   osgVerse_Test_Video --test <image>                                     # test texture upload
+// Options:
+//   --file <path>      Input movie/stream (decode) or output MP4 path (record); default output is
+//                      record.mp4. For decode, .verse_video/.verse_ffmpeg force the demuxer plugin;
+//                      plain .mp4/.m4v are aliased to verse_video in pipeline/Utilities.cpp.
+//   --record           Encode the rendered scene with GPU encoder (encoder.codec_nv; codec_va
+//                      fallback when built without CUDA).
+//   --codec <name>     H264 (default) or H265 for recording; mapped to Options "Codec".
+//   --frames <N>       Stop automatically after N rendered frames (useful for automated tests).
+//   --test <image>     Upload a test image through GpuResourceReaderBase to verify GL/CUDA interop.
+// Scene files are loaded with osgDB::readNodeFiles(), falling back to axes.osgt.
+//
+// Recording uses pseudo files:
+//   encoder.codec_nv  + Options: Context=CUcontext, Codec=H264|H265, Bitrate=<bps>, FrameRate=<fps>
+//   muxer.mp4.verse_video + Options: Output=<file>, Codec=H264|H265, FrameRate=<fps>
+// The writer is attached as the camera final draw callback; on exit closeResource() flushes the
+// encoder (EndEncode), closes the muxer and the CUDA context is destroyed afterwards.
+//
+// Typical test procedure (CUDA build, e.g. build/verse_core; run from <build>/bin):
+//   export OSG_LIBRARY_PATH=$PWD
+//   export LD_LIBRARY_PATH=/home/wangrui/Public/Dependencies/x86_64/lib:$LD_LIBRARY_PATH
+//   # 1) GPU encode H264/H265 to MP4:
+//   ./osgVerse_Test_Video --record --file /tmp/record.mp4 --frames 120 \
+//       /home/wangrui/Public/osgverse/assets/models/Sponza.osgb
+//   ./osgVerse_Test_Video --record --file /tmp/record_h265.mp4 --codec H265 --frames 70 \
+//       /home/wangrui/Public/osgverse/assets/models/Sponza.osgb
+//   # 2) Validate container/codec/colour tags:
+//   ffprobe -v error -show_entries \
+//       format=duration:stream=codec_name,width,height,pix_fmt,color_range,color_space,nb_frames \
+//       -of default=nw=1 /tmp/record.mp4
+//   #    Expect h264 1920x1080 yuv420p, color_range=tv, color_space=bt709 (HEVC for --codec H265),
+//   #    and log lines "[CuvidResourceWriter] NVENC initialized..." / "Encoded 100 frames ...".
+//   # 3) Decode the recording through NVDEC (expect "Session Initialization Time: ..." and
+//   #    "[CuvidResourceReader] Video Input Information" in the log):
+//   ./osgVerse_Test_Video --file /tmp/record.mp4 --frames 30
+//   # 4) Optional frame dump/warnings check:
+//   ffmpeg -v error -i /tmp/record.mp4 -frames:v 1 -y /tmp/record_frame.png
+//   # 5) Test input image + GPU texture upload:
+//   ./osgVerse_Test_Video --test /path/to/image.jpg
+//
+// Notes:
+//   - Needs an X display (DISPLAY=:0) and an NVIDIA GPU/driver with NVENC/NVDEC; CUDA build needs
+//     a compatible CUDA host compiler (this project uses g++-11 for CUDA in build/verse_core).
+//   - PBO->CUDA registration uses CU_GRAPHICS_REGISTER_FLAGS_NONE; READ_ONLY stalled
+//     cuGraphicsMapResources on the second frame with driver 580.
+//   - Frames are captured at display rate (e.g. 60Hz) while the encoder is configured for 30fps;
+//     MP4 sample durations use actual pts deltas so playback speed stays real-time.
+//   - Without CUDA, encoding is expected to be unavailable (VAAPI encoder is not implemented yet).
+
 #include <osg/io_utils>
 #include <osg/Geometry>
 #include <osg/MatrixTransform>
+#include <osgDB/Options>
 #include <osgDB/ReadFile>
 #include <osgDB/WriteFile>
 #include <osgGA/TrackballManipulator>
@@ -44,19 +108,26 @@ int main(int argc, char** argv)
     osg::ArgumentParser arguments = osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
     std::string file; bool recordeMode = arguments.read("--record");
     std::string testImg; bool testMode = arguments.read("--test", testImg);
-    if (!recordeMode && !testMode && !arguments.read("--file", file))
+    arguments.read("--file", file);
+    int maxFrames = 0; arguments.read("--frames", maxFrames);
+    std::string codecName = "H264"; arguments.read("--codec", codecName);
+    if (!recordeMode && !testMode && file.empty())
     {
         std::cout << "Please specify a movie file name or stream URL with --file."
                   << std::endl; return 1;
     }
-    if (file.empty()) { file = "record.mp4.verse_ffmpeg"; recordeMode = true; }
+    if (file.empty() && !testMode) { file = "record.mp4"; recordeMode = true; }
 
     osg::ref_ptr<osgVerse::ExternalTexture2D> videoTexture;
-    osg::ref_ptr<osgVerse::GpuResourceDemuxerMuxerContainer> videoRecorder;
+    osg::ref_ptr<osgVerse::GpuResourceWriterBase> videoWriter;
+    osg::ref_ptr<osgVerse::GpuResourceReaderWriterContainer> videoEncoder;
+    osg::ref_ptr<osgVerse::GpuResourceDemuxerMuxerContainer> videoMuxer;
 
     // Initialize viewer first to get possible EGL context data from GraphicsWindow
     osg::ref_ptr<osg::MatrixTransform> root = new osg::MatrixTransform;
-    root->addChild(osgDB::readNodeFile("axes.osgt"));
+    osg::ref_ptr<osg::Node> sceneNode = osgDB::readNodeFiles(arguments);
+    if (!sceneNode) sceneNode = osgDB::readNodeFile("axes.osgt");
+    if (sceneNode.valid()) root->addChild(sceneNode.get());
 
     osgViewer::Viewer viewer;
     viewer.addEventHandler(new osgViewer::StatsHandler);
@@ -92,24 +163,40 @@ int main(int argc, char** argv)
     }
     else if (recordeMode)
     {   // Encode and output video
-        osgVerse::GpuResourceReaderWriterContainer* container =
+        osg::ref_ptr<osgDB::Options> encOptions = new osgDB::Options;
+        encOptions->setPluginData("Context", inputContext);
+        encOptions->setPluginStringData("Codec", codecName);
+        encOptions->setPluginStringData("Bitrate", "6000000");
+        encOptions->setPluginStringData("FrameRate", "30");
+        osg::Object* encoderObj = NULL;
 #ifdef VERSE_WITH_CUDA
-            dynamic_cast<osgVerse::GpuResourceReaderWriterContainer*>(osgDB::readObjectFile("encoder.codec_nv", opt));
+        encoderObj = osgDB::readObjectFile("encoder.codec_nv", encOptions.get());
 #else
-            dynamic_cast<osgVerse::GpuResourceReaderWriterContainer*>(osgDB::readObjectFile("encoder.codec_va", opt));
+        encoderObj = osgDB::readObjectFile("encoder.codec_va", encOptions.get());
 #endif
-        if (!container)
+        videoEncoder = dynamic_cast<osgVerse::GpuResourceReaderWriterContainer*>(encoderObj);
+        if (!videoEncoder.valid() || !videoEncoder->getWriter())
         {
             OSG_WARN << "No encoder found for video recording" << std::endl;
             return 0;
         }
 
-        videoRecorder = new osgVerse::GpuResourceDemuxerMuxerContainer;
-        container->getWriter()->openResource(videoRecorder.get());
-        // Use osgDB::writeObjectFile(*videoRecorder, name) to create muxer and save H264 frames
+        osg::ref_ptr<osgDB::Options> muxOptions = new osgDB::Options;
+        muxOptions->setPluginStringData("Output", file);
+        muxOptions->setPluginStringData("Codec", codecName);
+        muxOptions->setPluginStringData("FrameRate", "30");
+        osg::Object* muxerObj = osgDB::readObjectFile("muxer.mp4.verse_video", muxOptions.get());
+        videoMuxer = dynamic_cast<osgVerse::GpuResourceDemuxerMuxerContainer*>(muxerObj);
+        if (!videoMuxer.valid() || !videoMuxer->getMuxer())
+        {
+            OSG_WARN << "No muxer found for video file: " << file << std::endl;
+            return 0;
+        }
 
-        // Set up scene graph
-        // TODO: add container1->getWriter() to camera drawcallback
+        videoWriter = videoEncoder->getWriter();
+        if (!videoWriter->openResource(videoMuxer->getMuxer()))
+            OSG_WARN << "Failed to open video writer: " << file << std::endl;
+        viewer.getCamera()->setFinalDrawCallback(videoWriter.get());
     }
     else
     {   // Decode and play video
@@ -159,12 +246,19 @@ int main(int argc, char** argv)
         root->getOrCreateStateSet()->addUniform(new osg::Uniform("baseTexture", (int)0));
 #endif
     }
+    int frameCount = 0;
     while (!viewer.done())
     {
         viewer.frame();
-        if (videoRecorder.valid()) osgDB::writeObjectFile(*videoRecorder, file);
+        if (maxFrames > 0 && ++frameCount >= maxFrames) break;
     }
 
+    if (videoWriter.valid())
+    {
+        viewer.getCamera()->setFinalDrawCallback(NULL);
+        videoWriter->closeResource();
+        videoWriter = NULL; videoMuxer = NULL; videoEncoder = NULL;
+    }
     if (videoTexture.valid()) videoTexture->releaseGpuData();
 #ifdef VERSE_WITH_CUDA
     osgVerse::CudaAlgorithm::deinitializeContext(inputContext);

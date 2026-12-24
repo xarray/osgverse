@@ -2528,6 +2528,70 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
   已被修改（非本次改动）；运行示例时若工作目录不在 `build/*/bin`，shader 相对路径会报缺失
   （不影响推流），可设置 `OSG_FILE_PATH`/工作目录或安装 `shaders`。
 
+## GPU 视频编码链路（NVENC / CUDA-GL 互操作，2026-12-24）
+
+- `GpuResourceWriterBase`（`pipeline/ExternalTexture2D.h/.cpp`）补全骨架：`Muxer` 增加
+  `getFrameRate()`、`setVideoInfo(codec,w,h)`、`mux(data,bytes,dts,pts,keyFrame)`、`close()`；
+  writer 增加 `setState/getState`（`_state` 为 mutable，`operator()` 为 const）。`pipeline`
+  不依赖 readerwriter，所以码流接口用通用字节包 + `VideoCodecType`。
+- `pipeline/CudaUtils/ColorSpace.h/.cu` 新增 `RGBA32ToNv12(...)`：复用已有 `SetMatRgb2Yuv`
+  的 BT.709/BT.601 有限范围矩阵常量，把 GL 回读的 RGBA8 2x2 块转成 NV12（Y 平面 + UV 交织，
+  平均 4 像素生成 UV），`flipY` 把 GL 自底向上转为编码器顶行；`nWidth/nHeight` 偶数，
+  `nChromaOffset` 用 NVENC 输入帧的 `chromaOffsets[0]`。
+- `plugins/osgdb_nvcodec/ReaderWriterCodecNV.cpp` 实现 `CuvidResourceWriter`：
+  - `operator()` 在最终绘制回调里 `glReadBuffer(GL_BACK)` + `glReadPixels(GL_RGBA)` 写入 PBO
+    （不落 CPU），用 `cuGraphicsGLRegisterBuffer` + `cuGraphicsMapResources` 映射为 CUDA 设备
+    指针，`RGBA32ToNv12` 写入 `NvEncoderCuda::GetNextInputFrame()` 的设备帧（NV12），
+    `cuCtxSynchronize()` 后 `EncodeFrame()` 取 Annex-B 包按 keyframe 标志送 `Muxer::mux`；
+    首帧 `NV_ENC_PIC_FLAG_FORCEIDR`，每 100 帧打印 `[CuvidResourceWriter] Encoded ...`。
+  - 编码器配置：`NvEncoderCuda(ctx,w,h,NV_ENC_BUFFER_FORMAT_NV12,0,false,false,false)`（无 B 帧、
+    无延迟缓冲），P4 + LOW_LATENCY 预设，CBR（average=max=`Bitrate`，lookahead 0，
+    `zeroReorderDelay=1`），`gopLength=idrPeriod=2*fps`，`repeatSPSPPS=1`，VUI 写 BT.709 有限
+    范围；`openResource` 从 muxer 取 `FrameRate`，`createResources` 成功后调 `setVideoInfo`。
+  - `readObject` 的 `encode*` 分支创建 writer（修正原 TODO 误用 `setReader`）；Options 支持
+    `Codec=H264/H265`、`Bitrate`、`FrameRate`，文件名含 `265/hevc` 也可选 HEVC。
+  - 关键坑：PBO 用 `cuGraphicsGLRegisterBuffer(..., CU_GRAPHICS_REGISTER_FLAGS_NONE)` 才对；
+    曾用 `READ_ONLY`，第一帧正常但第二帧 `cuGraphicsMapResources` 卡死（NVIDIA 580 驱动）。
+    另：`cuCtxSetCurrent` 需在 GL 互操作/编码/销毁前调用；`closeResource` 里 `EndEncode` 冲刷
+    延迟包、取消注册 PBO、经 observer_ptr<GraphicsContext> `makeCurrent` 删除 GL buffer、
+    `Muxer::close()`。
+- `plugins/osgdb_video/ReaderWriterVideo.cpp` 新增 `MP4ResourceMuxer`（复用 minimp4 的
+  `MP4E_open` / `mp4_h26x_write_init` / `mp4_h26x_write_nal`），伪文件
+  `muxer.mp4.verse_video` + Options `Output/Codec/Width/Height/FrameRate` 返回带 muxer 的
+  `GpuResourceDemuxerMuxerContainer`；sample duration 按 `pts` 实际间隔换算 90kHz（无时间戳时
+  按 frameRate），使 60Hz 采集 + 30fps 配置录制时长仍为真实时间；`pipeline/Utilities.cpp`
+  增加 `mp4/m4v -> verse_video` 扩展名别名，`--file record.mp4` 可直接播放。
+- `plugins/osgdb_mediastream/ReaderWriterZLMedia.cpp`：`pushNewFrame(EncodedFrameObject*)` 改为
+  仅在数据没有 Annex-B 起始码（`00 00 00 01` / `00 00 01`）时才插入，避免 NVENC 输出双起始码。
+- 示例接入：
+  - `tests/video_example.cpp`：`--record` 分支改为 `encoder.codec_nv`（非 CUDA 构建用
+    `encoder.codec_va`）+ `muxer.mp4.verse_video`，writer 设为相机 final draw callback；
+    新增 `--frames N`（自动录制/播放 N 帧后退出）、`--codec H264|H265`、命令行场景文件；
+    默认输出改为 `record.mp4`（同时修复 `--record` 时 `--file` 不被解析的问题）；退出前
+    `closeResource()`、解绑回调、释放容器后再 `deinitializeContext`。
+  - `tests/media_stream_example.cpp`：新增 `--gpu` / `--gpu-codec h264|h265`，使用
+    `CudaAlgorithm::initializeContext(0)` + `encoder.codec_nv` + `MediaStreamMuxer`
+    （把包封装成 `EncodedFrameObject` 调 `verse_ms` 的 `writeObject`）；CaptureCallback 保留
+    rtcp 轮询，有 GPU writer 时改调 `(*_gpuWriter)(renderInfo)`，否则走原 CPU 路径；退出时先
+    closeResource 再清回调并销毁 CUDA 上下文。
+- 实测（`build/verse_core`，Release + CUDA，GTX 1070/驱动 580.196.07）：
+  - 录制：`osgVerse_Test_Video --record --file /tmp/record.mp4 --frames 120 Sponza.osgb`
+    → `[CuvidResourceWriter] NVENC initialized: H264 1920x1080 @30fps`、`Encoded 100 frames`，
+    ffprobe: h264 1920x1080 yuv420p `color_range=tv` `color_space=bt709` 119 帧、时长
+    1.97s（实际 60Hz 采集）；`--codec H265` 输出 hevc 1920x1080 mp4（含跨 GOP 的第二 IDR）
+    可被 ffmpeg 正常解码；录制文件用 `osgVerse_Test_Video --file /tmp/record.mp4 --frames 30`
+    走 NVDEC 解码成功（`Session Initialization Time: 12 ms`、`CuvidResourceReader` 有输出）。
+  - 云渲染：`osgVerse_Test_Media_Stream --pusher --server --gpu Sponza.osgb` 日志显示
+    `[MediaStream] GPU encoding enabled (H264)`、约 60fps 连续 `Encoded N frames (800x600...)`；
+    headless Chrome 打开内置 WebRTC 页：video `800x600 readyState=4`、`RTC connected`、
+    datachannel `open`；`ffmpeg -i rtmp://127.0.0.1:1935/live/stream -frames:v 1` 可解出 PNG
+    （306KB，与同场景 CPU 推流帧平均色接近：GPU (69.4,67.7,101.2) vs CPU (68.6,68.6,106.0)；
+    上下翻转对比差异更大，确认 NV12 方向/色彩正确）。
+  - 非 CUDA 构建 `build/verse_def` 也能编译通过（`--gpu` 打印 fallback 警告，CUDA 功能用
+    `pipeline/CudaUtilities_Fallback.cpp`；该构建没有 `osgdb_codec_nv.so`）。
+- 后续可选：GL 纹理/FBO 直接与 CUDA 互操作省去 PBO 回读、GPU 端缩放/奇数尺寸补齐、VAAPI 编码
+  插件、更多编码参数（preset/GOP/码控模式）通过 Options 暴露。
+
 ## Contributing
 
 When contributing:

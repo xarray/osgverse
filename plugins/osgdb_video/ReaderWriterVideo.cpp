@@ -5,8 +5,12 @@
 #include <osg/ImageStream>
 #include <osgDB/FileNameUtils>
 #include <osgDB/FileUtils>
+#include <osgDB/Options>
 #include <osgDB/Registry>
 #include <osgDB/Archive>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 extern "C"
 {
@@ -173,6 +177,98 @@ namespace osgVerse
         double _fps;
         bool _headerSent;
     };
+
+    class MP4ResourceMuxer : public GpuResourceWriterBase::Muxer
+    {
+    public:
+        MP4ResourceMuxer(const std::string& fileName, VideoCodecType codec = CODEC_H264,
+                         int width = 0, int height = 0, double fps = 30.0)
+        :   _file(NULL), _mux(NULL), _codec(codec), _width(width), _height(height), _fps(fps),
+            _lastPts(0), _started(false)
+        {
+            _file = fopen(fileName.c_str(), "wb");
+            if (_file) _mux = MP4E_open(0, 0, _file, MP4ResourceMuxer::writeCallback);
+            if (!_mux)
+            {
+                OSG_WARN << "[MP4ResourceMuxer] Failed to open output file: " << fileName << std::endl;
+                if (_file) { fclose(_file); _file = NULL; }
+            }
+        }
+
+        virtual ~MP4ResourceMuxer() { close(); }
+
+        bool isValid() const { return _mux != NULL; }
+        virtual VideoCodecType getVideoCodec() { return _codec; }
+        virtual int getWidth() { return _width; }
+        virtual int getHeight() { return _height; }
+        virtual double getFrameRate() const { return _fps; }
+
+        virtual void setVideoInfo(VideoCodecType codec, int width, int height)
+        { _codec = codec; _width = width; _height = height; }
+
+        virtual bool mux(const unsigned char* data, size_t bytes, long long dts, long long pts, bool keyFrame)
+        {
+            if (!_mux || !data || bytes == 0) return false;
+            if (!_started)
+            {
+                if (_width <= 0 || _height <= 0)
+                {
+                    OSG_WARN << "[MP4ResourceMuxer] Invalid frame size for MP4 output" << std::endl;
+                    return false;
+                }
+                memset(&_h26xWriter, 0, sizeof(_h26xWriter));
+                int err = mp4_h26x_write_init(&_h26xWriter, _mux, _width, _height,
+                                              _codec == CODEC_HEVC ? 1 : 0);
+                if (err != MP4E_STATUS_OK)
+                {
+                    OSG_WARN << "[MP4ResourceMuxer] Failed to initialize MP4 track: " << err << std::endl;
+                    return false;
+                }
+                _started = true;
+            }
+            // Use actual capture interval when timestamps are available so that variable-rate
+            // captures (e.g. 60Hz display with a 30fps encoder setting) still play at real speed
+            unsigned duration = (unsigned)(90000.0 / (_fps > 0.0 ? _fps : 30.0) + 0.5);
+            if (_lastPts > 0 && pts > _lastPts)
+            {
+                unsigned delta = (unsigned)((pts - _lastPts) * 90);
+                if (delta > 0) duration = delta;
+            }
+            _lastPts = pts;
+            int err = mp4_h26x_write_nal(&_h26xWriter, data, (int)bytes, duration);
+            if (err != MP4E_STATUS_OK)
+            {
+                OSG_WARN << "[MP4ResourceMuxer] Failed to write video packet (" << bytes
+                         << " bytes): " << err << std::endl;
+                return false;
+            }
+            return true;
+        }
+
+        virtual void close()
+        {
+            if (_started) { mp4_h26x_write_close(&_h26xWriter); _started = false; }
+            if (_mux) { MP4E_close(_mux); _mux = NULL; }
+            if (_file) { fclose(_file); _file = NULL; }
+        }
+
+    protected:
+        static int writeCallback(int64_t offset, const void* buffer, size_t size, void* token)
+        {
+            FILE* f = (FILE*)token; if (!f) return -1;
+            if (fseeko(f, (off_t)offset, SEEK_SET) != 0) return -1;
+            return fwrite(buffer, 1, size, f) == size ? 0 : -1;
+        }
+
+        FILE* _file;
+        MP4E_mux_t* _mux;
+        mp4_h26x_writer_t _h26xWriter;
+        VideoCodecType _codec;
+        int _width, _height;
+        double _fps;
+        long long _lastPts;
+        bool _started;
+    };
 }
 
 class ReaderWriterVideo : public osgDB::ReaderWriter
@@ -198,6 +294,33 @@ public:
         if (!acceptsExtension(ext)) return ReadResult::FILE_NOT_HANDLED;
         if (ext == "video" || ext == "verse_video")
             return readObject(osgDB::getNameLessExtension(file), options);
+
+        // Pseudo file "muxer.mp4.verse_video" creates an MP4 muxer for GPU video writers.
+        // Options: Output (file path), Codec (H264/H265), Width/Height (optional), FrameRate (optional)
+        if (ext == "mp4" && osgDB::getSimpleFileName(file) == "muxer.mp4")
+        {
+            std::string output = options ? options->getPluginStringData("Output") : "";
+            if (output.empty()) output = "record.mp4";
+            std::string codecName = options ? options->getPluginStringData("Codec") : "";
+            osgVerse::VideoCodecType codec = (codecName == "H265" || codecName == "HEVC" ||
+                codecName == "h265" || codecName == "hevc") ? osgVerse::CODEC_HEVC : osgVerse::CODEC_H264;
+            int width = 0, height = 0; double fps = 30.0;
+            if (options)
+            {
+                std::string w = options->getPluginStringData("Width");
+                std::string h = options->getPluginStringData("Height");
+                std::string f = options->getPluginStringData("FrameRate");
+                if (!w.empty()) width = atoi(w.c_str());
+                if (!h.empty()) height = atoi(h.c_str());
+                if (!f.empty()) fps = atof(f.c_str());
+            }
+            osg::ref_ptr<osgVerse::MP4ResourceMuxer> muxer =
+                new osgVerse::MP4ResourceMuxer(output, codec, width, height, fps);
+            if (!muxer->isValid()) return ReadResult::ERROR_IN_READING_FILE;
+            osgVerse::GpuResourceDemuxerMuxerContainer* container =
+                new osgVerse::GpuResourceDemuxerMuxerContainer;
+            container->setMuxer(muxer.get()); return container;
+        }
 
         osg::ref_ptr<osgVerse::MP4VideoDemuxer> demuxer = new osgVerse::MP4VideoDemuxer(file);
         if (demuxer->getWidth() > 0 && demuxer->getHeight() > 0)
