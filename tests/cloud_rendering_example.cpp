@@ -198,13 +198,13 @@ static void applyFormationView(osgGA::TrackballManipulator* manipulator,
     manipulator->setHomePosition(eye, focus, osg::Z_AXIS);
 }
 
-static const wchar_t* cloudTypeNameCN(int type)
+static const wchar_t* cloudTypeName(int type)
 {
     static const wchar_t* names[] = {
-        L"层云", L"层积云", L"积云", L"积雨云", L"卷云",
-        L"荚状云", L"乳状云", L"超级单体", L"云海", L"自定义"
+        L"Stratus", L"Stratocumulus", L"Cumulus", L"Cumulonimbus", L"Cirrus",
+        L"Lenticular", L"Mammatus", L"Supercell", L"Sea of clouds", L"Custom"
     };
-    return (type >= 0 && type < 10) ? names[type] : L"未知";
+    return (type >= 0 && type < 10) ? names[type] : L"Unknown";
 }
 
 class ResizeProjectionHandler : public osgGA::GUIEventHandler
@@ -448,8 +448,10 @@ int main(int argc, char** argv)
                          osgVerse::HeadUpDisplayCanvas::TOP);
     hudCanvas.createText(
         "hint",
-        L"云型切换 [1]层云 [2]层积云 [3]积云 [4]积雨云 [5]卷云 [6]荚状云 [7]乳状云 [8]超级单体 [9]云海\n"
-        L"参数 [ [ / ] ]侵蚀  [ - / = ]密度  [ , / . ]散射  [ ; / ' ]雾   鼠标拖拽旋转视角",
+        L"Cloud type [1]Stratus [2]Stratocumulus [3]Cumulus [4]Cumulonimbus [5]Cirrus "
+        L"[6]Lenticular [7]Mammatus [8]Supercell [9]Sea of clouds\n"
+        L"Params: [ [ / ] ] Erosion  [ - / = ] Density  [ , / . ] Scattering  [ ; / ' ] Haze"
+        L"   Mouse drag: orbit view",
         hintFont, std::max(300, width - 30), std::max(30, (int)(hintFont * 2.8f)), "root",
         osgVerse::HeadUpDisplayCanvas::FREE, osgVerse::HeadUpDisplayCanvas::BOTTOM);
     for (std::map<std::string, osg::ref_ptr<osgText::Text>>::iterator it = hudCanvas.texts.begin();
@@ -470,14 +472,14 @@ int main(int argc, char** argv)
         std::map<std::string, osg::ref_ptr<osgText::Text>>::iterator it = hudCanvas.texts.find("status");
         if (it == hudCanvas.texts.end() || !it->second.valid()) return;
         std::wostringstream ws;
-        ws << L"当前云型 [" << ((int)state->type + 1) << L"] " << cloudTypeNameCN((int)state->type)
-           << L"   种子 " << state->seed
-           << L"   侵蚀 " << std::fixed << std::setprecision(2) << state->formErosion
-           << L"   密度 " << state->formDensity
-           << L"   散射 " << state->scattering
-           << L"   雾 " << state->haze
-           << (state->formation ? L"   形成模式" : L"   天气层模式");
-        if (state->formationTiling > 1) ws << L"   平铺 x" << state->formationTiling;
+        ws << L"Cloud type [" << ((int)state->type + 1) << L"] " << cloudTypeName((int)state->type)
+           << L"   Seed " << state->seed
+           << L"   Erosion " << std::fixed << std::setprecision(2) << state->formErosion
+           << L"   Density " << state->formDensity
+           << L"   Scattering " << state->scattering
+           << L"   Haze " << state->haze
+           << (state->formation ? L"   Formation mode" : L"   Weather layer mode");
+        if (state->formationTiling > 1) ws << L"   Tiling x" << state->formationTiling;
         std::wstring text = ws.str();
         it->second->setText(text.c_str());
     };

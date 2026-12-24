@@ -336,8 +336,10 @@ RigidBodyBase* PhysicsEngine::addRigidBody(const std::string& name, CollisionSha
     if (B3_IS_NULL(shapeId)) { b3DestroyBody(bodyId); OSG_NOTICE << "[PhysicsEngine] Failed to create shape\n"; return NULL; }
 
     b3Helpers::RigidBody* container = new b3Helpers::RigidBody(bodyId);
-    _shapes[name] = csb; _bodies[name] = container;
-    cs->shapeData = NULL; return container;
+    _shapes[name] = csb; _bodies[name] = container; cs->shapeId = shapeId;
+    // Note: box3d shapes keep references to the hull/mesh/height-field data owned by shapeData,
+    // so it must stay alive as long as the shape exists (it is released with _shapes).
+    return container;
 }
 
 void PhysicsEngine::removeBody(const std::string& name)
@@ -489,6 +491,7 @@ RigidBodyBase* PhysicsEngine::createBody(const std::string& name, const BodySett
     bodyDef.linearDamping = setting.linearDamping; bodyDef.angularDamping = setting.angularDamping;
     bodyDef.enableSleep = setting.allowSleep;
     bodyDef.enableContactRecycling = setting.enableContactRecycling;
+    bodyDef.allowFastRotation = setting.allowFastRotation;
     bodyDef.motionLocks.angularX = setting.lockAngularX;
     bodyDef.motionLocks.angularY = setting.lockAngularY;
     bodyDef.motionLocks.angularZ = setting.lockAngularZ;
@@ -943,6 +946,30 @@ ConstraintBase* PhysicsEngine::createConstraint(RigidBodyBase* bodyA, const osg:
             joint = b3CreateFilterJoint(PHY_WORLD(), &def);
         }
         break;
+    case CONSTRAINT_WHEEL:
+        {
+            b3WheelJointDef def = b3DefaultWheelJointDef();
+            def.base.bodyIdA = *bA; def.base.bodyIdB = *bB;
+            def.base.localFrameA = tA; def.base.localFrameB = tB;
+            def.base.collideConnected = cs.collideConnected;
+            def.enableSuspensionSpring = cs.enableSpring;
+            def.suspensionHertz = cs.hertz;
+            def.suspensionDampingRatio = cs.dampingRatio;
+            def.enableSuspensionLimit = cs.enableLimit;
+            def.lowerSuspensionLimit = cs.lowerLimit; def.upperSuspensionLimit = cs.upperLimit;
+            def.enableSpinMotor = cs.enableMotor;
+            def.maxSpinTorque = cs.maxMotorTorque; def.spinSpeed = cs.motorSpeed;
+            def.enableSteering = cs.enableSteering;
+            def.steeringHertz = cs.steeringHertz;
+            def.steeringDampingRatio = cs.steeringDampingRatio;
+            def.targetSteeringAngle = cs.targetSteeringAngle;
+            def.maxSteeringTorque = cs.maxSteeringTorque;
+            def.enableSteeringLimit = cs.enableSteeringLimit;
+            def.lowerSteeringLimit = cs.lowerSteeringLimit;
+            def.upperSteeringLimit = cs.upperSteeringLimit;
+            joint = b3CreateWheelJoint(PHY_WORLD(), &def);
+        }
+        break;
     default:  // CONSTRAINT_P2P: spherical joint, with optional limits, spring and motor
         {
             b3SphericalJointDef def = b3DefaultSphericalJointDef();
@@ -1027,6 +1054,34 @@ void PhysicsEngine::setConstraintSetting(const std::string& name, const Constrai
             b3MotorJoint_SetMaxSpringTorque(*joint, cs.maxSpringForce);
         }
         break;
+    case b3_wheelJoint:
+        b3WheelJoint_EnableSuspension(*joint, cs.enableSpring);
+        if (cs.enableSpring)
+        {
+            b3WheelJoint_SetSuspensionHertz(*joint, cs.hertz);
+            b3WheelJoint_SetSuspensionDampingRatio(*joint, cs.dampingRatio);
+        }
+        b3WheelJoint_EnableSuspensionLimit(*joint, cs.enableLimit);
+        if (cs.enableLimit)
+            b3WheelJoint_SetSuspensionLimits(*joint, cs.lowerLimit, cs.upperLimit);
+        b3WheelJoint_EnableSpinMotor(*joint, cs.enableMotor);
+        if (cs.enableMotor)
+        {
+            b3WheelJoint_SetSpinMotorSpeed(*joint, cs.motorSpeed);
+            b3WheelJoint_SetMaxSpinTorque(*joint, cs.maxMotorTorque);
+        }
+        b3WheelJoint_EnableSteering(*joint, cs.enableSteering);
+        if (cs.enableSteering)
+        {
+            b3WheelJoint_SetSteeringHertz(*joint, cs.steeringHertz);
+            b3WheelJoint_SetSteeringDampingRatio(*joint, cs.steeringDampingRatio);
+            b3WheelJoint_SetTargetSteeringAngle(*joint, cs.targetSteeringAngle);
+            b3WheelJoint_SetMaxSteeringTorque(*joint, cs.maxSteeringTorque);
+        }
+        b3WheelJoint_EnableSteeringLimit(*joint, cs.enableSteeringLimit);
+        if (cs.enableSteeringLimit)
+            b3WheelJoint_SetSteeringLimits(*joint, cs.lowerSteeringLimit, cs.upperSteeringLimit);
+        break;
     default: break;  // filter joints have no parameter to update
     }
     b3Joint_WakeBodies(*joint);
@@ -1042,6 +1097,7 @@ float PhysicsEngine::getConstraintAngle(const std::string& name)
     {
     case b3_revoluteJoint: return b3RevoluteJoint_GetAngle(*joint);
     case b3_sphericalJoint: return b3SphericalJoint_GetConeAngle(*joint);
+    case b3_wheelJoint: return b3WheelJoint_GetSteeringAngle(*joint);
     default: return 0.0f;  // parallel / motor / filter joints have no angle
     }
 }
@@ -1054,5 +1110,55 @@ float PhysicsEngine::getConstraintTwistAngle(const std::string& name)
 
     if (b3Joint_GetType(*joint) == b3_sphericalJoint)
         return b3SphericalJoint_GetTwistAngle(*joint);
+    return 0.0f;
+}
+
+void PhysicsEngine::setWheelSteeringAngle(const std::string& name, float angle)
+{
+    std::map<std::string, ConstraintAndState>::iterator itr = _constraints.find(name);
+    if (itr == _constraints.end()) return;
+    b3JointId* joint = itr->second.first->get<b3JointId>();
+    if (b3Joint_GetType(*joint) == b3_wheelJoint)
+    {
+        b3WheelJoint_SetTargetSteeringAngle(*joint, angle);
+        b3Joint_WakeBodies(*joint);
+    }
+}
+
+void PhysicsEngine::setWheelMotor(const std::string& name, float spinSpeed, float maxTorque,
+                                  bool enabled)
+{
+    std::map<std::string, ConstraintAndState>::iterator itr = _constraints.find(name);
+    if (itr == _constraints.end()) return;
+    b3JointId* joint = itr->second.first->get<b3JointId>();
+    if (b3Joint_GetType(*joint) == b3_wheelJoint)
+    {
+        b3WheelJoint_EnableSpinMotor(*joint, enabled);
+        if (enabled)
+        {
+            b3WheelJoint_SetSpinMotorSpeed(*joint, spinSpeed);
+            b3WheelJoint_SetMaxSpinTorque(*joint, maxTorque);
+        }
+        b3Joint_WakeBodies(*joint);
+    }
+}
+
+float PhysicsEngine::getWheelSpinSpeed(const std::string& name)
+{
+    std::map<std::string, ConstraintAndState>::iterator itr = _constraints.find(name);
+    if (itr == _constraints.end()) return 0.0f;
+    b3JointId* joint = itr->second.first->get<b3JointId>();
+    if (b3Joint_GetType(*joint) == b3_wheelJoint)
+        return b3WheelJoint_GetSpinSpeed(*joint);
+    return 0.0f;
+}
+
+float PhysicsEngine::getWheelSteeringAngle(const std::string& name)
+{
+    std::map<std::string, ConstraintAndState>::iterator itr = _constraints.find(name);
+    if (itr == _constraints.end()) return 0.0f;
+    b3JointId* joint = itr->second.first->get<b3JointId>();
+    if (b3Joint_GetType(*joint) == b3_wheelJoint)
+        return b3WheelJoint_GetSteeringAngle(*joint);
     return 0.0f;
 }

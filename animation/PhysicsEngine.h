@@ -36,9 +36,10 @@ namespace osgVerse
             BodySetting()
             :   kinematic(false), allowSleep(true), enableContactRecycling(true),
                 lockAngularX(false), lockAngularY(false), lockAngularZ(false),
-                gravityScale(1.0f), linearDamping(0.0f), angularDamping(0.0f) {}
+                allowFastRotation(false), gravityScale(1.0f), linearDamping(0.0f), angularDamping(0.0f) {}
             bool kinematic, allowSleep, enableContactRecycling;
             bool lockAngularX, lockAngularY, lockAngularZ;
+            bool allowFastRotation;  // bypass Box3D rotation speed limit, for circular bodies like wheels
             float gravityScale, linearDamping, angularDamping;
         };
 
@@ -58,7 +59,9 @@ namespace osgVerse
             CONSTRAINT_CONE_TWIST,  // spherical joint with cone and twist limits
             CONSTRAINT_PARALLEL,    // angular spring which keeps two bodies aligned
             CONSTRAINT_MOTOR,       // spring which drives a body to a kinematic anchor's pose
-            CONSTRAINT_FILTER       // only disables collision between the two linked bodies
+            CONSTRAINT_FILTER,      // only disables collision between the two linked bodies
+            CONSTRAINT_WHEEL        // wheel joint: suspension along frameA x-axis, spin around frameB z-axis,
+                                    // optional steering around frameA x-axis (Body A = chassis, Body B = wheel)
         };
 
         /** Constraint settings shared by createConstraint() and setConstraintSetting(). Limits and
@@ -75,14 +78,21 @@ namespace osgVerse
                 enableLimit(false), lowerLimit(0.0f), upperLimit(0.0f), coneLimit(0.0f),
                 enableSpring(false), hertz(0.0f), dampingRatio(0.7f), targetAngle(0.0f),
                 enableMotor(false), motorSpeed(0.0f), maxMotorTorque(0.0f), maxSpringForce(0.0f),
+                enableSteering(false), steeringHertz(6.0f), steeringDampingRatio(0.7f),
+                targetSteeringAngle(0.0f), maxSteeringTorque(0.0f),
+                enableSteeringLimit(false), lowerSteeringLimit(-0.6f), upperSteeringLimit(0.6f),
                 collideConnected(false) {}
             float tau, damping, impulseClamp; bool useWorldPivots;  // tau/damping/clamp are P2P only
-            bool enableLimit; float lowerLimit, upperLimit;         // hinge or twist angle range
+            bool enableLimit; float lowerLimit, upperLimit;         // hinge/twist/wheel suspension travel limits
             float coneLimit;                                        // cone angle of spherical joints
-            bool enableSpring; float hertz, dampingRatio;           // joint spring or alignment spring
+            bool enableSpring; float hertz, dampingRatio;           // joint spring (also wheel suspension spring)
             float targetAngle; osg::Quat targetRotation;            // spring target pose of the joint
-            bool enableMotor; float motorSpeed, maxMotorTorque;     // speed is around the main axis
+            bool enableMotor; float motorSpeed, maxMotorTorque;     // speed is around the main axis (wheel spin motor)
             float maxSpringForce;                                   // force/torque limit of springs
+            // Wheel joint steering parameters (CONSTRAINT_WHEEL only)
+            bool enableSteering; float steeringHertz, steeringDampingRatio;
+            float targetSteeringAngle; float maxSteeringTorque;
+            bool enableSteeringLimit; float lowerSteeringLimit, upperSteeringLimit;
             bool collideConnected;
         };
 
@@ -128,6 +138,16 @@ namespace osgVerse
         /** Get the current twist angle (in radians) of a registered spherical (cone-twist) constraint,
             which is measured around the z axis of its joint frame B. Other joint types return 0. */
         virtual float getConstraintTwistAngle(const std::string& name);
+
+        /** Wheel joint helpers (CONSTRAINT_WHEEL only). The wheel spin motor speed is in radians
+            per second around the wheel axle (frameB z-axis), maxTorque is in N*m. Steering angle is
+            in radians around the suspension axis. Backends without wheel joint support ignore these
+            calls. */
+        virtual void setWheelSteeringAngle(const std::string& name, float angle);
+        virtual void setWheelMotor(const std::string& name, float spinSpeed, float maxTorque,
+                                   bool enabled = true);
+        virtual float getWheelSpinSpeed(const std::string& name);
+        virtual float getWheelSteeringAngle(const std::string& name);
 
         // Applying force functions (point is ignored when applying an angular impulse)
         virtual void applyImpulse(const std::string& name, const osg::Vec3& point,

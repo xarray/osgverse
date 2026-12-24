@@ -53,6 +53,10 @@ public:
     virtual void setConstraintSetting(const std::string& name, const ConstraintSetting& setting);
     virtual float getConstraintAngle(const std::string& name);
     virtual float getConstraintTwistAngle(const std::string& name);
+    virtual void setWheelSteeringAngle(const std::string& name, float angle);
+    virtual void setWheelMotor(const std::string& name, float spinSpeed, float maxTorque, bool enabled = true);
+    virtual float getWheelSpinSpeed(const std::string& name);
+    virtual float getWheelSteeringAngle(const std::string& name);
 
     // Applying force functions
     virtual void applyImpulse(const std::string& name, const osg::Vec3& point,
@@ -1107,6 +1111,15 @@ ConstraintBase* BulletPhysicsEngine::createConstraint(RigidBodyBase* bodyA, cons
             constraint = btHelpers::createEmptyConstraint(btA, btB, tA, tB);
         }
         break;
+    case CONSTRAINT_WHEEL:
+        {
+            // Bullet has no box3d-style wheel joint (suspension + spin motor + steering in one
+            // frame). Its btRaycastVehicle is a whole-vehicle controller rather than a joint and
+            // cannot be exposed through createConstraint(), so this backend leaves it unsupported
+            // for now. Box3D (the default PhysicsEngine) implements it with b3CreateWheelJoint.
+            btHelpers::warnUnsupported("wheel joints, no constraint is created");
+            return NULL;
+        }
     default:  // CONSTRAINT_P2P
         {
             btPoint2PointConstraint* p2p = new btPoint2PointConstraint(
@@ -1271,6 +1284,18 @@ float BulletPhysicsEngine::getConstraintTwistAngle(const std::string& name)
                                        : btAtan2(relQ.getZ(), relQ.getW());
     return 2.0f * twist;
 }
+
+void BulletPhysicsEngine::setWheelSteeringAngle(const std::string&, float)
+{ btHelpers::warnUnsupported("wheel joint steering"); }
+
+void BulletPhysicsEngine::setWheelMotor(const std::string&, float, float, bool)
+{ btHelpers::warnUnsupported("wheel joint motors"); }
+
+float BulletPhysicsEngine::getWheelSpinSpeed(const std::string&)
+{ return 0.0f; }
+
+float BulletPhysicsEngine::getWheelSteeringAngle(const std::string&)
+{ return 0.0f; }
 
 /// ReaderWriterBullet ///
 class ReaderWriterBullet : public osgDB::ReaderWriter
