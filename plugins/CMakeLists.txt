@@ -52,6 +52,7 @@ ADD_SUBDIRECTORY(osgdb_image)
 ADD_SUBDIRECTORY(osgdb_ktx)
 ADD_SUBDIRECTORY(osgdb_lottie)
 ADD_SUBDIRECTORY(osgdb_netcdf)
+ADD_SUBDIRECTORY(osgdb_raster)
 ADD_SUBDIRECTORY(osgdb_tiff)
 ADD_SUBDIRECTORY(osgdb_webp)
 

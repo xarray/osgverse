@@ -3,12 +3,12 @@ SET(LIBRARY_INCLUDE_FILES
     MeshDeformer.h MeshTopology.h MeshBoolean.h GeometryMerger.h GeometryMapper.h
     TextureMapping.h FFDModeler.h AnnotationMaker.h DynamicGeometry.h GaussianGeometry.h
     GaussianSimplifier.h GaussianTrainer.h Math.h Octree.h Utilities.h MeshFixer.h Predicates.h
-    NaniteGeometry.h)
+    NaniteGeometry.h GeoReference.h)
 SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES}
     MeshDeformer.cpp MeshTopology.cpp MeshBoolean.cpp MeshFixer.cpp Predicates.cpp
     FFDModeler.cpp AnnotationMaker.cpp DynamicGeometry.cpp TextureMapping.cpp
     GeometryMerger.cpp GeometryMapper.cpp GaussianGeometry.cpp GaussianSimplifier.cpp
-    Math.cpp Utilities.cpp UtilitiesEx.cpp NaniteGeometry.cpp
+    Math.cpp Utilities.cpp UtilitiesEx.cpp NaniteGeometry.cpp GeoReference.cpp
 )
 IF(MSVC AND MSVC_VERSION LESS 1909)
     # Disable supercluster in VS2015

@@ -149,6 +149,13 @@ NEW_EXAMPLE(osgVerse_Test_OGC ogc_service_example.cpp)  # OGC web services (WMS 
 NEW_TEST(osgVerse_Test_Node_Selector misc/node_selector_test.cpp)  # NodeSelector overlay state and selection bookkeeping
 NEW_TEST(osgVerse_Test_Resource_Manager misc/resource_manager_test.cpp)  # ResourceManager sharing, lifetime and optimizer hooks
 NEW_TEST(osgVerse_Test_Unity_Plugin misc/unity_plugin_test.cpp)  # osgdb_unity package/project loading checks
+NEW_TEST(osgVerse_Test_Raster misc/raster_test.cpp)  # osgdb_raster formats + osgdb_tiff GeoTIFF georeferencing
+IF(TARGET osgdb_verse_raster)
+    ADD_DEPENDENCIES(osgVerse_Test_Raster osgdb_verse_raster)
+ENDIF()
+IF(TARGET osgdb_verse_tiff)
+    ADD_DEPENDENCIES(osgVerse_Test_Raster osgdb_verse_tiff)
+ENDIF()
 IF(TARGET osgdb_verse_unity)
     ADD_DEPENDENCIES(osgVerse_Test_Unity_Plugin osgdb_verse_unity)
 ENDIF()
@@ -298,6 +305,8 @@ ADD_VERSE_TEST(osgVerse_Test_IO_roundtrip osgVerse_Test_IO_roundtrip "smoke;io")
 ADD_VERSE_TEST(osgVerse_Test_Tangent_Compression osgVerse_Test_Tangent_Compression "smoke;io")
 ADD_VERSE_TEST(osgVerse_Test_Tiles_Metadata osgVerse_Test_Tiles_Metadata "smoke;io")
 ADD_VERSE_TEST(osgVerse_Test_KTX osgVerse_Test_KTX "smoke;io")
+ADD_VERSE_TEST(osgVerse_Test_Raster osgVerse_Test_Raster "smoke;io" --mode raster)
+ADD_VERSE_TEST(osgVerse_Test_Raster_GeoTiff osgVerse_Test_Raster "smoke;io" --mode geotiff)
 ADD_VERSE_TEST(osgVerse_Test_Agent_Utilities osgVerse_Test_Agent_Utilities smoke)
 ADD_VERSE_TEST(osgVerse_Test_OGC osgVerse_Test_OGC net --service wms --dump-only)
 

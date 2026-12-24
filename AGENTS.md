@@ -2421,6 +2421,46 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
 - 验证（Linux/GTX1070）：默认无边框全屏 1920×1080 下清屏色区域 0%（场景铺满四象限）；窗口 640×360
   与按 `f` 切全屏均铺满且 HUD 正常；单层/`--cloud-stack`/`--cloud-legacy`/`--cloud-atmosphere` 无错误。
 
+## 栅格格式读取（osgdb_tiff / osgdb_raster，2026-12-24）
+
+参考 `/home/wangrui/Public/Misc/GIS/RasterNet.Core`（Apache-2.0）的 GDAL 语义实现，不引入新依赖：
+
+- 分层：`modeling/GeoReference.h/.cpp` 放纯地理数学与 CRS 文本识别（`GeoTransform` 六参数仿射、
+  `parseEPSGCode`、`detectCRSFromWKT`，与 `modeling/Math.h` 的 `Coordinate` 投影换算并列，
+  无文件 IO 依赖，`GeoTransform` 方法 header-only）；`readerwriter/GeoRaster.h/.cpp` 放栅格
+  元数据与文件约定（`GeoRasterInfo` = GeoTransform + CRS/NoData/PixelIsPoint、user value 读写、
+  world file/.prj/sidecar/Options 路径）。`FeatureDefinition::detectFeatureCRSFromWKT` 保留为
+  `detectCRSFromWKT` 的薄包装，`parseFeatureCRS` 复用 `parseEPSGCode`。
+- user value 约定（`GeoRasterInfo`）：`GeoTransform` = GDAL 顺序 `x0,dxCol,dxRow,y0,dyCol,dyRow`，
+  col 从左、row 从上；`GeoExtent`、`CRS`、`NoData`、`GeoPixelIsPoint`。注意 osg::Image 数据按 OSG
+  习惯自底向上存放（`rowFromTop = height - 1 - t`），GeoTIFF/ESRI 等插件都遵守这个约定。另有
+  world file（`.tfw/.tifw/.wld`，按 GDAL 半像素归角）、`.prj`（WKT→EPSG 走 modeling 的
+  `detectCRSFromWKT`）与大小写不敏感 sidecar 查找工具。
+- `plugins/osgdb_tiff`（`verse_tiff`）：GeoTIFF 标签读取直接用 libtiff 匿名字段约定
+  （`TIFFFindField(tag, TIFF_ANY)` + `TIFFFieldPassCount` + `uint32`/`uint16` count 区分，取
+  `TIFFGetField(tag, &count, &ptr)`），注意最后一个参数是 `**` 指针要写 `*data = ptr`（曾因此
+  segfault）。优先级：内部标签 > world file > `.prj`。读取方面补了 YCbCr（JPEGCOLORMODE_RGB）、
+  平铺调色板/MINISWHITE、8-bit 异常布局（CMYK/separate tiles/非 JPEG YCbCr）走
+  `TIFFReadRGBAImageOriented(..., ORIENTATION_BOTLEFT)` 回退。多目录 TIFF 的 w/h 仍取第一个目录。
+  用法：`path.tif.verse_tiff`（`tiff` 别名仍保持注释状态）。
+- `plugins/osgdb_raster`（`verse_raster`）：SRTM `.hgt`（大端 int16/float32/uint8 按文件大小推断
+  尺寸，经纬度来自 `N47E016` 文件名，EPSG:4326，NoData -32768，半格原点）、ESRI `.hdr`
+  （BIL/BIP/BSQ/`.flt`，ulxmap/ulymap 与 xllcorner/cellsize 两种地理参考、byteorder、skipbytes、
+  `.clr` 调色板）、Esri ASCII grid `.asc`、XYZ 网格（表头列索引、十进制逗号、行列组织与缺失值
+  规则）。输出：单波段 float/整数 → GL_RED GL_FLOAT GL_R32F（原始值，不归一化）；8-bit 单波段
+  → GL_RED byte；带 `.clr` 的单波段 → RGBA（NoData 透明）；多波段默认前 3 波段 → RGB/RGBA
+  （UInt8 / UInt16 / 其它转 float）。选项：`Bands=3,2,1`、`Band=N`（1-based）、`Normalize=1`。
+  别名：`hgt/bil/bip/bsq` → `verse_raster`（`pipeline/Utilities.cpp`）；`asc/xyz` 因已被
+  osgdb_points 使用、`flt` 是 OSG OpenFlight 别名，需用伪扩展 `dem.asc.verse_raster` /
+  `grid.xyz.verse_raster` / `dem.flt.verse_raster`。
+- 测试：`tests/misc/raster_test.cpp` 生成小型合成夹具（含手写最小 GeoTIFF writer：tiepoint+scale、
+  ModelTransformation、PixelIsPoint、GDAL_NODATA、world file+`.prj`、标签优先级），注册两条 CTest：
+  `osgVerse_Test_Raster`（`--mode raster`）与 `osgVerse_Test_Raster_GeoTiff`（`--mode geotiff`，
+  libtiff 缺失时返回 77 skip）。回归命令：
+  `cd build/verse_def && ctest -R osgVerse_Test_Raster -V`。
+- 暂缓：J2K/HTJ2K 解码器（Formats/Jpeg2000，5056 行 C#）以及 COG HTTP range、LERC、Arc/Info ADF、
+  HFA `.aux` 金字塔，均记录在 `TODO_cn.md` 后续计划。
+
 ## Contributing
 
 When contributing:

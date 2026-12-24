@@ -830,6 +830,7 @@ namespace osgVerse
     USE_OSGPLUGIN(verse_tiles) \
     USE_OSGPLUGIN(verse_terrain) \
     USE_OSGPLUGIN(verse_tms) \
+    USE_OSGPLUGIN(verse_raster) \
     USE_OSGPLUGIN(verse_mvt) \
     USE_OSGPLUGIN(verse_shp) \
     USE_OSGPLUGIN(verse_geojson) \

@@ -385,6 +385,12 @@ namespace osgVerse
         regObject->addFileExtensionAlias("stl", "verse_mesh");
         regObject->addFileExtensionAlias("terrain", "verse_terrain");
         regObject->addFileExtensionAlias("tms", "verse_tms");
+        regObject->addFileExtensionAlias("hgt", "verse_raster");
+        regObject->addFileExtensionAlias("bil", "verse_raster");
+        regObject->addFileExtensionAlias("bip", "verse_raster");
+        regObject->addFileExtensionAlias("bsq", "verse_raster");
+        // "flt" is OSG's OpenFlight alias and "xyz" belongs to verse_points:
+        // use the pseudo extension (dem.flt.verse_raster / grid.xyz.verse_raster) for those
         regObject->addFileExtensionAlias("ply", "verse_3dgs");
         regObject->addFileExtensionAlias("splat", "verse_3dgs");
         regObject->addFileExtensionAlias("spz", "verse_3dgs");
