@@ -693,6 +693,7 @@ protected:
             PusherContext* ctx = new PusherContext; ctx->pusher = NULL; ctx->pushUrl = url;
             ctx->media = mk_media_create("__defaultVhost__", app, stream, 0, 0, 0);
             mk_media_init_video(ctx->media, MKCodecH264, w, h, fps, bitRate);
+            mk_media_init_complete(ctx->media);  // single track: don't wait 3 seconds for more tracks
             mk_media_set_on_regist(ctx->media, ReaderWriterZLMedia::onMkRegisterMediaSource, ctx);
             OSG_NOTICE << "[ReaderWriterZLMedia] Created H264 media source: " << url << "\n";
             ctx->clear(1); return ctx;
@@ -704,6 +705,7 @@ protected:
             PusherContext* ctx = new PusherContext; ctx->pusher = NULL; ctx->pushUrl = url;
             ctx->media = mk_media_create("__defaultVhost__", app, stream, 0, 0, 0);
             mk_media_init_video(ctx->media, MKCodecH265, w, h, fps, bitRate);
+            mk_media_init_complete(ctx->media);  // single track: don't wait 3 seconds for more tracks
             mk_media_set_on_regist(ctx->media, ReaderWriterZLMedia::onMkRegisterMediaSource, ctx);
             OSG_NOTICE << "[ReaderWriterZLMedia] Created H265 media source: " << url << "\n";
             ctx->clear(1); return ctx;

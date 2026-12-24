@@ -2461,6 +2461,73 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
 - 暂缓：J2K/HTJ2K 解码器（Formats/Jpeg2000，5056 行 C#）以及 COG HTTP range、LERC、Arc/Info ADF、
   HFA `.aux` 金字塔，均记录在 `TODO_cn.md` 后续计划。
 
+## 云渲染 / WebRTC 测试与编码机制排查（2026-12-24）
+
+- `tests/media_stream_example.cpp` 去掉 `MEDIA_PUSHER / MEDIA_SERVER / MEDIA_WEBRTC_COMMANDS` 宏，
+  改为命令行参数：`--pusher` / `--player`（默认 player）、`--server`（内置 ZLMediaKit 服务器）、
+  `--stream <url>`（默认 `rtmp://127.0.0.1:<rtmp-port>/live/stream`）、`--page <html>`（默认按
+  `VERSE_TEST_DATA_DIR`/相对路径查找 `assets/tests/webrtc/index.html`）、`--http-port`(8080)、
+  `--rtsp-port`(8554)、`--rtmp-port`(1935)、`--rtc-port`(8000)、`--ws-port`(0，保留旧 WebSocket
+  命令通道)、`--help`。`HttpApiCallback` 通过 archive 的 `HttpAPI` 用户对象提供静态页面；
+  `CaptureCallback` 每帧 `_msServer->readObject("rtcp")` 取出 datachannel 消息，经
+  `dispatchStreamCommand` 派发到 `viewer` 的事件队列（页面坐标为归一化 x 从左、y 从下；
+  同时兼容旧 `cmd,x,y` 三字段格式与 `wheel`）。`assets/CMakeLists.txt` 增加把 `tests/webrtc`
+  拷到 `${CMAKE_INSTALL_PREFIX}/webrtc`。
+- `plugins/osgdb_mediastream/ReaderWriterZLMedia.cpp`：`PusherContext::create/createHEVC` 在
+  `mk_media_init_video` 后补 `mk_media_init_complete`，否则 ZLMediaKit 会等 3 秒看是否有音频轨
+  才注册媒体源。内置服务器 + `mk_media_create` 本地源 + 同一 RTMP URL 时，
+  `onMkRegisterMediaSource` 会尝试用 `mk_pusher` 再向本机推一份而报
+  `Publish.BadName` 警告，不影响本地源注册与 WebRTC/RTMP 播放（后续可跳过本机地址自推）。
+- 实测结论（Linux/GTX1070，`--pusher --server` + `assets/models/Sponza.osgb`，headless Chrome
+  CDP 驱动页面）：`assets/tests/webrtc` 页面**目前可用且与 datachannel 机制对应**。
+  `/index/api/webrtc?app=live&stream=stream&type=play` 返回 answer SDP，视频 800x600
+  `readyState=4`/`currentTime` 持续增长，datachannel `open`；`ZLMRTCClient.js` 的事件经
+  `on_mk_rtc_sctp_received`（`ZLMediaServerArchive::onMkGetSCTP` 入队 `_rtcpMessages`）→
+  `readObject("rtcp")` → `dispatchStreamCommand` 到达 OSG：发送 `press,0,0.5,0.5` + 5 次
+  `move` + `release` 时相机 view matrix 随之连续变化、松开后停止，证明交互闭环有效。
+- 注意：`if (...) OSG_INFO << ...; else OSG_NOTICE << ...;` 会出现悬空 else——`OSG_NOTIFY` 宏
+  展开为 `if (osg::isNotifyEnabled(level)) osg::notify(level)`，用户写的 `else` 会绑定到宏内层
+  `if` 上，导致非 `move` 分支完全不输出日志（曾误以为消息未派发）。使用 `OSG_*` 日志宏作为
+  `if/else` 分支体时务必加花括号。
+- 当前推流视频编码位置：**全 CPU 路径 + ZLMediaKit 软件编码**。`CaptureCallback` 在 final draw
+  callback 里 `glReadBuffer(GL_BACK)` + `image->readPixels(GL_RGB)`（约 60fps）+
+  `flipVertical()` → `writeImage` → `PusherContext::pushNewFrame(const osg::Image*)`：
+  `osgVerse::convertRGBtoYUV(image, YV12)`（`readerwriter/UtilitiesEx.cpp`，CPU，alignWidth=16，
+  全范围）→ `mk_media_input_yuv` → `libmk_api.so` 内由 FFmpeg/libx264 编码 H264。另已有预编码
+  输入通道：`writeObject(EncodedFrameObject FRAME_H264/H265)` → 数据前**无条件插入**
+  `00 00 00 01` → `mk_media_input_h264/h265`，可作为未来 NVENC 输出的接入点（需避免双起始码）。
+- `tests/video_example.cpp` 的 GPU 解码：`viewer.setUpViewOnSingleScreen(0)` 后用
+  `CudaAlgorithm::initializeContext(0)` 建 CUDA context（非 CUDA 时用 `eglDisplay`），通过
+  `Options::setPluginData("Context", ...)` 传给 `decoder.codec_nv` / `decoder.codec_va`；
+  demuxer 来自 `.mp4`(osgdb_video/minimp4，含 SPS/PPS 注入)/`.verse_ffmpeg`/`.verse_ms`；
+  `ExternalTexture2D` 的更新回调每帧调用 reader：demux → `NvDecoder::Decode` → CUDA 内核
+  `Nv12ToColor32/YUV444ToColor32/P016ToColor32` 转 BGRA32 写设备缓冲 → 纹理 `subload` 经
+  CUDA-GL PBO 互操作（`cuGraphicsGLRegisterBuffer`/`cuMemcpyAsync`）或 VAAPI EGLImage 上传。
+- `GpuResourceWriterBase` + NVENC 现状与可行性（本次不实现）：
+  - `pipeline/ExternalTexture2D.h/.cpp` 中 `GpuResourceWriterBase` 只是 `DrawCallback` 骨架：
+    `operator()` 为空，`Muxer` 只有 `getVideoCodec/getWidth/getHeight`，没有抓帧、CUDA 互操作或
+    码流输出接口；`video_example.cpp --record` 里 `container->getWriter()` 为空且 TODO 标注
+    "add ... to camera drawcallback"，目前录制不可用。
+  - `osgdb_codec_nv` 的 encode 分支只有 `// TODO: container->setReader(new CuvidResourceWriter(...))`
+    （`CuvidResourceWriter` 不存在且误用 `setReader`）；`osgdb_codec_va` 明确不支持编码。
+    `NvEncoderCuda`/`NvEncoder` 源码已在 `plugins/osgdb_nvcodec/NvEncoder/`，支持 NV12/YV12/
+    ARGB/ABGR 与 `NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR`；本机 `nvEncodeAPI.h`、
+    `libnvidia-encode.so` 存在，`build/verse_core` 已编出 `osgdb_codec_nv.so`（`build/verse_def`
+    尚未配置/编出该插件目标，需重新 configure）。
+  - 可行路线：`GpuResourceWriterBase` 作为 `Camera::DrawCallback` 在绘制后取 GL 纹理/PBO，经
+    CUDA-GL 互操作（参考 `pipeline/CudaUtils/CudaUtilities.cu` 的 `convertGLTextureToTensor`）
+    或 device 拷贝送入 `NvEncoderCuda::GetNextInputFrame()`，GPU 上转 NV12/YV12（或先评估
+    ARGB/ABGR 输入），`EncodeFrame()` 得 Annex-B 包 → `EncodedFrameObject(H264/H265)` →
+    `writeObject` → `mk_media_input_h264/h265`。
+  - 需注意：宽高对齐（偶数）、GL 自底向上行序与编码器顶行方向（当前 CPU 路径用
+    `flipVertical`）、共享 CUDA context/线程、时间戳（`pushNewFrame` 用 `getFrameStamp()` 作 dts、
+    now 作 pts，PusherContext 默认 fps=25 而实际约 60fps）、`pushNewFrame(EncodedFrameObject*)`
+    无条件前插起始码、`mk_media_init_video` 在预编码输入路径下是否仍会初始化软件编码器，以及
+    `video_example` 还需把 writer 挂到相机绘制回调；VAAPI 硬件编码需另行实现。
+- 工作区备注：`assets/tests/webrtc/index.html` 的按钮文字 `Start Earth` → `Start` 在本次工作前
+  已被修改（非本次改动）；运行示例时若工作目录不在 `build/*/bin`，shader 相对路径会报缺失
+  （不影响推流），可设置 `OSG_FILE_PATH`/工作目录或安装 `shaders`。
+
 ## Contributing
 
 When contributing:

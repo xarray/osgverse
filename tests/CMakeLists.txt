@@ -229,7 +229,7 @@ IF(NOT VERSE_USE_EXTERNAL_GLES)
     NEW_EXAMPLE(osgVerse_Test_CSG_Node csg_node_example.cpp)  # OpenCSG (SCS) based CSG node example
     NEW_EXAMPLE(osgVerse_Test_ImGui imgui_example.cpp)  # Basic IMGUI-based UI example  // FIXME: add Drawer2D usage
     NEW_EXAMPLE(osgVerse_Test_MCP_Server mcp_server_example.cpp)  # Basic MCP server support example
-    NEW_EXAMPLE(osgVerse_Test_Media_Stream media_stream_example.cpp)  # Media playing/streaming example  // FIXME: use datachannel, remove macro
+    NEW_EXAMPLE(osgVerse_Test_Media_Stream media_stream_example.cpp)  # Media pushing/playing example with RTC data channel commands
     NEW_EXAMPLE(osgVerse_Test_Mesh_Process mesh_process_example.cpp)  # Basic mesh processing example  // FIXME: with simple hint UI
     NEW_EXAMPLE(osgVerse_Test_Navigation navigation_example.cpp)  # Mesh-based path-finding and navigating example with recast-nav
     NEW_EXAMPLE(osgVerse_Test_Occlusion_Cull occlusion_cull_example.cpp)  # Soft-rasterizer based culling example  // FIXME: with huge data...
