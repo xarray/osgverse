@@ -46,7 +46,8 @@ namespace osgVerse
         /** Decode a scalar accessor (including KHR_mesh_quantization and
             EXT_meshopt_compression data) into per-vertex floats. Intended for use
             from a CustomAttributeFunc. */
-        bool readScalarAttribute(const tinygltf::Accessor& accessor, osg::FloatArray& values);
+        OSGVERSE_RW_EXPORT bool readScalarAttribute(const tinygltf::Accessor& accessor,
+                                                    osg::FloatArray& values);
 
     protected:
         struct DeferredMeshData

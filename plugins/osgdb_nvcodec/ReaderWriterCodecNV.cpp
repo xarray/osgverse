@@ -14,6 +14,7 @@
 #include <cuda.h>
 #include <cudaGL.h>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 
 #include "pipeline/CudaUtils/ColorSpace.h"
@@ -336,7 +337,7 @@ protected:
         _width = width; _height = height;
         ext->glGenBuffers(1, &_pbo);
         ext->glBindBuffer(GL_PIXEL_PACK_BUFFER, _pbo);
-        ext->glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)width * height * 4, NULL, GL_STREAM_READ);
+        ext->glBufferData(GL_PIXEL_PACK_BUFFER, (ptrdiff_t)width * height * 4, NULL, GL_STREAM_READ);
         ext->glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         // NONE is required here: READ_ONLY stalled cuGraphicsMapResources on the second frame
         CUresult result = cuGraphicsGLRegisterBuffer(&_cuPboResource, _pbo, CU_GRAPHICS_REGISTER_FLAGS_NONE);

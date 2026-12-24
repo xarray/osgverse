@@ -256,7 +256,11 @@ namespace osgVerse
         static int writeCallback(int64_t offset, const void* buffer, size_t size, void* token)
         {
             FILE* f = (FILE*)token; if (!f) return -1;
+#if defined(_MSC_VER)
+            if (_fseeki64(f, offset, SEEK_SET) != 0) return -1;
+#else
             if (fseeko(f, (off_t)offset, SEEK_SET) != 0) return -1;
+#endif
             return fwrite(buffer, 1, size, f) == size ? 0 : -1;
         }
 

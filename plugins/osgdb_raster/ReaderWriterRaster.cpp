@@ -17,6 +17,14 @@
 
 #include "RasterData.h"
 
+// Windows SDK <GL/gl.h> only declares OpenGL 1.1; define missing GL 3.x formats.
+#ifndef GL_RGB32F
+#   define GL_RGB32F 0x8815
+#endif
+#ifndef GL_RGBA32F
+#   define GL_RGBA32F 0x8814
+#endif
+
 // Raster reader for elevation and imagery formats that are not covered by the other plugins:
 //
 //   .hgt          SRTM / NASADEM elevation tiles (name N47E016.hgt, big-endian, EPSG:4326)

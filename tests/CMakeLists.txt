@@ -191,6 +191,11 @@ NEW_TEST(osgVerse_Test_PBR_Layout misc/pbr_layout_test.cpp)  # pbrlayout pseudo-
 NEW_TEST(osgVerse_Test_Modeling_Helpers misc/modeling_helpers_test.cpp)  # MathExpression / PointCloudQuery checks
 NEW_TEST(osgVerse_Test_KTX misc/ktx_test.cpp)  # KTX2 BasisU format preconditions and round trip
 NEW_EXAMPLE(osgVerse_Test_Cloud_Rendering cloud_rendering_example.cpp)  # Volumetric cloud rendering example
+IF(MSVC)
+    # The HUD text in this example uses Chinese UTF-8 literals; tell MSVC to decode the
+    # source as UTF-8 instead of the system code page.
+    TARGET_COMPILE_OPTIONS(osgVerse_Test_Cloud_Rendering PRIVATE /utf-8)
+ENDIF()
 NEW_EXAMPLE(osgVerse_Test_Forward_Pbr forward_pbr_example.cpp)  # Forward PBR rendering pass example
 NEW_EXAMPLE(osgVerse_Test_PathTrace pathtrace_example.cpp)  # Progressive GPU path tracing pipeline example
 NEW_EXAMPLE(osgVerse_Test_Pipeline pipeline_example.cpp)  # Basic pipeline usage and platform-testing example
