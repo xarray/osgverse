@@ -188,6 +188,10 @@ void triangle_laplace_matrix(const Eigen::Vector3d& p0,
         Ltri(2, 0) = Ltri(0, 2) = -cot[1];
         Ltri(2, 1) = Ltri(1, 2) = -cot[0];
     }
+    else
+    {
+        Ltri.setZero(3, 3);
+    }
 }
 
 void polygon_laplace_matrix(const DenseMatrix& polygon, DenseMatrix& Lpoly)
@@ -245,10 +249,18 @@ void triangle_gradient_matrix(const Eigen::Vector3d& p0,
 {
     G.resize(3, 3);
     Eigen::Vector3d n = (p1 - p0).cross(p2 - p0);
-    n /= n.squaredNorm();
-    G.col(0) = n.cross(p2 - p1);
-    G.col(1) = n.cross(p0 - p2);
-    G.col(2) = n.cross(p1 - p0);
+    const double double_area = n.norm();
+    if (double_area > std::numeric_limits<double>::min())
+    {
+        n.normalize();
+        G.col(0) = n.cross(p2 - p1) / double_area;
+        G.col(1) = n.cross(p0 - p2) / double_area;
+        G.col(2) = n.cross(p1 - p0) / double_area;
+    }
+    else
+    {
+        G.setZero();
+    }
 }
 
 void polygon_gradient_matrix(const DenseMatrix& polygon, DenseMatrix& Gpoly)

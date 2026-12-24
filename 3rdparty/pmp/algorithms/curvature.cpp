@@ -7,6 +7,8 @@
 #include "pmp/algorithms/differential_geometry.h"
 #include "pmp/algorithms/laplace.h"
 
+#include <algorithm>
+
 #define M_PI 3.14159265358979323846
 
 namespace pmp {
@@ -113,7 +115,12 @@ void CurvatureAnalyzer::analyze(unsigned int post_smoothing_steps)
                 sum_angles += angle(p1 - p0, p2 - p0);
             }
 
-            mean = 0.5 * LX.row(v.idx()).norm() / area;
+            // the Laplace vector LX is -2*area*mean*normal
+            const Normal n = vertex_normal(mesh_, v);
+            const Point lx = LX.row(v.idx()).transpose();
+            mean = 0.5 * norm(lx) / area;
+            if (lx[0] * n[0] + lx[1] * n[1] + lx[2] * n[2] > 0.0)
+                mean = -mean;
             gauss = (2.0 * M_PI - sum_angles) / area;
 
             const Scalar s = sqrt(std::max(Scalar(0.0), mean * mean - gauss));
@@ -322,6 +329,9 @@ void CurvatureAnalyzer::set_boundary_curvatures()
 
 void CurvatureAnalyzer::smooth_curvatures(unsigned int iterations)
 {
+    if (iterations == 0)
+        return;
+
     // Laplace matrix (clamp negative cotan weights to zero)
     SparseMatrix L;
     laplace_matrix(mesh_, L, true);
@@ -329,8 +339,8 @@ void CurvatureAnalyzer::smooth_curvatures(unsigned int iterations)
     // normalize each row by sum of weights
     // scale by 0.5 to make it more robust
     // multiply by -1 to make it neg. definite again
-    DiagonalMatrix D = L.diagonal().asDiagonal().inverse();
-    L = -0.5 * D * L;
+    const DiagonalMatrix D = -0.5 * L.diagonal().asDiagonal().inverse();
+    L = D * L;
 
     // copy vertex curvatures to matrix
     const int n = mesh_.n_vertices();
@@ -360,6 +370,9 @@ void curvature_to_texture_coordinates(SurfaceMesh& mesh)
     auto curvatures = mesh.get_vertex_property<Scalar>("v:curv");
     assert(curvatures);
 
+    if (mesh.n_vertices() == 0)
+        return;
+
     // sort curvature values
     std::vector<Scalar> values;
     values.reserve(mesh.n_vertices());
@@ -368,29 +381,33 @@ void curvature_to_texture_coordinates(SurfaceMesh& mesh)
         values.push_back(curvatures[v]);
     }
     std::sort(values.begin(), values.end());
-    unsigned int n = values.size() - 1;
-    // std::cout << "curvatures in [" << values[0] << ", " << values[n] << "]\n";
+    const size_t n = values.size() - 1;
 
     // clamp upper/lower 5%
-    unsigned int i = n / 20;
-    Scalar kmin = values[i];
-    Scalar kmax = values[n - 1 - i];
+    const size_t i = n / 20;
+    const Scalar kmin = values[i];
+    Scalar kmax = values[n - i];
 
     // generate 1D texture coordinates
     auto tex = mesh.vertex_property<TexCoord>("v:tex");
-    if (kmin < 0.0) // signed
+    if (kmin < 0.0) // signed: map [-kmax, kmax] to [0, 1]
     {
         kmax = std::max(fabs(kmin), fabs(kmax));
         for (auto v : mesh.vertices())
         {
-            tex[v] = TexCoord((0.5f * curvatures[v] / kmax) + 0.5f, 0.0);
+            const Scalar t = 0.5 * curvatures[v] / kmax + 0.5;
+            tex[v] = TexCoord(std::max(Scalar(0), std::min(Scalar(1), t)), 0.0);
         }
     }
-    else // unsigned
+    else // unsigned: map [kmin, kmax] to [0, 1]
     {
+        // constant curvature (e.g., a plane): avoid division by zero
+        const Scalar range = kmax - kmin;
         for (auto v : mesh.vertices())
         {
-            tex[v] = TexCoord((curvatures[v] - kmin) / (kmax - kmin), 0.0);
+            const Scalar t =
+                range > 0.0 ? (curvatures[v] - kmin) / range : Scalar(0);
+            tex[v] = TexCoord(std::max(Scalar(0), std::min(Scalar(1), t)), 0.0);
         }
     }
 }
@@ -423,7 +440,7 @@ void curvature(SurfaceMesh& mesh, Curvature c, int smoothing_steps,
         case Curvature::mean:
         {
             for (auto v : mesh.vertices())
-                curvatures[v] = fabs(analyzer.mean_curvature(v));
+                curvatures[v] = analyzer.mean_curvature(v);
             break;
         }
         case Curvature::gauss:
