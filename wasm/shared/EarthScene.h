@@ -35,14 +35,24 @@ namespace wasm_demo
         LocalEarthManipulator(const osg::Vec3d& focus, bool hasFocus)
             : _focus(focus), _hasFocus(hasFocus) {}
 
+        virtual void setNode(osg::Node* node)
+        {
+            osgVerse::EarthManipulator::setNode(node);
+            // The manipulator assumes the world center is the earth center, while the bound
+            // center of the scene (earth + localized tiles) is slightly above it; that offset
+            // would be added to the viewing distance, so keep the pivot at the earth center
+            _worldCenter.set(0.0, 0.0, 0.0);
+        }
+
         virtual void home(double time)
         {
             osgVerse::EarthManipulator::home(time);
             if (!_hasFocus) return;
             osg::Vec3d focus = _focus - _worldCenter;
-            osg::Vec3d eye = computeEye() - _worldCenter;
-            osg::Vec3d dir = eye - focus;
-            double distance = dir.length();
+            // EarthManipulator::computePosition uses single-precision vectors for the ECEF
+            // coordinates, which shifts the computed eye by hundreds of metres; use the
+            // double-precision home eye we saved instead to keep the intended distance
+            double distance = (_homeEye - _focus).length();
             if (distance > 1e-6)
             {
                 setCenter(focus);
@@ -93,7 +103,7 @@ namespace wasm_demo
         // places the local ENU tiles on the globe, PagedLOD loads child tiles on demand.
         std::string tileMetaFile = ::BASE_DIR + "/models/TileData/metadata.xml";
         scene.tiles = osgDB::readNodeFile(tileMetaFile + ".verse_tiles");
-        if (!scene.tiles)
+        if (!scene.tiles && !serverAddr.empty())
             scene.tiles = osgDB::readNodeFile(
                 serverAddr + "/models/TileData/metadata.xml.verse_tiles");
         if (scene.tiles.valid())

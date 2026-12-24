@@ -2,6 +2,8 @@
 <resources>
     <string name="app_name">osgVerse Demo</string>
     <string name="title_activity_main">osgVerse</string>
-    <string name="launch_sdl_demo">osgVerse SDL2 Demo</string>
+    <string name="demo_pbr_deferred">PBR + Deferred</string>
+    <string name="demo_earth_osgb">Earth + OSGB</string>
+    <string name="demo_gaussian_splatting">Gaussian Splatting</string>
     <string name="preparing_assets">Preparing resources\u2026</string>
 </resources>

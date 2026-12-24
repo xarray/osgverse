@@ -21,7 +21,8 @@ android {
                         'osgVerseReaderWriter', 'osgVersePipeline', 'osgVerseAnimation', 'osgVerseAI',
                         'osgVerseWrappers', 'osgdb_verse_tiles', 'osgdb_verse_ept', 'osgdb_verse_fbx',
                         'osgdb_verse_gltf', 'osgdb_verse_image', 'osgdb_verse_ktx', 'osgdb_verse_leveldb',
-                        'osgdb_verse_mvt', 'osgdb_verse_tms', 'osgdb_verse_web'
+                        'osgdb_verse_mvt', 'osgdb_verse_tms', 'osgdb_verse_web',
+                        'osgdb_verse_ogc', 'osgdb_verse_3dgs'
             }
         }
     }

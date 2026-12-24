@@ -844,6 +844,26 @@ int ProcessAuxiliary::runProcess(const std::vector<std::string>& args, bool& not
     intptr_t rc = _spawnvp(_P_WAIT, argv[0], const_cast<char* const*>(argv.data()));
     if ((rc == -1 && errno == ENOENT) || rc == 9009) { notFound = true; return -1; }
     return (int)rc;
+#elif defined(__ANDROID__) && __ANDROID_API__ < 28
+    // posix_spawnp() is only available from Android API 28, so use fork/execvp
+    // to keep the process helpers working on older Android releases
+    pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (pid == 0)
+    {
+        execvp(argv[0], const_cast<char* const*>(argv.data()));
+        _exit(127);
+    }
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0)
+    {
+        if (errno != EINTR) return 1;
+    }
+    if (!WIFEXITED(status)) return 1;
+    int code = WEXITSTATUS(status);
+    if (code == 127) { notFound = true; return -1; }
+    return code;
 #else
     pid_t pid = 0;
     int rc = posix_spawnp(&pid, argv[0], NULL, NULL,

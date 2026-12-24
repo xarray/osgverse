@@ -27,12 +27,12 @@ namespace wasm_demo
     {
         osgDB::Registry::instance()->addFileExtensionAlias("splat", "verse_3dgs");
 
+        std::string modelFile = ::BASE_DIR + "/models/3dgs_parrot.splat";
         osg::ref_ptr<osgDB::Options> options = new osgDB::Options("RenderMethod=TEX2D");
-        osg::ref_ptr<osg::Node> scene = osgDB::readNodeFile(
-            "assets/models/3dgs_parrot.splat", options.get());
+        osg::ref_ptr<osg::Node> scene = osgDB::readNodeFile(modelFile, options.get());
         if (!scene)
         {
-            reportSceneStatus(tag, "Unable to load assets/models/3dgs_parrot.splat", false);
+            reportSceneStatus(tag, ("Unable to load " + modelFile).c_str(), false);
             return NULL;
         }
 

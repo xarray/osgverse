@@ -322,6 +322,10 @@ namespace osgVerse
             g_readKtxMutex.lock();
             noCompress = (g_readKtxFlags[ReadKtx_ToRGBA] > 0);
             supportsDXT = (g_readKtxFlags[ReadKtx_NoDXT] == 0);
+#   if defined(__ANDROID__)
+            // Android GLES drivers have no S3TC/DXT support: transcode BasisU data to ETC2
+            supportsETC = true; supportsDXT = false;
+#   endif
             g_readKtxMutex.unlock();
 
             if (opt != NULL)
@@ -395,6 +399,7 @@ namespace osgVerse
             case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT: case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT:
                 glInternalformat = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT; compressed = true; break;
             }
+            if (isCompressedInternalFormat(glInternalformat)) compressed = true;
 
             GLenum glFormat = compressed ? glInternalformat  /* Use compressed format */
                             : glGetFormatFromInternalFormat(glInternalformat);

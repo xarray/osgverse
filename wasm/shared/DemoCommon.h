@@ -1,16 +1,21 @@
 #ifndef MANA_WASM_SHARED_DEMOCOMMON_HPP
 #define MANA_WASM_SHARED_DEMOCOMMON_HPP
 
+#if defined(__EMSCRIPTEN__)
 #include <emscripten.h>
+#endif
+#include <osg/Notify>
 #include <osgGA/GUIEventAdapter>
 #include <osgGA/GUIEventHandler>
 
 namespace wasm_demo
 {
-    /** Report a loading status to the page and the browser console. Safe to call
-        from the main thread in both the WebGL (SDL) and WebGPU (canvas) demos. */
+    /** Report a loading status to the page and the browser console, or to the OSG
+        notification handler on native platforms. Safe to call from the main thread in
+        both the WebGL (SDL) and WebGPU (canvas) demos. */
     inline void reportSceneStatus(const char* tag, const char* message, bool loaded)
     {
+#if defined(__EMSCRIPTEN__)
         EM_ASM({
             const tag = UTF8ToString($0);
             const message = UTF8ToString($1);
@@ -31,6 +36,12 @@ namespace wasm_demo
             }
             console.log('[' + tag + '] ' + message);
         }, tag, message, loaded ? 1 : 0);
+#else
+        if (loaded)
+        { OSG_NOTICE << "[" << tag << "] " << message << std::endl; }
+        else
+        { OSG_WARN << "[" << tag << "] " << message << std::endl; }
+#endif
     }
 
     /** Count frames and expose readiness flags used by automated verification. */
@@ -45,6 +56,7 @@ namespace wasm_demo
             ++_frames;
             if (_frames == 1 || _frames == 5 || _frames == 30 || (_frames % 60) == 0)
             {
+#if defined(__EMSCRIPTEN__)
                 EM_ASM({
                     if (typeof window !== 'undefined')
                     {
@@ -66,6 +78,9 @@ namespace wasm_demo
                         }
                     }
                 }, _frames);
+#else
+                OSG_INFO << "[DemoStatus] frames: " << _frames << std::endl;
+#endif
             }
             return false;
         }

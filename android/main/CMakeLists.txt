@@ -33,6 +33,9 @@ LINK_DIRECTORIES("${SDL2_BUILD_DIR}/lib/${CMAKE_BUILD_TYPE}/${CMAKE_ANDROID_ARCH
                  "${OSG_BUILD_DIR}/lib" "${OSGVERSE_BUILD_DIR}/lib")
 ADD_LIBRARY(osgVerseAndroid SHARED src/main.cpp)
 TARGET_LINK_LIBRARIES(osgVerseAndroid log android EGL GLESv1_CM GLESv2 GLESv3 OpenSLES SDL2
+                      # Static libraries with mutual dependencies are put in a group so that
+                      # the linker does not depend on their order on the command line
+                      -Wl,--start-group
                       debug osgVerseDependencyd optimized osgVerseDependency
                       debug osgVerseModelingd optimized osgVerseModeling
                       debug osgVerseAnimationd optimized osgVerseAnimation
@@ -44,14 +47,27 @@ TARGET_LINK_LIBRARIES(osgVerseAndroid log android EGL GLESv1_CM GLESv2 GLESv3 Op
                       debug osgdb_glsld optimized osgdb_glsl
                       debug osgdb_verse_gltfd optimized osgdb_verse_gltf
                       debug osgdb_verse_imaged optimized osgdb_verse_image
+                      debug osgdb_verse_3dgsd optimized osgdb_verse_3dgs
+                      debug osgdb_verse_ogcd optimized osgdb_verse_ogc
+                      debug osgdb_verse_tilesd optimized osgdb_verse_tiles
+                      debug osgdb_verse_ktxd optimized osgdb_verse_ktx
+                      debug osgdb_verse_webd optimized osgdb_verse_web
+                      debug osgdb_osgd optimized osgdb_osg
+                      debug osgdb_serializers_osgd optimized osgdb_serializers_osg
+                      debug osgdb_serializers_osgsimd optimized osgdb_serializers_osgsim
+                      debug osgdb_serializers_osgterraind optimized osgdb_serializers_osgterrain
+                      debug osgdb_serializers_osgtextd optimized osgdb_serializers_osgtext
                       debug OpenThreadsd optimized OpenThreads
                       debug osgd optimized osg
                       debug osgDBd optimized osgDB
                       debug osgUtild optimized osgUtil
                       debug osgTextd optimized osgText
                       debug osgGAd optimized osgGA
+                      debug osgSimd optimized osgSim
                       debug osgTerraind optimized osgTerrain
-                      debug osgViewerd optimized osgViewer)
+                      debug osgViewerd optimized osgViewer
+                      debug zlibd optimized zlib
+                      -Wl,--end-group)
 IF(OPENMP_FOUND)
     # An Android application has to ship the OpenMP runtime itself, so the static one
     # coming with clang is linked in directly instead of the "omp" shared library

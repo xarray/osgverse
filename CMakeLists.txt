@@ -764,7 +764,7 @@ IF(OSG_INCLUDE_DIR AND OSG_LIB_DIR)
     # EnTT is header-only and lives inside osgVerseDependency's 3rdparty tree.
     # Exclude it from include paths entirely in C++14 builds.
     IF(VERSE_SUPPORT_CPP17)
-        INCLUDE_DIRECTORIES("${CMAKE_SOURCE_DIR}/3rdparty/entt/include")
+        INCLUDE_DIRECTORIES("${PROJECT_SOURCE_DIR}/3rdparty/entt/include")
     ENDIF(VERSE_SUPPORT_CPP17)
     LINK_DIRECTORIES(${OSG_LIB_DIR} .)
     ADD_DEFINITIONS(-DINSTALL_PATH_PREFIX="${CMAKE_INSTALL_PREFIX}")

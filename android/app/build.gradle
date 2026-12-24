@@ -8,6 +8,8 @@ def StageDemoAssetsTask = tasks.register('stageDemoAssets', Sync) {
     from('../../assets') {
         include 'shaders/**'
         include 'models/Sponza/**'
+        include 'models/TileData/**'
+        include 'models/3dgs_parrot.splat'
         include 'skyboxes/sunset.png'
         include 'skyboxes/sunset.ibl.rseq'
     }

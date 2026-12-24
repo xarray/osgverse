@@ -23,6 +23,8 @@
         android:name="android.hardware.type.pc"
         android:required="false" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The Earth demo fetches map tiles from NASA GIBS (WMTS over HTTPS) -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="false"

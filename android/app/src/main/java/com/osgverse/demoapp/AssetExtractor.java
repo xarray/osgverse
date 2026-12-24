@@ -24,7 +24,7 @@ final class AssetExtractor {
     private static final String VersionFile = ".version";
 
     /** Bump this value whenever the assets change, so that they are unpacked again */
-    private static final int Version = 2;
+    private static final int Version = 3;
 
     private static final Object Lock = new Object();
     private static boolean Done = false;
