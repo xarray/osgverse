@@ -4,6 +4,7 @@
 #include <osg/ComputeBoundsVisitor>
 #include <osg/NodeVisitor>
 #include <osg/StateSet>
+#include <osg/Material>
 #include <osg/Texture2D>
 #include <osgDB/ReadFile>
 #include <osgDB/FileUtils>
@@ -11,7 +12,9 @@
 #include <osgDB/Options>
 #include <animation/PhysicsEngine.h>
 #include <pipeline/Global.h>
+#include <pipeline/Pipeline.h>
 #include <pipeline/Utilities.h>
+#include <modeling/Utilities.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -44,6 +47,40 @@ namespace racing
 
     static std::string toLowerStr(std::string s)
     { for (size_t i = 0; i < s.size(); ++i) s[i] = (char)std::tolower((unsigned char)s[i]); return s; }
+
+    /** Collects the rendered scene geometry used as static obstacle collision (walls, barriers,
+        fences, buildings, trees, kerbs/rubble and the grass/hill terrain), while leaving the road
+        surface out: wheels run on the smooth collision ribbon built along the racing line so road
+        mesh triangles and seams do not kick the suspension. */
+    struct ObstacleMeshCollector : public osgVerse::MeshCollector
+    {
+        static bool isRoadMaterial(const std::string& name)
+        {
+            std::string n = toLowerStr(name);
+            return n.find("road") != std::string::npos || n.find("rmbl") != std::string::npos;
+        }
+
+        virtual void apply(osg::Geometry& geom)
+        {
+            osg::StateSet* ss = geom.getStateSet();
+            std::string name;
+            if (ss)
+            {
+                osg::Material* mtl = dynamic_cast<osg::Material*>(
+                    ss->getAttribute(osg::StateAttribute::MATERIAL));
+                if (mtl) name = mtl->getName();
+                if (name.empty()) name = ss->getName();
+                if (name.empty())
+                {
+                    osg::Texture* tex = dynamic_cast<osg::Texture*>(
+                        ss->getTextureAttribute(0, osg::StateAttribute::TEXTURE));
+                    if (tex) name = tex->getName();
+                }
+            }
+            if (isRoadMaterial(name)) return;
+            osgVerse::MeshCollector::apply(geom);
+        }
+    };
 
     static double nowSeconds()
     {
@@ -198,6 +235,7 @@ namespace racing
                 PhysicsEngine::RaycastHit hit;
                 bool hitOk = engine->raycast(origin, origin - up * travel, hit, filter, true);
                 osg::Vec3 n = hit.normal; if (n.normalize() < 1e-5f) n = up;
+                if (n * up < 0.0f) n = -n;  // tolerate either winding of the track mesh
                 if (hitOk && n * up > 0.25f)  // reject walls and faces steeper than ~75 degrees
                 {
                     w.grounded = true; groundedCount++;
@@ -372,9 +410,13 @@ namespace racing
         _totalSessionTime(0.0), _lightsTime(0.0), _lightsStep(0), _lightsActive(false),
         _lightsOut(false), _lightsOutRung(false), _simAccumulator(0.0), _reactionTimer(0.0),
         _lastWrongWayToast(-10.0), _raceStartTime(0.0), _toastStyle(0), _camFov(62.0f),
-        _camInitialized(false), _playerLapStartS(0.0f), _playerLastProgress(0.0f)
+        _camInitialized(false), _playerLapStartS(0.0f), _playerLastProgress(0.0f),
+        _hasCarState(false), _interpAlpha(0.0f)
     {
         _sceneRoot = new osg::Group; _sceneRoot->setName("GameRacingRoot");
+        // Render the world through the deferred G-buffer (PBR, shadows and alpha cut-out);
+        // nodes without a pipeline mask are treated as forward-only by the pipeline
+        Pipeline::setPipelineMask(*_sceneRoot, DEFERRED_SCENE_MASK | SHADOW_CASTER_MASK);
         _playerMount = new osg::MatrixTransform; _playerMount->setName("PlayerCarMount");
         _playerMount->setNodeMask(0);
         _sceneRoot->addChild(_playerMount.get());
@@ -473,30 +515,23 @@ namespace racing
         }
         else if (_loadStep == 1)
         {
-            _loadText = "Building track collider...";
-            // Build a smooth collision ribbon along the racing line (wide enough to drive off-track).
+            _loadText = "Building track colliders...";
+            // Smooth collision ribbon along the racing line for the wheels
             TrackLine& line = getTrackLine(); int n = line.count(); int cols = 5;
             osg::ref_ptr<osg::Vec3Array> va = new osg::Vec3Array;
             osg::ref_ptr<osg::DrawElementsUInt> de = new osg::DrawElementsUInt(GL_TRIANGLES);
             va->resize(n * cols);
-            std::vector<float> lats(cols);
             for (int i = 0; i < n; ++i)
             {
                 const TrackLine::Point& p = line.points()[i];
-                float l = -(p.left + 12.0f), r = p.right + 12.0f;
-                for (int c = 0; c < cols; ++c)
-                {
-                    float t = (float)c / (float)(cols - 1);
-                    lats[c] = l + (r - l) * t;
-                }
-                TrackPose pose; // use straight interpolation per segment edges directly
+                float l = -(p.left + 14.0f), r = p.right + 14.0f;
                 const TrackLine::Point& np = line.points()[(i + 1) % n];
                 osg::Vec2 dir(np.pos.x() - p.pos.x(), np.pos.y() - p.pos.y());
                 float dl = dir.length(); if (dl > 1e-5f) dir /= dl;
                 osg::Vec2 right(dir.y(), -dir.x());
                 for (int c = 0; c < cols; ++c)
                 {
-                    float lat = lats[c];
+                    float lat = l + (r - l) * (float)c / (float)(cols - 1);
                     (*va)[i * cols + c].set(p.pos.x() + right.x() * lat, p.pos.y() + right.y() * lat, p.pos.z());
                 }
             }
@@ -515,6 +550,26 @@ namespace racing
             geom->setVertexArray(va.get()); geom->addPrimitiveSet(de.get());
             osg::ref_ptr<osg::Geode> geode = new osg::Geode; geode->addDrawable(geom.get());
             _groundNode = geode;
+
+            // Rendered scene geometry (without road surfaces) for walls, barriers and terrain
+            if (_trackRoot.valid())
+            {
+                ObstacleMeshCollector collector;
+                _trackRoot->accept(collector);
+                const std::vector<osg::Vec3>& verts = collector.getVertices();
+                const std::vector<unsigned int>& tris = collector.getTriangles();
+                if (!verts.empty() && !tris.empty())
+                {
+                    osg::ref_ptr<osg::Vec3Array> ova = new osg::Vec3Array(verts.begin(), verts.end());
+                    osg::ref_ptr<osg::DrawElementsUInt> ode = new osg::DrawElementsUInt(GL_TRIANGLES);
+                    ode->assign(tris.begin(), tris.end());
+                    osg::ref_ptr<osg::Geometry> og = new osg::Geometry;
+                    og->setVertexArray(ova.get()); og->addPrimitiveSet(ode.get());
+                    osg::ref_ptr<osg::Geode> ogeode = new osg::Geode; ogeode->addDrawable(og.get());
+                    _obstacleNode = ogeode;
+                    OSG_NOTICE << "[GameRacing] Obstacle collider: " << (tris.size() / 3) << " triangles\n";
+                }
+            }
         }
         else if (_loadStep >= 2 && _loadStep < 7)
         {
@@ -796,16 +851,29 @@ namespace racing
         _vehicle.reset(); _physics = NULL;
         osg::ref_ptr<PhysicsEngine> pe = new PhysicsEngine;
         pe->setGravity(osg::Vec3(0.0f, 0.0f, -9.8f));
+        // Smooth ribbon for the wheels, plus the rendered scene geometry (walls, barriers and
+        // terrain) as static obstacles so the collision world matches what is displayed
+        osg::Timer_t t0 = osg::Timer::instance()->tick();
+        PhysicsEngine::ShapeSetting gs; gs.friction = 4.0f; gs.restitution = 0.0f;
         if (_groundNode.valid())
         {
             osg::ref_ptr<CollisionShapeBase> groundShape = pe->createPhysicsTriangleMesh(_groundNode.get());
-            PhysicsEngine::ShapeSetting gs; gs.friction = 4.0f; gs.restitution = 0.0f;
             if (groundShape.valid()) pe->addRigidBody("ground", groundShape.get(), 0.0f, osg::Matrix(), false, &gs);
             else OSG_WARN << "[GameRacing] Failed to create track collision mesh\n";
         }
+        if (_obstacleNode.valid())
+        {
+            osg::ref_ptr<CollisionShapeBase> obsShape = pe->createPhysicsTriangleMesh(_obstacleNode.get());
+            if (obsShape.valid()) pe->addRigidBody("obstacles", obsShape.get(), 0.0f, osg::Matrix(), false, &gs);
+            else OSG_WARN << "[GameRacing] Failed to create obstacle collision mesh\n";
+        }
+        OSG_NOTICE << "[GameRacing] Track colliders built in "
+                   << osg::Timer::instance()->delta_m(t0, osg::Timer::instance()->tick()) << " ms\n";
         _vehicle.reset(new VehiclePhysics);
         _vehicle->create(pe.get(), startMatrix, kChassisHalfL);
         _physics = pe;
+        _prevCarMatrix = _currCarMatrix = _vehicle->transform();
+        _hasCarState = true; _interpAlpha = 0.0f;
     }
 
     void RacingGame::enterGarage()
@@ -1147,6 +1215,7 @@ namespace racing
             _simAccumulator -= SIM_STEP;
             updateSimulation(SIM_STEP);
         }
+        _interpAlpha = (float)std::max(0.0, std::min(1.0, _simAccumulator / SIM_STEP));
         updatePlayerVisual();
     }
 
@@ -1204,11 +1273,13 @@ namespace racing
             if (std::fabs(_playerSteer) < 0.01f) _playerSteer = 0.0f;
             _playerThrottle = throttle; _playerBrake = brake;
 
+            _prevCarMatrix = _currCarMatrix;
             _vehicle->applyInput(throttle, brake, _playerSteer, (float)dt, maxSpeed, accelMult, grip,
                                  boosting, _offTrack, frozen);
             _physics->advance((float)dt, 4);
 
             osg::Matrix cm = _vehicle->transform();
+            _currCarMatrix = cm; _hasCarState = true;
             _playerWorldPos = cm.getTrans();
             osg::Vec3 fwd = _vehicle->forward();
             _playerHeading = std::atan2(fwd.y(), fwd.x());
@@ -1300,13 +1371,27 @@ namespace racing
         }
     }
 
+    osg::Matrix RacingGame::interpolatedCarMatrix() const
+    {
+        if (!_hasCarState) return _currCarMatrix;
+        float a = std::max(0.0f, std::min(1.0f, _interpAlpha));
+        osg::Vec3 p0 = _prevCarMatrix.getTrans(), p1 = _currCarMatrix.getTrans();
+        osg::Quat q0 = _prevCarMatrix.getRotate(), q1 = _currCarMatrix.getRotate();
+        float dot = q0.x() * q1.x() + q0.y() * q1.y() + q0.z() * q1.z() + q0.w() * q1.w();
+        if (dot < 0.0f) q1 = osg::Quat(-q1.x(), -q1.y(), -q1.z(), -q1.w());
+        osg::Quat q; q.slerp(a, q0, q1);
+        double qlen = std::sqrt(q.x() * q.x() + q.y() * q.y() + q.z() * q.z() + q.w() * q.w());
+        if (qlen > 1e-9) q = osg::Quat(q.x() / qlen, q.y() / qlen, q.z() / qlen, q.w() / qlen);
+        return osg::Matrix::rotate(q) * osg::Matrix::translate(p0 + (p1 - p0) * a);
+    }
+
     void RacingGame::updatePlayerVisual()
     {
         if (_state != SCREEN_RACE && _state != SCREEN_RESULT) return;
         if (_vehicle && _physics)
         {
             _playerMount->setNodeMask(1);
-            _playerMount->setMatrix(_vehicle->transform());
+            _playerMount->setMatrix(interpolatedCarMatrix());
         }
     }
 
@@ -1418,8 +1503,11 @@ namespace racing
         }
         else // RACE / RESULT
         {
-            osg::Vec3 pos = _playerWorldPos;
-            osg::Vec3 fwd(std::cos(_playerHeading), std::sin(_playerHeading), 0.0f);
+            osg::Matrix cm = interpolatedCarMatrix();
+            osg::Vec3 pos = cm.getTrans();
+            osg::Vec3 fwd = cm.getRotate() * osg::Vec3(1.0f, 0.0f, 0.0f);
+            fwd.z() = 0.0f; if (fwd.length2() < 1e-6f) fwd.set(1.0f, 0.0f, 0.0f);
+            fwd.normalize();
             float speedRatio = std::min(1.0f, std::fabs(_playerSpeed) / 190.0f);
             if (_cameraMode == 2)
             {
@@ -1438,9 +1526,10 @@ namespace racing
                 osg::Vec3 desiredLook = pos + fwd * (50.0f + speedRatio * 45.0f) * (1.0f - speedRatio * 0.5f);
                 desiredLook.z() = std::max(desiredLook.z(), pos.z() + 0.8f);
                 if (!_camInitialized) { _camPos = ideal; _camLook = desiredLook; _camInitialized = true; }
-                float lerp = 0.08f + speedRatio * 0.12f;
+                float lerp = 1.0f - std::exp(-(float)dt * (6.0f + speedRatio * 9.0f));
+                float lookLerp = 1.0f - std::exp(-(float)dt * 9.0f);
                 _camPos += (ideal - _camPos) * lerp;
-                _camLook += (desiredLook - _camLook) * 0.08f;
+                _camLook += (desiredLook - _camLook) * lookLerp;
                 eye = _camPos; look = _camLook;
                 fov = 62.0f + speedRatio * 13.0f + (_ersBoost ? 4.0f : 0.0f);
                 _camFov = fov;

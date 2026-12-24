@@ -1977,6 +1977,10 @@ namespace osgVerse
         mtl->setDiffuse(osg::Material::FRONT_AND_BACK, baseColor);
         mtl->setAmbient(osg::Material::FRONT_AND_BACK, baseColor);
         mtl->setSpecular(osg::Material::FRONT_AND_BACK, osg::Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        if (!material.name.empty())
+        {
+            mtl->setName(material.name); ss->setName(material.name);
+        }
         ss->setAttribute(mtl.get());
 
         if (normalID >= 0)

@@ -185,6 +185,7 @@ namespace racing
         void updateRaceRivals(double dt);
         void updateRivalVisuals();
         void updatePlayerVisual();
+        osg::Matrix interpolatedCarMatrix() const;
         void updateLights(double dt);
         void updateSimulation(double dt);
         void beginRaceSession(bool qualifying, bool fromLights);
@@ -214,7 +215,7 @@ namespace racing
         std::vector<std::pair<osg::ref_ptr<osg::Group>, int>> _rivalModelOwners;
         std::map<std::string, osg::ref_ptr<osg::MatrixTransform>> _carVisualBySpec;
         std::map<std::string, osg::ref_ptr<osg::MatrixTransform>> _aiVisualByIndex;
-        osg::ref_ptr<osg::Node> _groundNode;
+        osg::ref_ptr<osg::Node> _groundNode, _obstacleNode;
         osg::ref_ptr<osg::Texture2D> _skyboxTexture;
         osg::ref_ptr<osg::Group> _trackCollisionRoot;
 
@@ -232,6 +233,9 @@ namespace racing
         // Physics and player
         osg::ref_ptr<osgVerse::PhysicsEngine> _physics;
         std::unique_ptr<VehiclePhysics> _vehicle;
+        osg::Matrix _prevCarMatrix, _currCarMatrix;
+        bool _hasCarState;
+        float _interpAlpha;
         TrackLine::Location _playerLoc;
         osg::Vec2 _prevPlayerPos;
         osg::Vec3 _playerWorldPos;

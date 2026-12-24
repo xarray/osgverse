@@ -62,6 +62,65 @@ static std::vector<float> buildAutoProfile(const TrackLine& line, float topSpeed
     return v;
 }
 
+/** Lateral offset from the recorded racing line that keeps the car clear of the track walls
+    (the racing line itself runs within 2 units of the inner barrier at some corners). */
+static std::vector<float> buildAutoOffsets(const TrackLine& line, float clearance = 4.0f)
+{
+    int n = line.count();
+    std::vector<float> raw(n, 0.0f), result(n, 0.0f);
+    const std::vector<TrackLine::Point>& pts = line.points();
+    for (int i = 0; i < n; ++i)
+    {
+        float left = pts[i].left, right = pts[i].right;
+        if (left >= clearance && right >= clearance) continue;
+        if (left < right)  // too close to the left wall: move right (+lateral)
+            raw[i] = std::min(clearance - left, 0.5f * (right - left));
+        else
+            raw[i] = -std::min(clearance - right, 0.5f * (left - right));
+    }
+    // Smooth so the target line does not zig-zag between neighbouring points
+    for (int i = 0; i < n; ++i)
+    {
+        float sum = 0.0f; int count = 0;
+        for (int k = -3; k <= 3; ++k)
+        {
+            sum += raw[(i + k + n) % n]; ++count;
+        }
+        result[i] = sum / (float)count;
+    }
+    return result;
+}
+
+/** Signed curvature (+left) of the clearance-offset line, in 1/world-unit. */
+static std::vector<float> buildAutoCurvature(const TrackLine& line, const std::vector<float>& offsets)
+{
+    int n = line.count();
+    std::vector<float> k(n, 0.0f), result(n, 0.0f);
+    const float pi = 3.14159265358979323846f;
+    for (int i = 0; i < n; ++i)
+    {
+        int ip = (i - 2 + n) % n, in = (i + 2) % n;
+        osg::Vec3 p0 = line.sample(line.distances()[ip], offsets[ip]).pos;
+        osg::Vec3 p1 = line.sample(line.distances()[i], offsets[i]).pos;
+        osg::Vec3 p2 = line.sample(line.distances()[in], offsets[in]).pos;
+        osg::Vec2 v1(p1.x() - p0.x(), p1.y() - p0.y()), v2(p2.x() - p1.x(), p2.y() - p1.y());
+        float len = 0.5f * (v1.length() + v2.length());
+        if (len < 1e-3f) continue;
+        float a1 = std::atan2(v1.y(), v1.x()), a2 = std::atan2(v2.y(), v2.x());
+        float d = a2 - a1;
+        while (d > pi) d -= 2.0f * pi;
+        while (d < -pi) d += 2.0f * pi;
+        k[i] = d / len;
+    }
+    for (int i = 0; i < n; ++i)
+    {
+        float sum = 0.0f;
+        for (int j = -3; j <= 3; ++j) sum += k[(i + j + n) % n];
+        result[i] = sum / 7.0f;
+    }
+    return result;
+}
+
 class GameKeyHandler : public osgGA::GUIEventHandler
 {
 public:
@@ -197,6 +256,7 @@ int main(int argc, char** argv)
     hudCam->setProjectionMatrix(osg::Matrix::ortho2D(0.0, 1920.0, 0.0, 1080.0));
     hudCam->setAllowEventFocus(false);
     hudCam->setNodeMask(0xFFFFFFFF);
+    osgVerse::Pipeline::setPipelineMask(*hudCam, FORWARD_SCENE_MASK);
 #if !defined(OSG_GLES2_AVAILABLE) && !defined(OSG_GLES3_AVAILABLE) && !defined(OSG_GL3_AVAILABLE)
     hudCam->getOrCreateStateSet()->setMode(GL_LIGHTING, osg::StateAttribute::OFF);
 #endif
@@ -225,7 +285,7 @@ int main(int argc, char** argv)
     // Automation / verification transitions
     bool autoTransitioned = false;
     double lastT = 0.0;
-    std::vector<float> autoProfile;
+    std::vector<float> autoProfile, autoOffsets, autoCurvature;
     while (!viewer->done() && !game.quitRequested())
     {
         double t = viewer->getFrameStamp() ? viewer->getFrameStamp()->getSimulationTime() : 0.0;
@@ -259,18 +319,40 @@ int main(int argc, char** argv)
                 {
                     TrackLine& line = getTrackLine();
                     if (autoProfile.empty()) autoProfile = buildAutoProfile(line, 155.0f);
+                    if (autoOffsets.empty()) autoOffsets = buildAutoOffsets(line);
+                    if (autoCurvature.empty()) autoCurvature = buildAutoCurvature(line, autoOffsets);
                     osg::Vec3 pos = game.playerWorldPosition();
                     TrackLine::Location loc = line.locate(pos.x(), pos.y());
                     float speedNow = std::max(0.0f, game.playerSpeed());
-                    float lookAhead = 12.0f + speedNow * 0.70f;
-                    TrackPose pose = line.sample(loc.s + lookAhead, 0.0f);
-                    float err = std::atan2(pose.pos.y() - pos.y(), pose.pos.x() - pos.x()) - game.playerHeading();
-                    const double kPi = 3.14159265358979323846;
-                    while (err > (float)kPi) err -= (float)(2.0 * kPi);
-                    while (err < -(float)kPi) err += (float)(2.0 * kPi);
+                    int curIdx = line.indexAt(line.wrap(loc.s));
+                    const float kPi = 3.14159265358979323846;
+                    auto wrapAngle = [kPi](float a)
+                    {
+                        while (a > (float)kPi) a -= (float)(2.0 * kPi);
+                        while (a < -(float)kPi) a += (float)(2.0 * kPi);
+                        return a;
+                    };
 
-                    // Pure-pursuit steering normalized by the car's speed-limited steering angle
-                    float kappa = 2.0f * std::sin(err) / lookAhead;
+                    // Curvature feed-forward plus heading/lateral feedback relative to the
+                    // clearance-offset line: follows the line closely without corner cutting
+                    float off0 = (curIdx >= 0 && curIdx < (int)autoOffsets.size()) ? autoOffsets[curIdx] : 0.0f;
+                    float ds = 6.0f;
+                    int aheadIdx = line.indexAt(line.wrap(loc.s + ds));
+                    float offA = (aheadIdx >= 0 && aheadIdx < (int)autoOffsets.size()) ? autoOffsets[aheadIdx] : 0.0f;
+                    TrackPose curPose = line.sample(loc.s, off0);
+                    TrackPose aheadPose = line.sample(loc.s + ds, offA);
+                    float tdx = aheadPose.pos.x() - curPose.pos.x(), tdy = aheadPose.pos.y() - curPose.pos.y();
+                    float tlen = std::sqrt(tdx * tdx + tdy * tdy);
+                    if (tlen < 1e-4f) { tdx = std::cos(curPose.heading); tdy = std::sin(curPose.heading); tlen = 1.0f; }
+                    tdx /= tlen; tdy /= tlen;
+                    float pathHeading = std::atan2(tdy, tdx);
+                    float ePsi = wrapAngle(pathHeading - game.playerHeading());
+                    float rx = tdy, ry = -tdx;
+                    float eLat = (pos.x() - curPose.pos.x()) * rx + (pos.y() - curPose.pos.y()) * ry;
+                    float ld = 18.0f + 0.65f * speedNow;
+                    float kPsi = 2.0f / ld, kLat = 2.0f / (ld * ld);
+                    float ffCurv = (curIdx >= 0 && curIdx < (int)autoCurvature.size()) ? autoCurvature[curIdx] : 0.0f;
+                    float kappa = ffCurv + kPsi * ePsi + kLat * eLat;
                     float wheelbase = 5.1f, maxSteerAngle = 0.52f;
                     float aLatMax = 3.2f * (9.8f + 0.0003f * speedNow * speedNow);
                     float steerLimit = maxSteerAngle;
@@ -279,6 +361,7 @@ int main(int argc, char** argv)
                         steerLimit = std::atan(wheelbase * aLatMax / (speedNow * speedNow));
                     float steerDes = std::atan(wheelbase * kappa);
                     in.steer = std::max(-1.0f, std::min(1.0f, -steerDes / steerLimit));
+                    float err = ePsi;
 
                     // speed control: brake early enough for upcoming corners
                     float target = line.length();
