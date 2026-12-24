@@ -48,7 +48,8 @@ namespace osgVerse
             Parameters()
                 : maxTrianglesPerTile(10000), minTrianglesToSplit(500), maxSplitLevels(8),
                   maxLodLevels(4), minTrianglesPerLod(64), lodSimplifyRatio(0.5f),
-                  lodSimplifyMaxError(1.0f), pixelSizeThreshold(512.f), useOctree(false),
+                  lodSimplifyMaxError(1.0f), simplifyMaxExtent(150.0f),
+                  pixelSizeThreshold(512.f), useOctree(false),
                   weldVertices(true), withDraco(false), writeImagesEmbedded(true),
                   keepObjectMetadata(false), maxObjectTrianglesToCut(0),
                   maxObjectExtentToCut(0.0f), autoSnapObjects(true),
@@ -63,6 +64,13 @@ namespace osgVerse
             int minTrianglesPerLod;     // stop generating coarser LODs below this count
             float lodSimplifyRatio;     // target triangle ratio per LOD level
             float lodSimplifyMaxError;  // simplifier error limit (relative to extents)
+            /** Objects whose max XY bounding-box edge exceeds this many metres skip
+                meshopt simplification entirely (in leaf LOD chains and parent
+                proxies): highway decks, ground plates and ring ramps degenerate
+                under locked-border simplification and are cheaper kept whole.
+                Their triangles still count toward the parent budget, which only
+                squeezes the remaining (simplifiable) groups. 0 disables the skip. */
+            float simplifyMaxExtent;
             float pixelSizeThreshold;   // base screen-pixel threshold for PagedLOD ranges
             bool useOctree;             // false: quadtree in X/Y (oblique-photography style)
             bool weldVertices;          // weld identical vertices before splitting
@@ -90,8 +98,10 @@ namespace osgVerse
             /** Triangle budget of the inline content of an INTERNAL (split) node.
                 Internal nodes only need a far-view proxy: their geometry is merged by
                 StateSet and simplified down to this count instead of keeping the whole
-                subtree (which would make Tile_+000_+000.osgb hundreds of MB). Leaf
-                tiles keep the normal LOD chain. 0 disables the budget. */
+                subtree (which would make Tile_+000_+000.osgb hundreds of MB). Nodes with
+                at most 20000 objects keep all parts and rely on simplification; larger
+                BIM nodes drop the smallest-footprint objects first to bound memory.
+                Leaf tiles keep the normal LOD chain. 0 disables the budget. */
             int parentTriangleBudget;
             /** Keep every object when building leaf LOD levels (only simplify, never drop
                 parts). Needed for continuous architectural meshes whose cut border

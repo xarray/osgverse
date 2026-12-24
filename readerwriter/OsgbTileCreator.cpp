@@ -1,4 +1,3 @@
-#include <osg/Version>
 #include <osg/Geode>
 #include <osg/Group>
 #include <osg/MatrixTransform>
@@ -149,11 +148,7 @@ protected:
         {
             osg::Object* object = udc->getUserObject(i);
             if (!object || isInternalUserObject(object) || seen.count(object)) continue;
-#if OSG_VERSION_GREATER_THAN(3, 5, 9)
             osg::ValueObject* value = object->asValueObject();
-#else
-            osg::ValueObject* value = dynamic_cast<osg::ValueObject*>(object);
-#endif
             const std::string& key = object->getName();
             if (value && !key.empty())
             {   // nearest node wins for duplicated user values
@@ -1149,6 +1144,16 @@ static size_t countPartTriangles(const std::vector<PartMesh>& parts)
     return total;
 }
 
+/* Large thin sheets (highway decks, ground plates, ring ramps) degenerate under
+   locked-border simplification, so they are kept at full resolution instead. */
+static bool skipSimplifyForPart(const SourceObject& src, float maxExtent)
+{
+    if (maxExtent <= 0.0f || !src.bbox.valid()) return false;
+    const float ex = src.bbox.xMax() - src.bbox.xMin();
+    const float ey = src.bbox.yMax() - src.bbox.yMin();
+    return std::max(ex, ey) > maxExtent;
+}
+
 /* Internal-node proxy content: merge the subtree parts by StateSet (materials keep
    their state; single-object separation is only needed at the finest level) and
    simplify each merged group to a share of Parameters::parentTriangleBudget.
@@ -1164,81 +1169,118 @@ static void buildParentParts(const TileNode& node,
                                                        : (size_t)-1;
     const size_t sourceTriangles = node.tris.size();
 
-    // Select whole objects within the proxy budget BEFORE materialising any geometry.
-    // Building parts for a 34M-triangle node and then dropping most of them would
-    // itself exhaust memory on BIM datasets.
     std::map<int, size_t> triCounts;
     for (size_t i = 0; i < node.tris.size(); ++i) triCounts[node.tris[i].obj]++;
-    struct ObjectRank { float footprint; size_t tris; int id; };
-    std::vector<ObjectRank> bySize;
-    for (std::map<int, size_t>::const_iterator itr = triCounts.begin();
-         itr != triCounts.end(); ++itr)
-    {
-        ObjectRank r; r.id = itr->first; r.tris = itr->second;
-        r.footprint = objects[itr->first]->footprint;
-        bySize.push_back(r);
-    }
-    // Rank by ground footprint: shells and terrain must survive into the far-view
-    // proxy even when interior clutter has more triangles.
-    std::sort(bySize.begin(), bySize.end(), [](const ObjectRank& a, const ObjectRank& b)
-        { return a.footprint != b.footprint ? a.footprint > b.footprint : a.tris > b.tris; });
-    std::set<int> keptObjects;
-    size_t selectedTris = 0;
-    for (size_t i = 0; i < bySize.size(); ++i)
-    {
-        if (selectedTris != 0 && selectedTris + bySize[i].tris > budget) continue;
-        keptObjects.insert(bySize[i].id); selectedTris += bySize[i].tris;
-    }
+    // Architectural / site meshes partition facades and roofs into many small parts
+    // (panels, mullions, louvres) whose XY footprint is tiny; dropping them by footprint
+    // leaves holes when zooming out. For normal object counts keep every object, merge
+    // by StateSet and simplify the whole subtree to the budget. Only guard extreme BIM
+    // graphs (> 20000 objects) by footprint selection before materialising geometry.
+    const bool keepAllObjects = (budget == (size_t)-1) || (triCounts.size() <= 20000);
     TileNode selected; selected.depth = node.depth;
-    selected.tris.reserve(selectedTris);
-    for (size_t i = 0; i < node.tris.size(); ++i)
-        if (keptObjects.count(node.tris[i].obj)) selected.tris.push_back(node.tris[i]);
+    if (keepAllObjects)
+    {
+        selected.tris = node.tris;
+    }
+    else
+    {
+        struct ObjectRank { float footprint; size_t tris; int id; };
+        std::vector<ObjectRank> bySize;
+        for (std::map<int, size_t>::const_iterator itr = triCounts.begin();
+             itr != triCounts.end(); ++itr)
+        {
+            ObjectRank r; r.id = itr->first; r.tris = itr->second;
+            r.footprint = objects[itr->first]->footprint;
+            bySize.push_back(r);
+        }
+        std::sort(bySize.begin(), bySize.end(), [](const ObjectRank& a, const ObjectRank& b)
+            { return a.footprint != b.footprint ? a.footprint > b.footprint : a.tris > b.tris; });
+        std::set<int> keptObjects;
+        size_t selectedTris = 0;
+        for (size_t i = 0; i < bySize.size(); ++i)
+        {
+            if (selectedTris != 0 && selectedTris + bySize[i].tris > budget) continue;
+            keptObjects.insert(bySize[i].id); selectedTris += bySize[i].tris;
+        }
+        selected.tris.reserve(selectedTris);
+        for (size_t i = 0; i < node.tris.size(); ++i)
+            if (keptObjects.count(node.tris[i].obj)) selected.tris.push_back(node.tris[i]);
+    }
     std::vector<PartMesh> parts;
     buildTileParts(selected, objects, parts);
     outParts.clear(); outSources.clear();
     if (parts.empty()) return;
-    // 1. Keep the largest objects first. BIM tiles consist of thousands of tiny,
-    //    disconnected shells that meshopt cannot merge (no shared edges), so a pure
-    //    simplification leaves almost the whole subtree in the proxy. Dropping the
-    //    smallest objects is what actually bounds the far-view content.
-    std::vector<size_t> order(parts.size());
-    for (size_t i = 0; i < parts.size(); ++i) order[i] = i;
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b)
-        { return objects[parts[a].objectId]->footprint > objects[parts[b].objectId]->footprint; });
-
-    std::vector<char> keep(parts.size(), 0);
+    std::vector<char> keep(parts.size(), 1);
     size_t keptTriangles = 0;
-    for (size_t k = 0; k < order.size(); ++k)
+    for (size_t i = 0; i < parts.size(); ++i)
+        keptTriangles += parts[i].triangles.size() / 3;
+
+    // Large flat sheets must never be meshopt-simplified: collapses along their flat
+    // directions have near-zero planar deviation, so no error bound can stop meshopt
+    // from creating giant triangles that read as broken fins. The budget is a soft
+    // target: when large parts alone exceed it, they are kept whole (with a warning)
+    // rather than simplified or dropped — dropping reopens the far-view holes and
+    // simplifying reintroduces the fins.
+    std::vector<char> partRaw(parts.size(), 0);
+    size_t rawTriangles = 0;
+    for (size_t i = 0; i < parts.size(); ++i)
     {
-        const size_t idx = order[k];
-        const size_t triCount = parts[idx].triangles.size() / 3;
-        if (triCount == 0) continue;
-        if (keptTriangles == 0 || keptTriangles + triCount <= budget)
-        {   // the first (largest) part is always kept, even above the budget
-            keep[idx] = 1; keptTriangles += triCount;
-        }
-        else
-        {   // dropped: release its buffers immediately
-            std::vector<osg::Vec3>().swap(parts[idx].vertices);
-            std::vector<osg::Vec3>().swap(parts[idx].normals);
-            std::vector<osg::Vec2>().swap(parts[idx].texcoords);
-            std::vector<osg::Vec4>().swap(parts[idx].colors);
-            std::vector<osg::Vec4>().swap(parts[idx].tangents);
-            std::vector<unsigned int>().swap(parts[idx].triangles);
-            std::vector<unsigned char>().swap(parts[idx].border);
+        partRaw[i] = keepAllObjects &&
+                     skipSimplifyForPart(*objects[parts[i].objectId], p.simplifyMaxExtent) ? 1 : 0;
+        if (partRaw[i]) rawTriangles += parts[i].triangles.size() / 3;
+    }
+
+    if (!keepAllObjects)
+    {
+        std::vector<size_t> order(parts.size());
+        for (size_t i = 0; i < parts.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b)
+            { return objects[parts[a].objectId]->footprint > objects[parts[b].objectId]->footprint; });
+
+        std::fill(keep.begin(), keep.end(), 0);
+        keptTriangles = 0;
+        for (size_t k = 0; k < order.size(); ++k)
+        {
+            const size_t idx = order[k];
+            const size_t triCount = parts[idx].triangles.size() / 3;
+            if (triCount == 0) continue;
+            if (keptTriangles == 0 || keptTriangles + triCount <= budget)
+            {
+                keep[idx] = 1; keptTriangles += triCount;
+            }
+            else
+            {
+                std::vector<osg::Vec3>().swap(parts[idx].vertices);
+                std::vector<osg::Vec3>().swap(parts[idx].normals);
+                std::vector<osg::Vec2>().swap(parts[idx].texcoords);
+                std::vector<osg::Vec4>().swap(parts[idx].colors);
+                std::vector<osg::Vec4>().swap(parts[idx].tangents);
+                std::vector<unsigned int>().swap(parts[idx].triangles);
+                std::vector<unsigned char>().swap(parts[idx].border);
+            }
         }
     }
-    OSG_INFO << "[OsgbTileCreator] Parent proxy " << node.tilePath << ": keeping "
-             << keptTriangles << " of " << sourceTriangles << " triangles (budget "
+    OSG_INFO << "[OsgbTileCreator] Parent proxy " << node.tilePath << ": "
+             << (keepAllObjects ? "simplifying all objects, " : "keeping ") << keptTriangles
+             << " of " << sourceTriangles << " triangles (budget "
              << (p.parentTriangleBudget > 0 ? p.parentTriangleBudget : 0) << ")" << std::endl;
 
     bool anyNormals = false, anyTexcoords = false, anyColors = false, anyTangents = false;
-    std::map<const osg::StateSet*, std::vector<size_t>> groups;
+    struct GroupKey
+    {
+        const osg::StateSet* ss; bool raw;
+        bool operator<(const GroupKey& b) const
+        { return ss != b.ss ? ss < b.ss : raw < b.raw; }
+    };
+    std::map<GroupKey, std::vector<size_t>> groups;
     for (size_t i = 0; i < parts.size(); ++i)
     {
         if (!keep[i]) continue;
         const SourceObject& src = *objects[parts[i].objectId];
-        groups[src.stateSet.get()].push_back(i);
+        // Large sheets merge into their own group and skip simplification below
+        GroupKey key; key.ss = src.stateSet.get();
+        key.raw = partRaw[i] != 0;
+        groups[key].push_back(i);
         anyNormals |= (!parts[i].normals.empty() &&
                        parts[i].normals.size() == parts[i].vertices.size());
         anyTexcoords |= (!parts[i].texcoords.empty() &&
@@ -1249,11 +1291,12 @@ static void buildParentParts(const TileNode& node,
                         parts[i].tangents.size() == parts[i].vertices.size());
     }
 
-    for (std::map<const osg::StateSet*, std::vector<size_t>>::iterator itr = groups.begin();
+    std::vector<char> rawGroup;
+    for (std::map<GroupKey, std::vector<size_t>>::iterator itr = groups.begin();
          itr != groups.end(); ++itr)
     {
         std::shared_ptr<SourceObject> src(new SourceObject);
-        src->stateSet = const_cast<osg::StateSet*>(itr->first);
+        src->stateSet = const_cast<osg::StateSet*>(itr->first.ss);
         src->name = "TileLOD";
         PartMesh merged((int)outSources.size());
         for (size_t k = 0; k < itr->second.size(); ++k)
@@ -1320,22 +1363,44 @@ static void buildParentParts(const TileNode& node,
         }
         outSources.push_back(src);
         outParts.push_back(std::move(merged));
+        rawGroup.push_back(itr->first.raw ? 1 : 0);
     }
 
     if (p.parentTriangleBudget <= 0) return;  // budget disabled: keep the merged proxy
     size_t total = countPartTriangles(outParts);
     if (total <= budget) return;  // the selection above already fits the budget
-    const float maxError = std::max(p.lodSimplifyMaxError, 1.0f) * 100.0f;
+    // Large-sheet groups (raw) are kept whole: they count as fixed cost and only the
+    // remaining groups are squeezed into the leftover budget.
+    size_t rawTris = 0;
+    for (size_t i = 0; i < outParts.size(); ++i)
+        if (rawGroup[i]) rawTris += outParts[i].triangles.size() / 3;
+    const size_t flexBudget = (rawTris < budget) ? budget - rawTris : 0;
+    if (flexBudget == 0)
+    {
+        OSG_INFO << "[OsgbTileCreator] Parent proxy " << node.tilePath
+                 << ": large parts alone reach " << rawTris << " triangles (budget "
+                 << budget << "), keeping them whole" << std::endl;
+        return;
+    }
+    // Locking topological borders keeps flat sheets and building outlines from collapsing
+    // or inverting; the extreme-BIM branch still needs unrestricted collapse for shells.
+    const float maxError = keepAllObjects ? 0.05f : std::max(p.lodSimplifyMaxError, 1.0f) * 100.0f;
+    const bool lockBorder = keepAllObjects;
     for (int iter = 0; iter < 4 && total > budget; ++iter)
     {
         const size_t before = total;
+        size_t flexTris = 0;
+        for (size_t i = 0; i < outParts.size(); ++i)
+            if (!rawGroup[i]) flexTris += outParts[i].triangles.size() / 3;
+        if (flexTris == 0) break;
         for (size_t i = 0; i < outParts.size(); ++i)
         {
+            if (rawGroup[i]) continue;
             const size_t partTris = outParts[i].triangles.size() / 3;
             if (partTris < 4) continue;
-            size_t targetTris = (size_t)((double)budget * (double)partTris / (double)total);
+            size_t targetTris = (size_t)((double)flexBudget * (double)partTris / (double)flexTris);
             if (targetTris < 4) targetTris = 4;
-            simplifyPartToTarget(outParts[i], targetTris * 3, maxError, false);
+            simplifyPartToTarget(outParts[i], targetTris * 3, maxError, lockBorder);
         }
         total = countPartTriangles(outParts);
         if (total >= before) break;
@@ -1402,6 +1467,8 @@ static TileGeodes buildTileLods(const TileNode& node,
         for (size_t i = 0; i < parts.size(); ++i)
         {
             const size_t partTris = parts[i].triangles.size() / 3;
+            if (skipSimplifyForPart(*objects[parts[i].objectId], p.simplifyMaxExtent))
+                continue;  // large sheets (highway decks, ground) stay whole
             size_t share = (size_t)((double)targetTris * (double)partTris / (double)keptTriangles);
             if (share < 4) share = 4;
             simplifyPartToTarget(parts[i], share * 3, p.lodSimplifyMaxError, true);
@@ -1958,12 +2025,25 @@ bool OsgbTileCreator::run(osg::Node* scene, const std::string& outputDir,
 
         if (base.valid())
         {
+            // The base is a raw copy of the same large sheets the tiles carry, so
+            // drawn coplanar it z-fights with every loaded tile (roofs shimmer).
+            // Sink it below the details by a fraction of the scene radius: far
+            // enough to beat depth-buffer precision at any sensible view distance
+            // (a 24-bit depth LSB grows with distance but stays well under this),
+            // close enough to still read as the gap-filling backdrop. Scales with
+            // the model, unlike a fixed world-space offset.
+            osg::ref_ptr<osg::MatrixTransform> baseSink = new osg::MatrixTransform;
+            baseSink->setName("BaseLayerSink");
+            baseSink->setMatrix(osg::Matrix::translate(
+                0.0, 0.0, -sceneBound.radius() * 0.002f));
+            baseSink->addChild(base.get());
+
             osg::ref_ptr<osg::PagedLOD> wrapper = new osg::PagedLOD;
             wrapper->setName("Tile_root");
             wrapper->setDatabasePath("");
             wrapper->setRangeMode(osg::LOD::PIXEL_SIZE_ON_SCREEN);
             setPlodCenter(wrapper, sceneBound);
-            wrapper->addChild(base.get());
+            wrapper->addChild(baseSink.get());
             wrapper->setRange(0, 0.f, FLT_MAX);  // base: persistent at every distance
             std::string outPrefix = outputDir;
             std::replace(outPrefix.begin(), outPrefix.end(), '\\', '/');

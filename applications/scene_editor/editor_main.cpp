@@ -644,6 +644,18 @@ int main(int argc, char** argv)
     osg::ref_ptr<osgVerse::Pipeline> pipeline = new osgVerse::Pipeline;
     int screenNo = 0; arguments.read("--screen", screenNo);
 
+    // Performance options (same set as osgVerse_Viewer) for large tiled datasets:
+    // the default pipeline (3 shadow cascades + SSAO/SSGI/bloom/exposure) renders
+    // this 15M-triangle site at ~10 fps; --photogrammetry or the individual
+    // --no-* flags restore interactive frame rates.
+    bool photoMode = arguments.read("--photogrammetry");
+    bool noShadows = arguments.read("--no-shadows");
+    bool noPost = arguments.read("--no-posteffects");
+    bool noSSAO = arguments.read("--no-ssao");
+    bool noSSGI = arguments.read("--no-ssgi");
+    bool noBloom = arguments.read("--no-bloom");
+    bool noExposure = arguments.read("--no-exposure");
+
     // Set-up the viewer
     MyViewer viewer(pipeline.get());
     viewer.addEventHandler(new osgViewer::StatsHandler);
@@ -655,7 +667,42 @@ int main(int argc, char** argv)
     viewer.setThreadingModel(osgViewer::Viewer::SingleThreaded);
     viewer.setUpViewOnSingleScreen(screenNo);
 
+    float lodScale = photoMode ? 2.5f : 1.0f;
+    if (arguments.read("--lod-scale", lodScale) || photoMode)
+        viewer.getCamera()->setLODScale(lodScale);
+    {
+        osgDB::DatabasePager* pager = viewer.getDatabasePager();
+        if (pager)
+        {
+            int pagerThreads = photoMode ? 8 : 4;
+            const char* threadsEnv = getenv("VERSE_PAGER_THREADS");
+            if (threadsEnv && atoi(threadsEnv) > 0) pagerThreads = atoi(threadsEnv);
+            arguments.read("--pager-threads", pagerThreads);
+            if (pagerThreads > 0)
+                pager->setUpThreads((unsigned int)pagerThreads, 1);
+
+            int maxLod = 3000;
+            const char* maxLodEnv = getenv("VERSE_PAGER_MAX_LOD");
+            if (maxLodEnv && atoi(maxLodEnv) > 0) maxLod = atoi(maxLodEnv);
+            arguments.read("--pager-max-lod", maxLod);
+            if (maxLod > 0) pager->setTargetMaximumNumberOfPageLOD(maxLod);
+
+            if (arguments.read("--shared-textures") || photoMode)
+            {
+                pager->setUnrefImageDataAfterApplyPolicy(false, false);
+                osgDB::Registry::instance()->setSharedStateManager(
+                    new osgDB::SharedStateManager);
+            }
+        }
+    }
+
     osgVerse::StandardPipelineParameters params(SHADER_DIR, SKYBOX_DIR + "sunset.png");
+    if (photoMode || noShadows) params.shadowNumber = 0;
+    if (noPost) params.enablePostEffects = false;
+    if (noSSAO) params.enableAO = false;
+    if (noSSGI) params.enableGI = false;
+    if (photoMode || noBloom) params.enableBloom = false;
+    if (photoMode || noExposure) params.enableExposure = false;
     setupStandardPipeline(pipeline.get(), &viewer, params);
 
     osgVerse::ShadowModule* shadow = static_cast<osgVerse::ShadowModule*>(pipeline->getModule("Shadow"));
