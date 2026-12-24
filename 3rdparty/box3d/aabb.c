@@ -5,7 +5,7 @@
 
 #include "math_internal.h"
 
-#include "box3d/math_functions.h"
+#include "math_functions.h"
 
 #include <float.h>
 

@@ -507,24 +507,40 @@ SET(MLT_SOURCE_FILES
 
 SET(BOX3D_SOURCE_FILES
 	box3d/aabb.c box3d/aabb.h box3d/algorithm.h box3d/arena_allocator.c box3d/arena_allocator.h
-	box3d/bitset.c box3d/bitset.h box3d/block_allocator.c box3d/block_allocator.h
-	box3d/body.c box3d/body.h box3d/broad_phase.c box3d/broad_phase.h box3d/capsule.c
-	box3d/compound.c box3d/compound.h box3d/constraint_graph.c box3d/constraint_graph.h
-	box3d/contact.c box3d/contact.h box3d/contact_solver.c box3d/contact_solver.h box3d/container.h
-	box3d/convex_manifold.c box3d/core.c box3d/core.h box3d/ctz.h box3d/distance.c box3d/distance_joint.c
-	box3d/dynamic_tree.c box3d/height_field.c box3d/hull.c box3d/id_pool.c box3d/id_pool.h
-	box3d/island.c box3d/island.h box3d/joint.c box3d/joint.h box3d/manifold.c box3d/manifold.h
-	box3d/math_functions.c box3d/math_internal.h box3d/mesh.c box3d/mesh_contact.c box3d/motor_joint.c
-	box3d/mover.c box3d/parallel_for.c box3d/parallel_for.h box3d/parallel_joint.c
-	box3d/physics_world.c box3d/physics_world.h box3d/platform.h box3d/prismatic_joint.c box3d/qsort.h
-	box3d/recording.c box3d/recording.h box3d/recording_ops.inl box3d/recording_replay.c box3d/recording_replay.h
-	box3d/world_snapshot.c box3d/world_snapshot.h box3d/revolute_joint.c box3d/scheduler.c box3d/scheduler.h
-	box3d/sensor.c box3d/sensor.h box3d/shape.c box3d/shape.h box3d/simd.c box3d/simd.h box3d/solver.c box3d/solver.h
-	box3d/solver_set.c box3d/solver_set.h box3d/sphere.c box3d/spherical_joint.c box3d/table.c box3d/table.h
-	box3d/timer.c box3d/triangle_manifold.c box3d/types.c box3d/verstable.h box3d/weld_joint.c box3d/wheel_joint.c
-    box3d/base.h box3d/box3d.h box3d/collision.h box3d/config.h box3d/constants.h
-    box3d/id.h box3d/math_functions.h box3d/types.h
+	box3d/base.h box3d/bitset.c box3d/bitset.h box3d/block_allocator.c box3d/block_allocator.h box3d/body.c
+	box3d/body.h box3d/box3d.h box3d/box3d.natvis box3d/broad_phase.c box3d/broad_phase.h box3d/capsule.c
+	box3d/collision.h box3d/compound.c box3d/compound.h box3d/config.h box3d/constants.h
+	box3d/constraint_graph.c box3d/constraint_graph.h box3d/contact.c box3d/contact.h
+	box3d/contact_solver.c box3d/contact_solver.h box3d/contact_solver_wide.inl box3d/container.h
+	box3d/convex_manifold.c box3d/convex_manifold_wide.inl box3d/core.c box3d/core.h box3d/ctz.h
+	box3d/distance.c box3d/distance_joint.c box3d/dynamic_tree.c box3d/dynamic_tree.h box3d/height_field.c
+	box3d/hull.c box3d/hull.h box3d/id.h box3d/id_pool.c box3d/id_pool.h box3d/island.c box3d/island.h
+	box3d/joint.c box3d/joint.h box3d/manifold.c box3d/manifold.h box3d/math_functions.c
+	box3d/math_functions.h box3d/math_internal.h box3d/mesh.c box3d/mesh_contact.c
+	box3d/motion_lock_joint.c box3d/motor_joint.c box3d/mover.c box3d/mover_joint.c box3d/name_cache.c
+	box3d/name_cache.h box3d/parallel_for.c box3d/parallel_for.h box3d/parallel_joint.c
+	box3d/physics_world.c box3d/physics_world.h box3d/platform.h box3d/pogo_joint.c box3d/prismatic_joint.c
+	box3d/qsort.h box3d/rapidhash.h box3d/recording.c box3d/recording.h box3d/recording_ops.inl
+	box3d/replay.c box3d/replay.h box3d/revolute_joint.c box3d/scheduler.c box3d/scheduler.h box3d/sensor.c
+	box3d/sensor.h box3d/shape.c box3d/shape.h box3d/simd.c box3d/simd.h box3d/simd_avx2.h
+	box3d/simd_neon.h box3d/simd_scalar.h box3d/simd_sse2.h box3d/simd_wide.h box3d/solver.c box3d/solver.h
+	box3d/solver_set.c box3d/solver_set.h box3d/sphere.c box3d/spherical_joint.c box3d/table.c
+	box3d/table.h box3d/timer.c box3d/tire_joint.c box3d/triangle_manifold.c box3d/types.c box3d/types.h
+	box3d/verstable.h box3d/weld_joint.c box3d/wheel_joint.c box3d/wide4.c box3d/wide8.c
+	box3d/world_snapshot.c box3d/world_snapshot.h
 )
+
+# Box3D 0.2.0: C17 sources; wide8.c uses AVX2 on MSVC x64 (runtime-dispatched, SSE2 fallback)
+SET(BOX3D_C_FILES ${BOX3D_SOURCE_FILES})
+LIST(FILTER BOX3D_C_FILES INCLUDE REGEX "\\.c$")
+IF(MSVC)
+	SET_SOURCE_FILES_PROPERTIES(${BOX3D_C_FILES} PROPERTIES COMPILE_FLAGS "/std:c17")
+	IF(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+		SET_SOURCE_FILES_PROPERTIES(box3d/wide8.c PROPERTIES COMPILE_FLAGS "/std:c17 /arch:AVX2")
+	ENDIF()
+ELSE()
+	SET_SOURCE_FILES_PROPERTIES(${BOX3D_C_FILES} PROPERTIES COMPILE_FLAGS "-std=c17")
+ENDIF()
 
 SET(OPENCHISEL_SOURCE_FILES
     open_chisel/camera/Intrinsics.cpp open_chisel/camera/PinholeCamera.cpp open_chisel/geometry/AABB.cpp

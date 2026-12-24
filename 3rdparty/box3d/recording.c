@@ -12,8 +12,8 @@
 #include "physics_world.h"
 #include "world_snapshot.h"
 
-#include "box3d/box3d.h"
-#include "box3d/constants.h"
+#include "box3d.h"
+#include "constants.h"
 
 #include <limits.h>
 #include <stddef.h>
@@ -217,6 +217,9 @@ void b3RecW_PLANERESULT( b3RecBuffer* buf, b3PlaneResult v )
 	b3RecW_VEC3( buf, v.plane.normal );
 	b3RecW_F32( buf, v.plane.offset );
 	b3RecW_VEC3( buf, v.point );
+	b3RecW_I32( buf, v.triangleIndex );
+	b3RecW_I32( buf, v.childIndex );
+	b3RecW_I32( buf, v.materialIndex );
 }
 
 void b3RecW_WORLDID( b3RecBuffer* buf, b3WorldId v )
@@ -279,16 +282,6 @@ void b3RecW_MASSDATA( b3RecBuffer* buf, b3MassData v )
 	b3RecW_MATRIX3( buf, v.inertia );
 }
 
-void b3RecW_LOCKS( b3RecBuffer* buf, b3MotionLocks v )
-{
-	b3RecW_BOOL( buf, v.linearX );
-	b3RecW_BOOL( buf, v.linearY );
-	b3RecW_BOOL( buf, v.linearZ );
-	b3RecW_BOOL( buf, v.angularX );
-	b3RecW_BOOL( buf, v.angularY );
-	b3RecW_BOOL( buf, v.angularZ );
-}
-
 static void b3RecW_STR( b3RecBuffer* buf, const char* s )
 {
 	if ( s == NULL )
@@ -308,16 +301,6 @@ static void b3RecW_STR( b3RecBuffer* buf, const char* s )
 	}
 }
 
-void b3RecW_BODYSTR( b3RecBuffer* buf, const char* s )
-{
-	b3RecW_STR( buf, s );
-}
-
-void b3RecW_SHAPESTR( b3RecBuffer* buf, const char* s )
-{
-	b3RecW_STR( buf, s );
-}
-
 // Hand-written def helpers. Zero pointer and cookie fields before serializing.
 // Readers call b3Default*Def() first to get the cookie, then overwrite fields.
 
@@ -325,15 +308,16 @@ void b3RecW_SHAPESTR( b3RecBuffer* buf, const char* s )
 // stay field-for-field in sync. Add a field to a def and the size changes, firing the matching assert
 // so the writer and reader both get updated. Only enforced on the 64-bit target; each def lists the
 // single-precision and double-precision sizes (equal for most), so either build configuration passes.
-#if false
 _Static_assert( sizeof( void* ) != 8 || sizeof( b3ExplosionDef ) == 32 || sizeof( b3ExplosionDef ) == 48,
 				"b3ExplosionDef changed: update b3RecW_EXPLOSIONDEF and b3RecR_EXPLOSIONDEF together" );
-_Static_assert( sizeof( void* ) != 8 || sizeof( b3BodyDef ) == 104 || sizeof( b3BodyDef ) == 120,
+_Static_assert( sizeof( void* ) != 8 || sizeof( b3BodyDef ) == 112 || sizeof( b3BodyDef ) == 128,
 				"b3BodyDef changed: update b3RecW_BODYDEF and b3RecR_BODYDEF together" );
 _Static_assert( sizeof( void* ) != 8 || sizeof( b3ShapeDef ) == 120,
 				"b3ShapeDef changed: update b3RecW_SHAPEDEF and b3RecR_SHAPEDEF together" );
 _Static_assert( sizeof( void* ) != 8 || sizeof( b3ParallelJointDef ) == 128,
 				"b3ParallelJointDef changed: update b3RecW_PARALLELJOINTDEF and its reader together" );
+_Static_assert( sizeof( void* ) != 8 || sizeof( b3MotionLockJointDef ) == 120,
+				"b3MotionLockJointDef changed: update b3RecW_MOTIONLOCKJOINTDEF and its reader together" );
 _Static_assert( sizeof( void* ) != 8 || sizeof( b3DistanceJointDef ) == 160,
 				"b3DistanceJointDef changed: update b3RecW_DISTANCEJOINTDEF and its reader together" );
 _Static_assert( sizeof( void* ) != 8 || sizeof( b3FilterJointDef ) == 112,
@@ -342,7 +326,7 @@ _Static_assert( sizeof( void* ) != 8 || sizeof( b3MotorJointDef ) == 168,
 				"b3MotorJointDef changed: update b3RecW_MOTORJOINTDEF and its reader together" );
 _Static_assert( sizeof( void* ) != 8 || sizeof( b3PrismaticJointDef ) == 152,
 				"b3PrismaticJointDef changed: update b3RecW_PRISMATICJOINTDEF and its reader together" );
-_Static_assert( sizeof( void* ) != 8 || sizeof( b3RevoluteJointDef ) == 152,
+_Static_assert( sizeof( void* ) != 8 || sizeof( b3RevoluteJointDef ) == 160,
 				"b3RevoluteJointDef changed: update b3RecW_REVOLUTEJOINTDEF and its reader together" );
 _Static_assert( sizeof( void* ) != 8 || sizeof( b3SphericalJointDef ) == 184,
 				"b3SphericalJointDef changed: update b3RecW_SPHERICALJOINTDEF and its reader together" );
@@ -350,7 +334,12 @@ _Static_assert( sizeof( void* ) != 8 || sizeof( b3WeldJointDef ) == 128,
 				"b3WeldJointDef changed: update b3RecW_WELDJOINTDEF and its reader together" );
 _Static_assert( sizeof( void* ) != 8 || sizeof( b3WheelJointDef ) == 184,
 				"b3WheelJointDef changed: update b3RecW_WHEELJOINTDEF and its reader together" );
-#endif
+_Static_assert( sizeof( void* ) != 8 || sizeof( b3MoverJointDef ) == 128,
+				"b3MoverJointDef changed: update b3RecW_MOVERJOINTDEF and its reader together" );
+_Static_assert( sizeof( void* ) != 8 || sizeof( b3PogoJointDef ) == 152,
+				"b3PogoJointDef changed: update b3RecW_POGOJOINTDEF and its reader together" );
+_Static_assert( sizeof( void* ) != 8 || sizeof( b3TireJointDef ) == 200,
+				"b3TireJointDef changed: update b3RecW_TIREJOINTDEF and its reader together" );
 
 void b3RecW_EXPLOSIONDEF( b3RecBuffer* buf, b3ExplosionDef v )
 {
@@ -372,10 +361,11 @@ void b3RecW_BODYDEF( b3RecBuffer* buf, b3BodyDef v )
 	b3RecW_F32( buf, v.angularDamping );
 	b3RecW_F32( buf, v.gravityScale );
 	b3RecW_F32( buf, v.sleepThreshold );
+	b3RecW_F32( buf, v.safetyFactor );
 	b3RecW_STR( buf, v.name );
 	// userData: not preserved
 	b3RecW_U64( buf, 0u );
-	b3RecW_LOCKS( buf, v.motionLocks );
+	b3RecW_BOOL( buf, v.fixedRotation );
 	b3RecW_BOOL( buf, v.enableSleep );
 	b3RecW_BOOL( buf, v.isAwake );
 	b3RecW_BOOL( buf, v.isBullet );
@@ -411,6 +401,7 @@ void b3RecW_SHAPEDEF( b3RecBuffer* buf, b3ShapeDef v )
 	b3RecW_BOOL( buf, v.enablePreSolveEvents );
 	b3RecW_BOOL( buf, v.invokeContactCreation );
 	b3RecW_BOOL( buf, v.updateBodyMass );
+	b3RecW_BOOL( buf, v.enableSpeculativeContact );
 	// internalValue omitted
 }
 
@@ -438,6 +429,15 @@ void b3RecW_PARALLELJOINTDEF( b3RecBuffer* buf, b3ParallelJointDef v )
 	b3RecW_F32( buf, v.hertz );
 	b3RecW_F32( buf, v.dampingRatio );
 	b3RecW_F32( buf, v.maxTorque );
+}
+
+void b3RecW_MOTIONLOCKJOINTDEF( b3RecBuffer* buf, b3MotionLockJointDef v )
+{
+	b3RecW_JointBase( buf, &v.base );
+	b3RecW_BOOL( buf, v.lockLinearX );
+	b3RecW_BOOL( buf, v.lockLinearY );
+	b3RecW_BOOL( buf, v.lockLinearZ );
+	b3RecW_BOOL( buf, v.lockAngularXY );
 }
 
 void b3RecW_DISTANCEJOINTDEF( b3RecBuffer* buf, b3DistanceJointDef v )
@@ -499,6 +499,7 @@ void b3RecW_REVOLUTEJOINTDEF( b3RecBuffer* buf, b3RevoluteJointDef v )
 	b3RecW_BOOL( buf, v.enableSpring );
 	b3RecW_F32( buf, v.hertz );
 	b3RecW_F32( buf, v.dampingRatio );
+	b3RecW_F32( buf, v.maxSpringTorque );
 	b3RecW_BOOL( buf, v.enableLimit );
 	b3RecW_F32( buf, v.lowerAngle );
 	b3RecW_F32( buf, v.upperAngle );
@@ -553,6 +554,51 @@ void b3RecW_WHEELJOINTDEF( b3RecBuffer* buf, b3WheelJointDef v )
 	b3RecW_BOOL( buf, v.enableSteeringLimit );
 	b3RecW_F32( buf, v.lowerSteeringLimit );
 	b3RecW_F32( buf, v.upperSteeringLimit );
+}
+
+void b3RecW_MOVERJOINTDEF( b3RecBuffer* buf, b3MoverJointDef v )
+{
+	b3RecW_JointBase( buf, &v.base );
+	b3RecW_VEC3( buf, v.linearVelocity );
+	b3RecW_F32( buf, v.maxForce );
+}
+
+void b3RecW_POGOJOINTDEF( b3RecBuffer* buf, b3PogoJointDef v )
+{
+	b3RecW_JointBase( buf, &v.base );
+	b3RecW_VEC3( buf, v.normal );
+	b3RecW_F32( buf, v.hertz );
+	b3RecW_F32( buf, v.dampingRatio );
+	b3RecW_F32( buf, v.restLength );
+	b3RecW_F32( buf, v.maxTensionForce );
+	b3RecW_F32( buf, v.maxCompressionForce );
+	b3RecW_F32( buf, v.impulse );
+	b3RecW_F32( buf, v.velocity );
+}
+
+void b3RecW_TIREJOINTDEF( b3RecBuffer* buf, b3TireJointDef v )
+{
+	b3RecW_JointBase( buf, &v.base );
+	b3RecW_VEC3( buf, v.normal );
+	b3RecW_F32( buf, v.radius );
+	b3RecW_F32( buf, v.halfWidth );
+	b3RecW_F32( buf, v.maxSuspensionLength );
+	b3RecW_F32( buf, v.restLength );
+	b3RecW_F32( buf, v.suspensionHertz );
+	b3RecW_F32( buf, v.suspensionDampingRatio );
+	b3RecW_F32( buf, v.bumpDampingRatio );
+	b3RecW_F32( buf, v.maxSuspensionForce );
+	b3RecW_F32( buf, v.bumpStopHertz );
+	b3RecW_F32( buf, v.bumpStopDampingRatio );
+	b3RecW_F32( buf, v.lateralFriction );
+	b3RecW_F32( buf, v.rollingFriction );
+	b3RecW_F32( buf, v.rollingResistance );
+	b3RecW_F32( buf, v.brakeForce );
+	b3RecW_F32( buf, v.tireForceHeight );
+	b3RecW_F32( buf, v.suspensionImpulse );
+	b3RecW_F32( buf, v.stopImpulse );
+	b3RecW_F32( buf, v.lateralImpulse );
+	b3RecW_F32( buf, v.rollingImpulse );
 }
 
 // Query recording. A query collects a variable number of hits through a user callback, so the count
@@ -746,45 +792,6 @@ void b3RecEndRecord( b3Recording* rec )
 
 // Geometry registry
 
-// Full 64-bit content hash, so distinct blobs of the same length get independent bits. A reseeded
-// 32-bit djb2 cannot: djb2 is affine in its seed, so a same-length collision survives every seed and
-// the high word would just track the low one. Word folded for speed, byte order normalized on
-// big-endian to match b3Hash, then a splitmix64 finalizer so tiny inputs still spread across all bits.
-// From Fowler/Noll/Vo FNV-1a salted by length, then the splitmix64 mix.
-uint64_t b3Hash64Blob( const uint8_t* bytes, int n )
-{
-	uint64_t h = 0xcbf29ce484222325ull ^ (uint64_t)(uint32_t)n;
-	const uint64_t prime = 0x100000001b3ull;
-	int i = 0;
-
-	while ( i + 8 <= n )
-	{
-		uint64_t word;
-		memcpy( &word, bytes + i, sizeof( word ) );
-#if defined( __BYTE_ORDER__ ) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-		word = ( ( word & 0x00000000000000FFULL ) << 56 ) | ( ( word & 0x000000000000FF00ULL ) << 40 ) |
-			   ( ( word & 0x0000000000FF0000ULL ) << 24 ) | ( ( word & 0x00000000FF000000ULL ) << 8 ) |
-			   ( ( word & 0x000000FF00000000ULL ) >> 8 ) | ( ( word & 0x0000FF0000000000ULL ) >> 24 ) |
-			   ( ( word & 0x00FF000000000000ULL ) >> 40 ) | ( ( word & 0xFF00000000000000ULL ) >> 56 );
-#endif
-		h = ( h ^ word ) * prime;
-		i += 8;
-	}
-
-	while ( i < n )
-	{
-		h = ( h ^ (uint64_t)bytes[i] ) * prime;
-		i += 1;
-	}
-
-	h ^= h >> 30;
-	h *= 0xbf58476d1ce4e5b9ull;
-	h ^= h >> 27;
-	h *= 0x94d049bb133111ebull;
-	h ^= h >> 31;
-	return h;
-}
-
 // Content hash to chain head, so dedup is near O(1). Colliding hashes share a head and are walked
 // through b3GeometryEntry::hashNext, so the byteCount + memcmp check always finds an existing blob.
 #define NAME b3GeometryHashMap
@@ -808,25 +815,20 @@ uint64_t b3Hash64Blob( const uint8_t* bytes, int n )
 
 // Append a fresh entry and splice it onto the front of its hash chain. The map value is the chain head.
 static uint32_t b3RegistryPush( b3GeometryRegistry* reg, b3GeometryHashMap* map, b3GeometryHashMap_itr itr, bool hashPresent,
-								b3GeometryKind kind, uint64_t contentHash, uint8_t* bytes, int byteCount )
+								b3GeometryKind kind, uint64_t contentHash, const uint8_t* bytes, int byteCount )
 {
-	if ( reg->count >= reg->capacity )
-	{
-		int newCap = reg->capacity < 8 ? 8 : reg->capacity * 2;
-		reg->entries = (b3GeometryEntry*)b3GrowAlloc( reg->entries, reg->capacity * (int)sizeof( b3GeometryEntry ),
-													  newCap * (int)sizeof( b3GeometryEntry ) );
-		reg->capacity = newCap;
-	}
+	B3_ASSERT( byteCount > 0 );
+	uint8_t* copy = b3Alloc( (size_t)byteCount );
+	memcpy( copy, bytes, (size_t)byteCount );
 
-	uint32_t id = (uint32_t)reg->count;
-	b3GeometryEntry* entry = reg->entries + reg->count;
+	uint32_t id = (uint32_t)reg->entries.count;
+	b3GeometryEntry* entry = b3Array_Emplace( reg->entries );
 	entry->contentHash = contentHash;
 	entry->id = id;
 	entry->kind = kind;
 	entry->byteCount = byteCount;
-	entry->bytes = bytes; // take ownership
+	entry->bytes = copy;
 	entry->hashNext = hashPresent ? (int)itr.data->val : B3_NULL_INDEX;
-	reg->count++;
 
 	if ( hashPresent )
 	{
@@ -843,14 +845,14 @@ static b3GeometryHashMap* b3RegistryMap( b3GeometryRegistry* reg )
 {
 	if ( reg->dedupMap == NULL )
 	{
-		b3GeometryHashMap* fresh = (b3GeometryHashMap*)b3Alloc( sizeof( b3GeometryHashMap ) );
+		b3GeometryHashMap* fresh = b3Alloc( sizeof( b3GeometryHashMap ) );
 		b3GeometryHashMap_init( fresh );
 		reg->dedupMap = fresh;
 	}
-	return (b3GeometryHashMap*)reg->dedupMap;
+	return reg->dedupMap;
 }
 
-uint32_t b3InternGeometry( b3GeometryRegistry* reg, b3GeometryKind kind, uint64_t contentHash, uint8_t* bytes, int byteCount )
+uint32_t b3InternGeometry( b3GeometryRegistry* reg, b3GeometryKind kind, uint64_t contentHash, const uint8_t* bytes, int byteCount )
 {
 	b3GeometryHashMap* map = b3RegistryMap( reg );
 
@@ -859,13 +861,11 @@ uint32_t b3InternGeometry( b3GeometryRegistry* reg, b3GeometryKind kind, uint64_
 	if ( hashPresent )
 	{
 		// Walk every entry sharing this hash so a collision still finds the identical blob.
-		for ( int idx = (int)itr.data->val; idx != B3_NULL_INDEX; idx = reg->entries[idx].hashNext )
+		for ( int index = (int)itr.data->val; index != B3_NULL_INDEX; index = reg->entries.data[index].hashNext )
 		{
-			b3GeometryEntry* e = reg->entries + idx;
+			b3GeometryEntry* e = reg->entries.data + index;
 			if ( e->byteCount == byteCount && memcmp( e->bytes, bytes, (size_t)byteCount ) == 0 )
 			{
-				// Duplicate: the caller transferred ownership; return existing id
-				b3Free( bytes, (size_t)byteCount );
 				return e->id;
 			}
 		}
@@ -874,7 +874,7 @@ uint32_t b3InternGeometry( b3GeometryRegistry* reg, b3GeometryKind kind, uint64_
 	return b3RegistryPush( reg, map, itr, hashPresent, kind, contentHash, bytes, byteCount );
 }
 
-uint32_t b3AppendGeometry( b3GeometryRegistry* reg, b3GeometryKind kind, uint64_t contentHash, uint8_t* bytes, int byteCount )
+uint32_t b3AppendGeometry( b3GeometryRegistry* reg, b3GeometryKind kind, uint64_t contentHash, const uint8_t* bytes, int byteCount )
 {
 	b3GeometryHashMap* map = b3RegistryMap( reg );
 	b3GeometryHashMap_itr itr = b3GeometryHashMap_get( map, contentHash );
@@ -884,22 +884,18 @@ uint32_t b3AppendGeometry( b3GeometryRegistry* reg, b3GeometryKind kind, uint64_
 
 void b3FreeRegistry( b3GeometryRegistry* reg )
 {
-	for ( int i = 0; i < reg->count; ++i )
+	for ( int i = 0; i < reg->entries.count; ++i )
 	{
-		b3Free( reg->entries[i].bytes, (size_t)reg->entries[i].byteCount );
+		b3Free( reg->entries.data[i].bytes, (size_t)reg->entries.data[i].byteCount );
 	}
-	if ( reg->entries != NULL )
-	{
-		b3Free( reg->entries, (size_t)( reg->capacity * (int)sizeof( b3GeometryEntry ) ) );
-	}
+
+	b3Array_Destroy( reg->entries );
+
 	if ( reg->dedupMap != NULL )
 	{
 		b3GeometryHashMap_cleanup( (b3GeometryHashMap*)reg->dedupMap );
 		b3Free( reg->dedupMap, sizeof( b3GeometryHashMap ) );
 	}
-	reg->entries = NULL;
-	reg->count = 0;
-	reg->capacity = 0;
 	reg->dedupMap = NULL;
 }
 
@@ -952,12 +948,12 @@ void b3RecInternTag( b3Recording* rec, uint64_t key, uint64_t id, const char* na
 	tag->key = key;
 	tag->id = id;
 	int n = 0;
-	while ( name != NULL && name[n] != '\0' && n < B3_BODY_NAME_LENGTH )
+	while ( name != NULL && name[n] != '\0' && n < B3_MAX_QUERY_NAME_LENGTH )
 	{
-		tag->name[n] = name[n];
+		tag->queryName[n] = name[n];
 		n++;
 	}
-	tag->name[n] = '\0';
+	tag->queryName[n] = '\0';
 	b3RecTagMap_insert( map, key, index );
 }
 
@@ -966,10 +962,10 @@ void b3RecInternTag( b3Recording* rec, uint64_t key, uint64_t id, const char* na
 // the tag table stops after the geometry entries and ignores the trailing tag bytes.
 void b3RecWriteRegistry( b3Recording* rec )
 {
-	b3RecW_U32( &rec->buffer, (uint32_t)rec->registry.count );
-	for ( int i = 0; i < rec->registry.count; ++i )
+	b3RecW_U32( &rec->buffer, (uint32_t)rec->registry.entries.count );
+	for ( int i = 0; i < rec->registry.entries.count; ++i )
 	{
-		b3GeometryEntry* e = rec->registry.entries + i;
+		b3GeometryEntry* e = rec->registry.entries.data + i;
 		b3RecW_U8( &rec->buffer, (uint8_t)e->kind );
 		b3RecW_U32( &rec->buffer, (uint32_t)e->byteCount );
 		b3RecBufAppend( &rec->buffer, e->bytes, e->byteCount );
@@ -980,7 +976,7 @@ void b3RecWriteRegistry( b3Recording* rec )
 	{
 		b3RecW_U64( &rec->buffer, rec->tags[i].key );
 		b3RecW_U64( &rec->buffer, rec->tags[i].id );
-		b3RecW_STR( &rec->buffer, rec->tags[i].name );
+		b3RecW_STR( &rec->buffer, rec->tags[i].queryName );
 	}
 }
 
@@ -988,7 +984,7 @@ void b3RecWriteRegistry( b3Recording* rec )
 
 b3Recording* b3CreateRecording( int byteCapacity )
 {
-	b3Recording* rec = (b3Recording*)b3Alloc( sizeof( b3Recording ) );
+	b3Recording* rec = b3Alloc( sizeof( b3Recording ) );
 	*rec = (b3Recording){ 0 };
 
 	int initCap = byteCapacity > 0 ? byteCapacity : 65536;
@@ -1204,43 +1200,31 @@ b3Recording* b3LoadRecordingFromFile( const char* path )
 
 // Geometry interning helpers
 
+static uint32_t b3RecInternBlob( b3Recording* rec, b3GeometryKind kind, const void* blob, int byteCount )
+{
+	const uint8_t* bytes = (const uint8_t*)blob;
+	uint64_t h = b3Hash64NonZero( bytes, byteCount );
+	return b3InternGeometry( &rec->registry, kind, h, bytes, byteCount );
+}
+
 uint32_t b3RecInternHull( b3Recording* rec, const b3HullData* hull )
 {
-	int byteCount = hull->byteCount;
-	uint8_t* bytes = (uint8_t*)b3Alloc( (size_t)byteCount );
-	memcpy( bytes, hull, (size_t)byteCount );
-	uint64_t h = b3Hash64Blob( bytes, byteCount );
-	return b3InternGeometry( &rec->registry, b3_geometryHull, h, bytes, byteCount );
+	return b3RecInternBlob( rec, b3_geometryHull, hull, hull->byteCount );
 }
 
 uint32_t b3RecInternMesh( b3Recording* rec, const b3MeshData* mesh )
 {
-	int byteCount = mesh->byteCount;
-	uint8_t* bytes = (uint8_t*)b3Alloc( (size_t)byteCount );
-	memcpy( bytes, mesh, (size_t)byteCount );
-	uint64_t h = b3Hash64Blob( bytes, byteCount );
-	return b3InternGeometry( &rec->registry, b3_geometryMesh, h, bytes, byteCount );
+	return b3RecInternBlob( rec, b3_geometryMesh, mesh, mesh->byteCount );
 }
 
 uint32_t b3RecInternHeightField( b3Recording* rec, const b3HeightFieldData* hf )
 {
-	int byteCount = hf->byteCount;
-	uint8_t* bytes = (uint8_t*)b3Alloc( (size_t)byteCount );
-	memcpy( bytes, hf, (size_t)byteCount );
-	uint64_t h = b3Hash64Blob( bytes, byteCount );
-	return b3InternGeometry( &rec->registry, b3_geometryHeightField, h, bytes, byteCount );
+	return b3RecInternBlob( rec, b3_geometryHeightField, hf, hf->byteCount );
 }
 
 uint32_t b3RecInternCompound( b3Recording* rec, const b3CompoundData* compound )
 {
-	int byteCount = compound->byteCount;
-	uint8_t* bytes = (uint8_t*)b3Alloc( (size_t)byteCount );
-	memcpy( bytes, compound, (size_t)byteCount );
-	// Null the tree node pointer in the copy so the canonical bytes are pointer-free.
-	// b3ConvertBytesToCompound fixes it back on load via nodeOffset.
-	( (b3CompoundData*)bytes )->tree.nodes = NULL;
-	uint64_t h = b3Hash64Blob( bytes, byteCount );
-	return b3InternGeometry( &rec->registry, b3_geometryCompound, h, bytes, byteCount );
+	return b3RecInternBlob( rec, b3_geometryCompound, compound, compound->byteCount );
 }
 
 uint64_t b3HashWorldState( b3World* world )

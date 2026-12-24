@@ -9,7 +9,7 @@
 
 #include "core.h"
 
-#include "box3d/base.h"
+#include "base.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -23,7 +23,8 @@
 #define WIN32_LEAN_AND_MEAN 1
 #endif
 
-#include <Windows.h>
+// Lower-case windows.h intentionally for cross compiling on mingw.
+#include <windows.h>
 #include <limits.h>
 
 static double s_invFrequency = 0.0;
@@ -168,12 +169,27 @@ static void b3SetCurrentThreadName( const char* name )
 		HMODULE kernel = GetModuleHandleW( L"kernel32.dll" );
 		if ( kernel != NULL )
 		{
-			// MSVC /Wall warns C4191 on every FARPROC function-pointer cast.
-			// This is the intended use of GetProcAddress, so suppress locally.
+			// MSVC /Wall warns C4191 and GCC/Clang -Wcast-function-type
+			// warns on every FARPROC function-pointer cast. This is the
+			// intended use of GetProcAddress, so suppress locally.
+#if defined( __clang__ )
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-function-type"
+#elif defined( _MSC_VER )
 #pragma warning( push )
 #pragma warning( disable : 4191 )
+#elif defined( __GNUC__ )
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcast-function-type"
+#endif
 			pfn = (b3SetThreadDescriptionFn)GetProcAddress( kernel, "SetThreadDescription" );
+#if defined( __clang__ )
+#pragma clang diagnostic pop
+#elif defined( _MSC_VER )
 #pragma warning( pop )
+#elif defined( __GNUC__ )
+#pragma GCC diagnostic pop
+#endif
 		}
 		resolved = 1;
 	}
@@ -229,12 +245,26 @@ void b3JoinThread( b3Thread* t )
 #include <sched.h>
 #include <time.h>
 
+#if defined( __EMSCRIPTEN__ )
+
+#include <emscripten/emscripten.h>
+
+// clock_gettime doesn't work well in emscripten (issue 165).
+uint64_t b3GetTicks( void )
+{
+	return (uint64_t)( emscripten_get_now() * 1000000.0 );
+}
+
+#else
+
 uint64_t b3GetTicks( void )
 {
 	struct timespec ts;
 	clock_gettime( CLOCK_MONOTONIC, &ts );
 	return ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
+
+#endif
 
 float b3GetMilliseconds( uint64_t ticks )
 {
@@ -517,7 +547,7 @@ typedef struct b3Thread
 	char name[NAME_LENGTH];
 } b3Thread;
 
-// macOS pthread_setname_np takes only the name — it always names the calling thread.
+// macOS pthread_setname_np takes only the name, it always names the calling thread.
 static void b3SetCurrentThreadName( const char* name )
 {
 	if ( name == NULL || name[0] == 0 )

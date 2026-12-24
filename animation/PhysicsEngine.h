@@ -149,6 +149,58 @@ namespace osgVerse
         virtual float getWheelSpinSpeed(const std::string& name);
         virtual float getWheelSteeringAngle(const std::string& name);
 
+        /** Tire joint settings (Box3D 0.2 driving support). A tire joint holds the chassis (body B)
+            on the ground body (body A) under a wheel, without a wheel body: the caller casts a ray
+            or shape at the wheel each step and updates the contact point. `frameB` is the wheel
+            mount in chassis local space: its origin is the top of the suspension, x-axis is the
+            suspension axis (pointing up into the chassis), z-axis is the wheel axle; steering is
+            done by rotating frameB around the x-axis. Friction forces are applied at the contact
+            point (offset upward by tireForceHeight), so the suspension and tire forces are solved
+            by the joint itself. */
+        struct TireJointSetting
+        {
+            TireJointSetting()
+            :   radius(0.5f), halfWidth(0.1f), maxSuspensionLength(0.3f), restLength(0.25f),
+                suspensionHertz(4.0f), suspensionDampingRatio(1.0f), bumpDampingRatio(0.3f),
+                maxSuspensionForce(100000.0f), bumpStopHertz(8.0f), bumpStopDampingRatio(1.0f),
+                lateralFriction(1.0f), rollingFriction(1.0f), rollingResistance(0.01f),
+                brakeForce(0.0f), tireForceHeight(0.0f), suspensionImpulse(0.0f), stopImpulse(0.0f),
+                lateralImpulse(0.0f), rollingImpulse(0.0f) {}
+            float radius, halfWidth;                // wheel size (contact radius accounts for lean)
+            float maxSuspensionLength, restLength;  // travel limit and free spring length
+            float suspensionHertz, suspensionDampingRatio;  // spring stiffness and extension damping
+            float bumpDampingRatio;                 // damping ratio during compression
+            float maxSuspensionForce;               // clamp of the spring force
+            float bumpStopHertz, bumpStopDampingRatio;  // bottom-out stiffness and damping
+            float lateralFriction, rollingFriction; // friction coefficients (multiplied by normal load)
+            float rollingResistance;                // rolling resistance added to brake force
+            float brakeForce;                       // current brake force clamp
+            float tireForceHeight;                  // vertical offset of friction force (anti roll-over)
+            float suspensionImpulse, stopImpulse, lateralImpulse, rollingImpulse;  // carried impulses
+        };
+
+        /** Create a tire joint between a ground body and a chassis body. `contactPoint` is in world
+            space and `normal` is the world-space contact normal. The returned constraint should be
+            registered by addConstraint() before it takes effect; while the ground body does not
+            change it should be updated in place by updateTireJointContact() (recreating it carries
+            the impulses through TireJointSetting). */
+        virtual ConstraintBase* createTireJoint(RigidBodyBase* groundBody, const osg::Vec3& contactPoint,
+                                                const osg::Vec3& normal, RigidBodyBase* chassisBody,
+                                                const osg::Matrix& frameB, const TireJointSetting& setting);
+
+        /** Tire joint helpers. See TireJointSetting for the frame conventions. */
+        virtual void updateTireJointContact(const std::string& name, const osg::Vec3& contactPoint,
+                                            const osg::Vec3& normal);
+        virtual void setTireJointFrame(const std::string& name, const osg::Matrix& frameB);
+        virtual void setTireJointBrakeForce(const std::string& name, float force);
+        virtual float getTireJointSuspensionLength(const std::string& name);
+        virtual float getTireJointNormalForce(const std::string& name);
+        virtual float getTireJointLateralForce(const std::string& name);
+        virtual float getTireJointRollingForce(const std::string& name);
+        virtual bool isTireJointSaturated(const std::string& name);
+        virtual void getTireJointImpulses(const std::string& name, float& suspensionImpulse,
+                                          float& stopImpulse, float& lateralImpulse, float& rollingImpulse);
+
         // Applying force functions (point is ignored when applying an angular impulse)
         virtual void applyImpulse(const std::string& name, const osg::Vec3& point,
                                   const osg::Vec3& impulse, bool wake = true, bool linearOrAngular = true);

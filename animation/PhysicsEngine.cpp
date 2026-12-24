@@ -5,6 +5,7 @@
 #include <osg/Geode>
 #include <osgDB/ReadFile>
 #include <osgUtil/SmoothingVisitor>
+#include <algorithm>
 #include <memory>
 
 #include "3rdparty/box3d/box3d.h"
@@ -155,6 +156,11 @@ namespace b3Helpers
             b3WorldDef worldDef = b3DefaultWorldDef();
             worldDef.gravity = b3Vec3{ 0.0f, 0.0f, -9.8f };
             _worldId = b3CreateWorld(&worldDef);
+            // Static reference body used by motion-lock joints (Box3D 0.2 removed body motion locks)
+            b3BodyDef anchorDef = b3DefaultBodyDef();
+            anchorDef.type = b3_staticBody;
+            anchorDef.name = "__osgverse_motion_anchor";
+            _motionAnchorId = b3CreateBody(_worldId, &anchorDef);
         }
 
         static void fromMatrix(const osg::Matrix& m, b3Vec3& pos, b3Quat& rot)
@@ -183,6 +189,7 @@ namespace b3Helpers
         { frame = frame * osg::Matrix::inverse(toMatrix(bodyPos, bodyRot)); }
 
         b3WorldId _worldId;
+        b3BodyId _motionAnchorId;
 
     protected:
         virtual ~PhysicsCore() { b3DestroyWorld(_worldId); }
@@ -347,6 +354,7 @@ void PhysicsEngine::removeBody(const std::string& name)
     std::map<std::string, osg::ref_ptr<RigidBodyBase>>::iterator itr = _bodies.find(name);
     if (itr != _bodies.end())
     {
+        removeConstraint("__box3d_motionlock_" + name);
         b3BodyId* body = itr->second->get<b3BodyId>(); b3DestroyBody(*body);
         _bodies.erase(itr);  // the body handle will be deleted by itself if no other reference exists
     }
@@ -492,13 +500,40 @@ RigidBodyBase* PhysicsEngine::createBody(const std::string& name, const BodySett
     bodyDef.enableSleep = setting.allowSleep;
     bodyDef.enableContactRecycling = setting.enableContactRecycling;
     bodyDef.allowFastRotation = setting.allowFastRotation;
-    bodyDef.motionLocks.angularX = setting.lockAngularX;
-    bodyDef.motionLocks.angularY = setting.lockAngularY;
-    bodyDef.motionLocks.angularZ = setting.lockAngularZ;
+    bool lockAllRotation = setting.lockAngularX && setting.lockAngularY && setting.lockAngularZ;
+    bodyDef.fixedRotation = lockAllRotation;
     bodyDef.name = name.c_str();
 
     b3BodyId bodyId = b3CreateBody(PHY_WORLD(), &bodyDef);
     if (B3_IS_NULL(bodyId)) { OSG_NOTICE << "[PhysicsEngine] Failed to create body\n"; return NULL; }
+
+    // Box3D 0.2 has no per-axis motion locks on bodies: lockAngularX + lockAngularY (yaw free) is
+    // implemented with a motion-lock joint against a static world-aligned anchor body.
+    bool lockXY = !lockAllRotation && setting.lockAngularX && setting.lockAngularY;
+    if (lockXY)
+    {
+        b3Helpers::PhysicsCore* core = (b3Helpers::PhysicsCore*)_core.get();
+        b3MotionLockJointDef lockDef = b3DefaultMotionLockJointDef();
+        lockDef.base.bodyIdA = core->_motionAnchorId;
+        lockDef.base.bodyIdB = bodyId;
+        lockDef.base.localFrameA.q = b3Quat_identity;
+        lockDef.base.localFrameB.q = b3Quat_identity;
+        lockDef.base.localFrameB.p = b3Body_GetLocalCenter(bodyId);
+        lockDef.base.collideConnected = false;
+        lockDef.lockLinearX = lockDef.lockLinearY = lockDef.lockLinearZ = false;
+        lockDef.lockAngularXY = true;
+        b3JointId lockJoint = b3CreateMotionLockJoint(PHY_WORLD(), &lockDef);
+        if (B3_IS_NON_NULL(lockJoint))
+        {
+            ConstraintBase* c = new b3Helpers::Constraint(lockJoint);
+            _constraints["__box3d_motionlock_" + name] = ConstraintAndState(c, 1);
+        }
+    }
+    else if (!lockAllRotation && (setting.lockAngularX || setting.lockAngularY || setting.lockAngularZ))
+    {
+        OSG_WARN << "[PhysicsEngine] Per-axis angular lock combination for body '" << name
+                 << "' is not supported by Box3D 0.2, only X+Y (yaw free) and XYZ are implemented\n";
+    }
 
     b3Helpers::RigidBody* container = new b3Helpers::RigidBody(bodyId);
     _bodies[name] = container; return container;
@@ -1161,4 +1196,130 @@ float PhysicsEngine::getWheelSteeringAngle(const std::string& name)
     if (b3Joint_GetType(*joint) == b3_wheelJoint)
         return b3WheelJoint_GetSteeringAngle(*joint);
     return 0.0f;
+}
+
+ConstraintBase* PhysicsEngine::createTireJoint(RigidBodyBase* groundBody, const osg::Vec3& contactPoint,
+                                               const osg::Vec3& normal, RigidBodyBase* chassisBody,
+                                               const osg::Matrix& frameB, const TireJointSetting& setting)
+{
+    if (!groundBody || !chassisBody) return NULL;
+    b3BodyId* bA = groundBody->get<b3BodyId>();
+    b3BodyId* bB = chassisBody->get<b3BodyId>();
+    if (B3_IS_NULL((*bA)) || B3_IS_NULL((*bB))) return NULL;
+
+    osg::Vec3 n = normal; float nl = n.normalize();
+    if (nl < 1e-6f) n.set(0.0f, 0.0f, 1.0f);
+
+    b3TireJointDef def = b3DefaultTireJointDef();
+    def.base.bodyIdA = *bA; def.base.bodyIdB = *bB;
+    def.base.localFrameA.p = b3Body_GetLocalPoint(
+        *bA, b3ToPos(b3Vec3{ contactPoint.x(), contactPoint.y(), contactPoint.z() }));
+    def.base.localFrameA.q = b3Quat_identity;
+    def.base.localFrameB = b3Helpers::PhysicsCore::toTransform(frameB);
+    def.base.collideConnected = true;  // the chassis still collides with the ground under it
+    def.normal = b3Vec3{ n.x(), n.y(), n.z() };
+    def.radius = setting.radius; def.halfWidth = setting.halfWidth;
+    def.maxSuspensionLength = setting.maxSuspensionLength; def.restLength = setting.restLength;
+    def.suspensionHertz = setting.suspensionHertz;
+    def.suspensionDampingRatio = setting.suspensionDampingRatio;
+    def.bumpDampingRatio = setting.bumpDampingRatio;
+    def.maxSuspensionForce = setting.maxSuspensionForce;
+    def.bumpStopHertz = setting.bumpStopHertz;
+    def.bumpStopDampingRatio = setting.bumpStopDampingRatio;
+    def.lateralFriction = setting.lateralFriction;
+    def.rollingFriction = setting.rollingFriction;
+    def.rollingResistance = setting.rollingResistance;
+    def.brakeForce = setting.brakeForce;
+    def.tireForceHeight = setting.tireForceHeight;
+    def.suspensionImpulse = setting.suspensionImpulse;
+    def.stopImpulse = setting.stopImpulse;
+    def.lateralImpulse = setting.lateralImpulse;
+    def.rollingImpulse = setting.rollingImpulse;
+
+    b3JointId joint = b3CreateTireJoint(PHY_WORLD(), &def);
+    if (B3_IS_NULL(joint))
+    { OSG_NOTICE << "[PhysicsEngine] Failed to create tire joint\n"; return NULL; }
+    return new b3Helpers::Constraint(joint);
+}
+
+namespace
+{
+    static b3JointId* findTireJoint(std::map<std::string, osgVerse::PhysicsEngine::ConstraintAndState>& constraints,
+                                    const std::string& name)
+    {
+        std::map<std::string, osgVerse::PhysicsEngine::ConstraintAndState>::iterator itr = constraints.find(name);
+        if (itr == constraints.end()) return NULL;
+        b3JointId* joint = itr->second.first->get<b3JointId>();
+        if (!joint || b3Joint_GetType(*joint) != b3_tireJoint) return NULL;
+        return joint;
+    }
+}
+
+void PhysicsEngine::updateTireJointContact(const std::string& name, const osg::Vec3& contactPoint,
+                                           const osg::Vec3& normal)
+{
+    b3JointId* joint = findTireJoint(_constraints, name);
+    if (!joint) return;
+    osg::Vec3 n = normal; float nl = n.normalize();
+    if (nl < 1e-6f) n.set(0.0f, 0.0f, 1.0f);
+    b3BodyId bodyA = b3Joint_GetBodyA(*joint);
+    b3Vec3 localPoint = b3Body_GetLocalPoint(
+        bodyA, b3ToPos(b3Vec3{ contactPoint.x(), contactPoint.y(), contactPoint.z() }));
+    b3TireJoint_SetContact(*joint, localPoint, b3Vec3{ n.x(), n.y(), n.z() });
+}
+
+void PhysicsEngine::setTireJointFrame(const std::string& name, const osg::Matrix& frameB)
+{
+    b3JointId* joint = findTireJoint(_constraints, name);
+    if (!joint) return;
+    b3Joint_SetLocalFrameB(*joint, b3Helpers::PhysicsCore::toTransform(frameB));
+}
+
+void PhysicsEngine::setTireJointBrakeForce(const std::string& name, float force)
+{
+    b3JointId* joint = findTireJoint(_constraints, name);
+    if (!joint) return;
+    b3TireJoint_SetBrakeForce(*joint, std::max(0.0f, force));
+}
+
+float PhysicsEngine::getTireJointSuspensionLength(const std::string& name)
+{
+    b3JointId* joint = findTireJoint(_constraints, name);
+    return joint ? b3TireJoint_GetSuspensionLength(*joint) : 0.0f;
+}
+
+float PhysicsEngine::getTireJointNormalForce(const std::string& name)
+{
+    b3JointId* joint = findTireJoint(_constraints, name);
+    return joint ? b3TireJoint_GetNormalForce(*joint) : 0.0f;
+}
+
+float PhysicsEngine::getTireJointLateralForce(const std::string& name)
+{
+    b3JointId* joint = findTireJoint(_constraints, name);
+    return joint ? b3TireJoint_GetLateralForce(*joint) : 0.0f;
+}
+
+float PhysicsEngine::getTireJointRollingForce(const std::string& name)
+{
+    b3JointId* joint = findTireJoint(_constraints, name);
+    return joint ? b3TireJoint_GetRollingForce(*joint) : 0.0f;
+}
+
+bool PhysicsEngine::isTireJointSaturated(const std::string& name)
+{
+    b3JointId* joint = findTireJoint(_constraints, name);
+    return joint ? b3TireJoint_IsSaturated(*joint) : false;
+}
+
+void PhysicsEngine::getTireJointImpulses(const std::string& name, float& suspensionImpulse,
+                                         float& stopImpulse, float& lateralImpulse, float& rollingImpulse)
+{
+    suspensionImpulse = stopImpulse = lateralImpulse = rollingImpulse = 0.0f;
+    b3JointId* joint = findTireJoint(_constraints, name);
+    if (!joint) return;
+    suspensionImpulse = b3TireJoint_GetSuspensionImpulse(*joint);
+    stopImpulse = b3TireJoint_GetStopImpulse(*joint);
+    lateralImpulse = b3TireJoint_GetLateralImpulse(*joint);
+    rollingImpulse = b3TireJoint_GetRollingImpulse(*joint);
 }

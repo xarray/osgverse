@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "box3d/types.h"
+#include "types.h"
 
 // Ray cast an AABB. This is a custom function used by height fields.
 bool b3RayCastAABB( b3AABB a, b3Vec3 p1, b3Vec3 p2, float* minFraction, float* maxFraction );

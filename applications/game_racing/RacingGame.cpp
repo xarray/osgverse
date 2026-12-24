@@ -32,7 +32,13 @@ namespace racing
     static const float kTrackHalfY = 1.70f;
     static const float kChassisCenterZ = 1.15f;
     static const float kChassisMass = 800.0f;
-    static const float kWheelMass = 20.0f;
+    static const float kWheelHalfWidth = 0.22f;
+    static const float kWheelMountZ = 0.0f;
+    static const float kSuspensionRestLength = 0.42f;
+    static const float kSuspensionTravel = 0.55f;
+    static const float kTireForceHeight = 0.50f;
+    static const float kBaseLateralFriction = 3.4f;
+    static const float kBaseRollingFriction = 3.8f;
     static const float kGridGap = 16.0f;
     static const osg::Vec2 kStartPosition(1908.6024632831025f, -1844.1873402258923f);
 
@@ -92,53 +98,68 @@ namespace racing
 
     struct RacingGame::VehiclePhysics
     {
+        struct Wheel
+        {
+            osg::Vec3 mount; bool front, grounded, hasJoint;
+            std::string jointName, groundName; float builtGrip;
+            Wheel() : front(false), grounded(false), hasJoint(false), builtGrip(-1.0f) {}
+        };
         PhysicsEngine* engine;
-        std::string joints[4];
-        osg::Vec3 offsets[4];
+        RigidBodyBase* chassisBody;
+        Wheel wheels[4];
         float steeringCurrent;
-        VehiclePhysics() : engine(NULL), steeringCurrent(0.0f) {}
+        VehiclePhysics() : engine(NULL), chassisBody(NULL), steeringCurrent(0.0f) {}
+
+        /** Frame B of a tire joint in chassis local space: x-axis is the suspension axis (up into
+            the chassis), z-axis is the wheel axle (left), y-axis is forward; steering rotates it
+            around the up axis. The translation is the wheel mount (top of the suspension). */
+        static osg::Matrix makeWheelFrame(const osg::Vec3& mount, float steerAngle)
+        {
+            osg::Matrix base(0.0f, 0.0f, 1.0f, 0.0f,
+                             1.0f, 0.0f, 0.0f, 0.0f,
+                             0.0f, 1.0f, 0.0f, 0.0f,
+                             0.0f, 0.0f, 0.0f, 1.0f);
+            return base * osg::Matrix::rotate(steerAngle, osg::Z_AXIS) * osg::Matrix::translate(mount);
+        }
+
+        PhysicsEngine::TireJointSetting makeTireSetting(float grip, float brakeForce) const
+        {
+            PhysicsEngine::TireJointSetting ts;
+            ts.radius = kWheelRadius; ts.halfWidth = kWheelHalfWidth;
+            ts.maxSuspensionLength = kSuspensionTravel; ts.restLength = kSuspensionRestLength;
+            ts.suspensionHertz = 2.5f; ts.suspensionDampingRatio = 0.9f; ts.bumpDampingRatio = 0.25f;
+            ts.maxSuspensionForce = 6.0f * kChassisMass * 9.8f;
+            ts.bumpStopHertz = 6.0f; ts.bumpStopDampingRatio = 1.0f;
+            ts.lateralFriction = kBaseLateralFriction * grip;
+            ts.rollingFriction = kBaseRollingFriction * grip;
+            ts.rollingResistance = 0.03f;
+            ts.brakeForce = brakeForce;
+            ts.tireForceHeight = kTireForceHeight;
+            return ts;
+        }
 
         void create(PhysicsEngine* pe, const osg::Matrix& start, float halfLength)
         {
-            engine = pe; steeringCurrent = 0.0f;
-            float hx = halfLength; (void)hx;
-
+            engine = pe; chassisBody = NULL; steeringCurrent = 0.0f;
             PhysicsEngine::BodySetting bs;
-            bs.allowSleep = false; bs.linearDamping = 0.02f; bs.angularDamping = 2.0f;
-            bs.lockAngularX = true; bs.lockAngularY = true;  // keep the chassis from rolling or pitching into the ground
-            bs.lockAngularZ = false;
-            RigidBodyBase* chassis = pe->createBody("chassis", bs, start);
+            bs.allowSleep = false; bs.linearDamping = 0.02f; bs.angularDamping = 0.25f;
+            chassisBody = pe->createBody("chassis", bs, start);
             PhysicsEngine::ShapeSetting csChassis; csChassis.friction = 0.2f; csChassis.restitution = 0.0f;
-            pe->addShapeToBody(chassis, pe->createPhysicsBox(osg::Vec3(hx, kChassisHalfW, kChassisHalfH)),
+            pe->addShapeToBody(chassisBody, pe->createPhysicsBox(osg::Vec3(halfLength, kChassisHalfW, kChassisHalfH)),
                                kChassisMass, &csChassis);
+            // Lower the center of mass for stability; combined with tireForceHeight it keeps the car
+            // from rolling over under high lateral / braking loads
+            pe->setMassCenter("chassis", osg::Vec3(0.0f, 0.0f, -0.28f));
 
-            osg::Matrix basis(0,0,1,0, 1,0,0,0, 0,1,0,0, 0,0,0,1);
-            struct W { float x, y; bool front; };
-            W wheels[4] = { { kAxleFrontX, kTrackHalfY, true }, { kAxleFrontX, -kTrackHalfY, true },
-                            { kAxleRearX, kTrackHalfY, false }, { kAxleRearX, -kTrackHalfY, false } };
+            static const float wheelX[4] = { kAxleFrontX, kAxleFrontX, kAxleRearX, kAxleRearX };
+            static const float wheelY[4] = { kTrackHalfY, -kTrackHalfY, kTrackHalfY, -kTrackHalfY };
+            static const bool front[4] = { true, true, false, false };
             for (int i = 0; i < 4; ++i)
             {
-                std::string wn = "wheel" + std::to_string(i);
-                offsets[i].set(wheels[i].x, wheels[i].y, kWheelRadius - kChassisCenterZ);
-                osg::Matrix wm = osg::Matrix::translate(offsets[i]) * start;
-                PhysicsEngine::ShapeSetting ws; ws.friction = 4.0f; ws.collisionGroup = 1;
-                PhysicsEngine::BodySetting wbs; wbs.allowSleep = false; wbs.allowFastRotation = true;
-                wbs.angularDamping = 0.0f;
-                RigidBodyBase* wb = pe->createBody(wn, wbs, wm);
-                pe->addShapeToBody(wb, pe->createPhysicsSphere(kWheelRadius), kWheelMass, &ws);
-
-                PhysicsEngine::ConstraintSetting cs;
-                cs.enableSpring = true; cs.hertz = 5.0f; cs.dampingRatio = 1.0f;
-                cs.enableLimit = true; cs.lowerLimit = -0.50f; cs.upperLimit = 0.50f;
-                cs.enableMotor = false; cs.motorSpeed = 0.0f; cs.maxMotorTorque = 0.0f;
-                cs.enableSteering = false; cs.steeringHertz = 8.0f; cs.steeringDampingRatio = 0.8f;
-                cs.enableSteeringLimit = false; cs.collideConnected = false;
-                osg::Matrix fA = basis * osg::Matrix::translate(offsets[i]);
-                osg::Matrix fB = basis;
-                joints[i] = wn + "_joint";
-                ConstraintBase* c = pe->createConstraint(chassis, fA, pe->getRigidBody(wn), fB,
-                                                         PhysicsEngine::CONSTRAINT_WHEEL, &cs);
-                if (c) pe->addConstraint(joints[i], c, true);
+                Wheel& w = wheels[i];
+                w.front = front[i]; w.grounded = false; w.hasJoint = false; w.builtGrip = -1.0f;
+                w.groundName.clear(); w.jointName = "tire" + std::to_string(i);
+                w.mount.set(wheelX[i], wheelY[i], kWheelMountZ);
             }
         }
 
@@ -161,62 +182,129 @@ namespace racing
             return v * forward();
         }
 
+        /** Update wheel casts and tire joints for the current chassis pose. The tire joints solve
+            suspension and tire forces themselves during PhysicsEngine::advance(). */
+        int updateWheels(float grip, float brakeForce, const osg::Matrix& cm, const osg::Vec3& up)
+        {
+            PhysicsEngine::QueryFilter filter; filter.excludeNames.insert("chassis");
+            const float lift = 0.5f * kWheelRadius;
+            const float travel = lift + kWheelRadius + kSuspensionTravel + 0.15f;
+            int groundedCount = 0;
+            for (int i = 0; i < 4; ++i)
+            {
+                Wheel& w = wheels[i];
+                osg::Vec3 mountWorld = w.mount * cm;
+                osg::Vec3 origin = mountWorld + up * lift;
+                PhysicsEngine::RaycastHit hit;
+                bool hitOk = engine->raycast(origin, origin - up * travel, hit, filter, true);
+                osg::Vec3 n = hit.normal; if (n.normalize() < 1e-5f) n = up;
+                if (hitOk && n * up > 0.25f)  // reject walls and faces steeper than ~75 degrees
+                {
+                    w.grounded = true; groundedCount++;
+                    std::string gName = hit.name.empty() ? "ground" : hit.name;
+                    RigidBodyBase* groundBody = engine->getRigidBody(gName);
+                    if (!groundBody) groundBody = engine->getRigidBody("ground");
+                    bool needRebuild = !w.hasJoint || w.groundName != gName ||
+                                       std::fabs(w.builtGrip - grip) > 0.015f;
+                    if (needRebuild)
+                    {
+                        PhysicsEngine::TireJointSetting ts = makeTireSetting(grip, brakeForce);
+                        if (w.hasJoint)
+                        {
+                            engine->getTireJointImpulses(w.jointName, ts.suspensionImpulse, ts.stopImpulse,
+                                                         ts.lateralImpulse, ts.rollingImpulse);
+                            engine->removeConstraint(w.jointName); w.hasJoint = false;
+                        }
+                        osg::Matrix fb = makeWheelFrame(w.mount, w.front ? steeringCurrent : 0.0f);
+                        ConstraintBase* c = engine->createTireJoint(
+                            groundBody, hit.position, n, chassisBody, fb, ts);
+                        if (c) { engine->addConstraint(w.jointName, c, false); w.hasJoint = true; }
+                        w.groundName = gName; w.builtGrip = grip;
+                    }
+                    else
+                    {
+                        engine->updateTireJointContact(w.jointName, hit.position, n);
+                        if (w.front)
+                            engine->setTireJointFrame(w.jointName,
+                                makeWheelFrame(w.mount, steeringCurrent));
+                        engine->setTireJointBrakeForce(w.jointName, brakeForce);
+                    }
+                }
+                else
+                {
+                    w.grounded = false;
+                    if (w.hasJoint) { engine->removeConstraint(w.jointName); w.hasJoint = false; }
+                }
+            }
+            return groundedCount;
+        }
+
         void applyInput(float throttle, float brake, float steer, float dt, float maxSpeed,
                         float accelMult, float grip, bool ersBoost, bool offTrack, bool frozen)
         {
-            if (!engine) return;
+            if (!engine || !chassisBody) return;
             osg::Vec3 center = engine->getCenterOfMass("chassis");
+            osg::Matrix cm = transform();
             osg::Vec3 fwd = forward();
-            osg::Vec3 vel = velocity(); vel.z() = 0.0f;
-            float speed = vel * fwd;
+            osg::Vec3 vel = velocity();
+            osg::Vec3 horizVel(vel.x(), vel.y(), 0.0f);
+            float speed = horizVel * fwd;
             float absSpeed = std::fabs(speed);
+            osg::Vec3 up = cm.getRotate() * osg::Vec3(0.0f, 0.0f, 1.0f); up.normalize();
 
+            // Steering angle: limit it at speed so the front tires stay inside the grip circle
+            const float maxSteerAngle = 0.52f;
+            const float wheelbase = kAxleFrontX - kAxleRearX;
+            float speed2 = speed * speed;
+            float lateralLimit = kBaseLateralFriction * std::max(0.3f, grip) * (9.8f + 0.0003f * speed2);
+            float steerLimit = maxSteerAngle;
+            if (speed2 > 1.0f && speed2 * std::tan(maxSteerAngle) > wheelbase * lateralLimit)
+                steerLimit = std::atan(wheelbase * lateralLimit / speed2);
+            float targetSteer = -steer * steerLimit;
+            float maxTurn = 4.5f * dt;
+            steeringCurrent += std::max(-maxTurn, std::min(maxTurn, targetSteer - steeringCurrent));
+            if (std::fabs(steeringCurrent) < 1e-4f) steeringCurrent = 0.0f;
+
+            float brakeForce = 0.0f; bool reversing = false;
+            if (!frozen && brake > 0.02f)
+            {
+                if (speed > 0.5f)
+                {
+                    float decel = 42.0f * brake * std::max(0.5f, grip);
+                    brakeForce = kChassisMass * decel / 4.0f;
+                }
+                else reversing = true;
+            }
+
+            int groundedCount = updateWheels(grip, brakeForce, cm, up);
             if (frozen)
             {
                 // Hold the car on the grid while waiting for the lights
-                float k = std::min(1.0f, (float)dt * 12.0f);
-                engine->applyImpulse("chassis", center, -vel * (kChassisMass * k), true, true);
+                engine->setVelocity("chassis", osg::Vec3(0.0f, 0.0f, 0.0f), true);
                 engine->setVelocity("chassis", osg::Vec3(0.0f, 0.0f, 0.0f), false);
                 return;
             }
 
-            // Arcade steering: drive the yaw rate directly (the wheels handle suspension only)
-            float speedRatio = std::min(1.0f, absSpeed / std::max(1.0f, maxSpeed));
-            float yawRate = -steer * (1.4f - 0.85f * speedRatio);
-            if (speed < -0.5f) yawRate = -yawRate;
-            engine->setVelocity("chassis", osg::Vec3(0.0f, 0.0f, yawRate), false);
-
-            // Lateral grip: damp sideways sliding relative to the current heading
-            osg::Vec3 right = fwd ^ osg::Vec3(0.0f, 0.0f, 1.0f); right.normalize();
-            if (absSpeed > 0.5f)
+            // Engine / reverse forces are applied to the chassis; the tire joints convert them
+            // into traction through their rolling friction constraints
+            if (groundedCount > 0)
             {
-                float lateral = vel * right;
-                float gripK = std::min(1.0f, (float)dt * 8.0f) * (offTrack ? 0.45f : 1.0f);
-                engine->applyImpulse("chassis", center, right * (-lateral * kChassisMass * gripK), true, true);
-            }
-
-            // Engine assist force (main acceleration) applied at center of mass
-            if (throttle > 0.02f && speed >= -0.5f)
-            {
-                if (speed < maxSpeed)
+                if (throttle > 0.02f && speed >= -0.5f)
                 {
-                    float boost = ersBoost ? 1.30f : 1.0f;
-                    float accelRate = 43.0f * accelMult * grip * boost *
-                                      std::pow(std::max(0.04f, 1.0f - std::max(0.0f, speed) / std::max(1.0f, maxSpeed)), 0.48f);
-                    engine->applyImpulse("chassis", center, fwd * (kChassisMass * accelRate * dt), true, true);
+                    if (speed < maxSpeed)
+                    {
+                        float boost = ersBoost ? 1.30f : 1.0f;
+                        float accelRate = 33.0f * accelMult * grip * boost *
+                                          std::pow(std::max(0.04f, 1.0f - std::max(0.0f, speed) /
+                                                            std::max(1.0f, maxSpeed)), 0.48f);
+                        engine->applyImpulse("chassis", center,
+                                             fwd * (kChassisMass * accelRate * dt), true, true);
+                    }
                 }
-            }
-            else if (brake > 0.02f)
-            {
-                if (speed > 0.5f)
+                else if (reversing && speed > -30.0f)
                 {
-                    float decel = 42.0f * brake * std::max(0.4f, grip);
-                    float dv = std::min(speed, decel * dt);
-                    engine->applyImpulse("chassis", center, -fwd * (kChassisMass * dv), true, true);
-                }
-                else if (speed > -30.0f)
-                {
-                    engine->applyImpulse("chassis", center, -fwd * (kChassisMass * 16.0f * dt), true, true);
+                    engine->applyImpulse("chassis", center,
+                                         -fwd * (kChassisMass * 14.0f * dt), true, true);
                 }
             }
 
@@ -225,14 +313,16 @@ namespace racing
             if (absSpeed > 1.0f)
             {
                 float decel = dragCoef * absSpeed * absSpeed;
-                osg::Vec3 dir = vel; dir.normalize();
-                engine->applyImpulse("chassis", center, -dir * (kChassisMass * std::min(decel, 40.0f) * dt), true, true);
+                osg::Vec3 dir = horizVel; dir.normalize();
+                engine->applyImpulse("chassis", center,
+                                     -dir * (kChassisMass * std::min(decel, 40.0f) * dt), true, true);
             }
             // Downforce: adds vertical load and keeps the suspension settled
             if (absSpeed > 5.0f)
             {
                 float down = 0.0003f * absSpeed * absSpeed;
-                engine->applyImpulse("chassis", center, osg::Vec3(0.0f, 0.0f, -kChassisMass * down * dt), true, true);
+                engine->applyImpulse("chassis", center,
+                                     osg::Vec3(0.0f, 0.0f, -kChassisMass * down * dt), true, true);
             }
         }
     };

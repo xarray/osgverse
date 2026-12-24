@@ -3,8 +3,8 @@
 
 #include "math_internal.h"
 
-#include "box3d/collision.h"
-#include "box3d/constants.h"
+#include "collision.h"
+#include "constants.h"
 
 b3PlaneSolverResult b3SolvePlanes( b3Vec3 targetDelta, b3CollisionPlane* planes, int count )
 {

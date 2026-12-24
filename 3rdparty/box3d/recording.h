@@ -3,11 +3,12 @@
 
 #pragma once
 
+#include "container.h"
 #include "core.h"
 
-#include "box3d/id.h"
-#include "box3d/math_functions.h"
-#include "box3d/types.h"
+#include "id.h"
+#include "math_functions.h"
+#include "types.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -46,14 +47,12 @@ typedef struct b3World b3World;
 #define B3_REC_MAGIC 0x43523342u
 
 // Major recording version is bumped when writers change.
-// Major version 3 added shape names
-#define B3_REC_VERSION_MAJOR 3
+#define B3_REC_VERSION_MAJOR 9 // buoyancy
 
 // Minor tracks op-stream additions that keep the 48 byte header shape.
-// Minor version 2 added the QueryTag op and the interned query-tag table at the tail of the registry block.
-#define B3_REC_VERSION_MINOR 2
+#define B3_REC_VERSION_MINOR 11 // maxSpringTorque
 
-// File header, fixed 48 bytes, little-endian. Contains the registry locator so the player
+// File header, fixed 48 bytes. Contains the registry locator so the player
 // can load geometry before replaying any ops.
 typedef struct b3RecHeader
 {
@@ -72,7 +71,7 @@ typedef struct b3RecHeader
 	uint64_t registryByteCount; // size of the registry block
 } b3RecHeader;
 
-//_Static_assert( sizeof( b3RecHeader ) == 48, "recording header must be 48 bytes" );
+_Static_assert( sizeof( b3RecHeader ) == 48, "recording header must be 48 bytes" );
 
 // Growable append-only byte buffer. Doubles on demand. countOnly mode tallies size without
 // allocating, used to size a buffer cheaply before a second filling pass.
@@ -106,24 +105,29 @@ typedef struct b3GeometryEntry
 	int hashNext;
 } b3GeometryEntry;
 
+b3DeclareArray( b3GeometryEntry );
+
 // Growable array of geometry entries. Ids are array indices, so the array is serialized in order.
 // dedupMap maps content hash to entry id for O(1) dedup; it is opaque here and owned by recording.c.
 typedef struct b3GeometryRegistry
 {
-	b3GeometryEntry* entries;
-	int count;
-	int capacity;
+	b3Array( b3GeometryEntry ) entries;
 	void* dedupMap;
 } b3GeometryRegistry;
+
+// Limit the maximum query name length to make recording simpler. Query names longer than this
+// probably indicate a bug in user code.
+#define B3_MAX_QUERY_NAME_LENGTH 64
 
 // Query tag from b3QueryFilter.
 // Stored once per key in the trailing block so a tagged query carries only the 8 byte key on the wire.
 // Shared by the recorder (accumulate) and the player (load).
 typedef struct b3RecTag
 {
-	uint64_t key;				   // hash of (id, name)
-	uint64_t id;				   // entity/actor id
-	char name[B3_BODY_NAME_LENGTH + 1]; // query label
+	// hash of (id, queryName)
+	uint64_t key;
+	uint64_t id;
+	char queryName[B3_MAX_QUERY_NAME_LENGTH + 1];
 } b3RecTag;
 
 // User-owned recording buffer. The world appends into it while active; the host saves and
@@ -172,9 +176,7 @@ typedef uint32_t b3RecCType_GEOMID;
 typedef b3Filter b3RecCType_FILTER;
 typedef b3SurfaceMaterial b3RecCType_MATERIAL;
 typedef b3MassData b3RecCType_MASSDATA;
-typedef b3MotionLocks b3RecCType_LOCKS;
-typedef const char* b3RecCType_BODYSTR;
-typedef const char* b3RecCType_SHAPESTR;
+typedef const char* b3RecCType_STR;
 typedef b3WorldId b3RecCType_WORLDID;
 typedef b3BodyId b3RecCType_BODYID;
 typedef b3ShapeId b3RecCType_SHAPEID;
@@ -183,6 +185,7 @@ typedef b3BodyDef b3RecCType_BODYDEF;
 typedef b3ShapeDef b3RecCType_SHAPEDEF;
 typedef b3ExplosionDef b3RecCType_EXPLOSIONDEF;
 typedef b3ParallelJointDef b3RecCType_PARALLELJOINTDEF;
+typedef b3MotionLockJointDef b3RecCType_MOTIONLOCKJOINTDEF;
 typedef b3DistanceJointDef b3RecCType_DISTANCEJOINTDEF;
 typedef b3FilterJointDef b3RecCType_FILTERJOINTDEF;
 typedef b3MotorJointDef b3RecCType_MOTORJOINTDEF;
@@ -191,6 +194,9 @@ typedef b3RevoluteJointDef b3RecCType_REVOLUTEJOINTDEF;
 typedef b3SphericalJointDef b3RecCType_SPHERICALJOINTDEF;
 typedef b3WeldJointDef b3RecCType_WELDJOINTDEF;
 typedef b3WheelJointDef b3RecCType_WHEELJOINTDEF;
+typedef b3MoverJointDef b3RecCType_MOVERJOINTDEF;
+typedef b3PogoJointDef b3RecCType_POGOJOINTDEF;
+typedef b3TireJointDef b3RecCType_TIREJOINTDEF;
 
 // Codegen pass 1a: arg structs. Generated here so call sites (body.c, shape.c, etc.) can see them.
 #define ARG( TAG, field ) b3RecCType_##TAG field;
@@ -248,13 +254,11 @@ void b3RecW_GEOMID( b3RecBuffer* buf, uint32_t v );
 void b3RecW_FILTER( b3RecBuffer* buf, b3Filter v );
 void b3RecW_MATERIAL( b3RecBuffer* buf, b3SurfaceMaterial v );
 void b3RecW_MASSDATA( b3RecBuffer* buf, b3MassData v );
-void b3RecW_LOCKS( b3RecBuffer* buf, b3MotionLocks v );
-void b3RecW_BODYSTR( b3RecBuffer* buf, const char* s );
-void b3RecW_SHAPESTR( b3RecBuffer* buf, const char* s );
 void b3RecW_EXPLOSIONDEF( b3RecBuffer* buf, b3ExplosionDef v );
 void b3RecW_BODYDEF( b3RecBuffer* buf, b3BodyDef v );
 void b3RecW_SHAPEDEF( b3RecBuffer* buf, b3ShapeDef v );
 void b3RecW_PARALLELJOINTDEF( b3RecBuffer* buf, b3ParallelJointDef v );
+void b3RecW_MOTIONLOCKJOINTDEF( b3RecBuffer* buf, b3MotionLockJointDef v );
 void b3RecW_DISTANCEJOINTDEF( b3RecBuffer* buf, b3DistanceJointDef v );
 void b3RecW_FILTERJOINTDEF( b3RecBuffer* buf, b3FilterJointDef v );
 void b3RecW_MOTORJOINTDEF( b3RecBuffer* buf, b3MotorJointDef v );
@@ -263,6 +267,9 @@ void b3RecW_REVOLUTEJOINTDEF( b3RecBuffer* buf, b3RevoluteJointDef v );
 void b3RecW_SPHERICALJOINTDEF( b3RecBuffer* buf, b3SphericalJointDef v );
 void b3RecW_WELDJOINTDEF( b3RecBuffer* buf, b3WeldJointDef v );
 void b3RecW_WHEELJOINTDEF( b3RecBuffer* buf, b3WheelJointDef v );
+void b3RecW_MOVERJOINTDEF( b3RecBuffer* buf, b3MoverJointDef v );
+void b3RecW_POGOJOINTDEF( b3RecBuffer* buf, b3PogoJointDef v );
+void b3RecW_TIREJOINTDEF( b3RecBuffer* buf, b3TireJointDef v );
 
 // Record framing
 void b3RecBeginRecord( b3Recording* rec, uint8_t opcode );
@@ -348,11 +355,11 @@ float b3RecCastTrampoline( b3ShapeId id, b3Pos point, b3Vec3 normal, float fract
 bool b3RecPlaneTrampoline( b3ShapeId id, const b3PlaneResult* planes, int planeCount, void* ctx );
 
 // Geometry registry
-uint32_t b3InternGeometry( b3GeometryRegistry* reg, b3GeometryKind kind, uint64_t contentHash, uint8_t* bytes, int byteCount );
+uint32_t b3InternGeometry( b3GeometryRegistry* reg, b3GeometryKind kind, uint64_t contentHash, const uint8_t* bytes, int byteCount );
 // Append an entry unconditionally and return its id, which equals its array index. Unlike
 // b3InternGeometry it never deduplicates, so the keyframe seed can mirror slots 1:1 even when an
 // already-recorded file carries byte-identical duplicate slots (a hash collision wrote them apart).
-uint32_t b3AppendGeometry( b3GeometryRegistry* reg, b3GeometryKind kind, uint64_t contentHash, uint8_t* bytes, int byteCount );
+uint32_t b3AppendGeometry( b3GeometryRegistry* reg, b3GeometryKind kind, uint64_t contentHash, const uint8_t* bytes, int byteCount );
 void b3FreeRegistry( b3GeometryRegistry* reg );
 void b3RecWriteRegistry( b3Recording* rec );
 
@@ -361,17 +368,13 @@ void b3RecWriteRegistry( b3Recording* rec );
 uint64_t b3HashQueryTag( uint64_t id, const char* name );
 
 // Record a key->(id, name) mapping once, deduped by key (a repeated key keeps its first id/name).
-// The name is clamped to B3_BODY_NAME_LENGTH.
 void b3RecInternTag( b3Recording* rec, uint64_t key, uint64_t id, const char* name );
 
 // Intern each large geometry kind and return a stable u32 id for use in create ops.
-// Caller does NOT free bytes; b3InternGeometry takes ownership (frees on duplicate).
 uint32_t b3RecInternHull( b3Recording* rec, const b3HullData* hull );
 uint32_t b3RecInternMesh( b3Recording* rec, const b3MeshData* mesh );
 uint32_t b3RecInternHeightField( b3Recording* rec, const b3HeightFieldData* hf );
 uint32_t b3RecInternCompound( b3Recording* rec, const b3CompoundData* compound );
-
-uint64_t b3Hash64Blob( const uint8_t* bytes, int n );
 
 // Lifecycle engine-side hooks
 void b3StartRecordingIntoBuffer( b3World* world, b3Recording* recording );

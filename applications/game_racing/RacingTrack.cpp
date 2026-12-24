@@ -160,15 +160,16 @@ namespace racing
         osg::Vec3 center3((xmin + xmax) * 0.5f, (ymin3 + ymax3) * 0.5f, (zmin3 + zmax3) * 0.5f);
         float modelHoriz = std::max(xmax - xmin, zmax3 - zmin3);
         float scale = kTrackLengthMeters / modelHoriz;
-        float maxY3 = scale * (ymax3 - center3.y());
 
         // Three.js setup: root.position = -center; rotation.y = -PI/2; scale = 6940 / horizontalSize;
-        // then position.y -= box.max.y
+        // then position.y -= box.max.y. Three.js composes column-vector transforms as T * R * S, so the
+        // center is subtracted AFTER scaling/rotation: p_world = R * S * p - center, and the final
+        // vertical offset is -scale * ymax (the center y cancels out).
         osg::Matrix cv(1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,0,1);      // Three -> OSG
         osg::Matrix cvInv(1,0,0,0, 0,0,-1,0, 0,1,0,0, 0,0,0,1);   // OSG -> Three
         osg::Matrix rotY(0,0,1,0, 0,1,0,0, -1,0,0,0, 0,0,0,1);   // Three row-vector rotateY(-90 deg)
-        osg::Matrix a = osg::Matrix::translate(-center3) * rotY *
-                        osg::Matrix::scale(scale, scale, scale) * osg::Matrix::translate(0.0f, -maxY3, 0.0f);
+        osg::Matrix a = osg::Matrix::scale(scale, scale, scale) * rotY *
+                        osg::Matrix::translate(-center3.x(), -scale * ymax3, -center3.z());
         return cvInv * a * cv;
     }
 

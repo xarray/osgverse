@@ -57,6 +57,20 @@ public:
     virtual void setWheelMotor(const std::string& name, float spinSpeed, float maxTorque, bool enabled = true);
     virtual float getWheelSpinSpeed(const std::string& name);
     virtual float getWheelSteeringAngle(const std::string& name);
+    virtual ConstraintBase* createTireJoint(RigidBodyBase* groundBody, const osg::Vec3& contactPoint,
+                                            const osg::Vec3& normal, RigidBodyBase* chassisBody,
+                                            const osg::Matrix& frameB, const TireJointSetting& setting);
+    virtual void updateTireJointContact(const std::string& name, const osg::Vec3& contactPoint,
+                                        const osg::Vec3& normal);
+    virtual void setTireJointFrame(const std::string& name, const osg::Matrix& frameB);
+    virtual void setTireJointBrakeForce(const std::string& name, float force);
+    virtual float getTireJointSuspensionLength(const std::string& name);
+    virtual float getTireJointNormalForce(const std::string& name);
+    virtual float getTireJointLateralForce(const std::string& name);
+    virtual float getTireJointRollingForce(const std::string& name);
+    virtual bool isTireJointSaturated(const std::string& name);
+    virtual void getTireJointImpulses(const std::string& name, float& suspensionImpulse,
+                                      float& stopImpulse, float& lateralImpulse, float& rollingImpulse);
 
     // Applying force functions
     virtual void applyImpulse(const std::string& name, const osg::Vec3& point,
@@ -1296,6 +1310,41 @@ float BulletPhysicsEngine::getWheelSpinSpeed(const std::string&)
 
 float BulletPhysicsEngine::getWheelSteeringAngle(const std::string&)
 { return 0.0f; }
+
+ConstraintBase* BulletPhysicsEngine::createTireJoint(RigidBodyBase*, const osg::Vec3&, const osg::Vec3&,
+                                                     RigidBodyBase*, const osg::Matrix&, const TireJointSetting&)
+{
+    btHelpers::warnUnsupported("tire joints");
+    return NULL;
+}
+
+void BulletPhysicsEngine::updateTireJointContact(const std::string&, const osg::Vec3&, const osg::Vec3&)
+{ btHelpers::warnUnsupported("tire joint contact updates"); }
+
+void BulletPhysicsEngine::setTireJointFrame(const std::string&, const osg::Matrix&)
+{ btHelpers::warnUnsupported("tire joint frame updates"); }
+
+void BulletPhysicsEngine::setTireJointBrakeForce(const std::string&, float)
+{ btHelpers::warnUnsupported("tire joint brakes"); }
+
+float BulletPhysicsEngine::getTireJointSuspensionLength(const std::string&)
+{ return 0.0f; }
+
+float BulletPhysicsEngine::getTireJointNormalForce(const std::string&)
+{ return 0.0f; }
+
+float BulletPhysicsEngine::getTireJointLateralForce(const std::string&)
+{ return 0.0f; }
+
+float BulletPhysicsEngine::getTireJointRollingForce(const std::string&)
+{ return 0.0f; }
+
+bool BulletPhysicsEngine::isTireJointSaturated(const std::string&)
+{ return false; }
+
+void BulletPhysicsEngine::getTireJointImpulses(const std::string&, float& suspensionImpulse, float& stopImpulse,
+                                               float& lateralImpulse, float& rollingImpulse)
+{ suspensionImpulse = stopImpulse = lateralImpulse = rollingImpulse = 0.0f; }
 
 /// ReaderWriterBullet ///
 class ReaderWriterBullet : public osgDB::ReaderWriter

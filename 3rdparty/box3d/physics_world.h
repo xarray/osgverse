@@ -9,8 +9,9 @@
 #include "broad_phase.h"
 #include "constraint_graph.h"
 #include "id_pool.h"
+#include "name_cache.h"
 
-#include "box3d/types.h"
+#include "types.h"
 
 #define B3_DEBUG_POINT_CAPACITY 64
 #define B3_DEBUG_LINE_CAPACITY 64
@@ -32,6 +33,7 @@ b3DeclareArray( b3SolverSet );
 b3DeclareArray( b3Joint );
 b3DeclareArray( b3Contact );
 b3DeclareArray( b3Island );
+b3DeclareArray( b3AABB );
 b3DeclareArray( b3Shape );
 b3DeclareArray( b3Sensor );
 b3DeclareArray( b3SensorTaskContext );
@@ -75,6 +77,9 @@ typedef struct b3TaskContext
 	// Collect per thread sensor continuous hit events.
 	b3Array( b3SensorHit ) sensorHits;
 
+	// Broad-phase pairs.
+	b3Array( uint64_t ) pairKeys;
+
 	// These bits align with the b3ConstraintGraph::contactBlocks and signal a change in contact status
 	b3BitSet contactStateBitSet;
 
@@ -86,10 +91,6 @@ typedef struct b3TaskContext
 
 	// Fast-path flag: true when this worker set at least one bit in hitEventBitSet this step.
 	bool hasHitEvents;
-
-	// Used to track bodies with shapes that have enlarged AABBs. This avoids having a bit array
-	// that is very large when there are many static shapes.
-	b3BitSet enlargedSimBitSet;
 
 	// Used to put islands to sleep
 	b3BitSet awakeIslandBitSet;
@@ -114,7 +115,7 @@ typedef struct b3TaskContext
 	b3DebugLine lines[B3_DEBUG_LINE_CAPACITY];
 	int lineCount;
 
-	int manifoldCounts[B3_CONTACT_MANIFOLD_COUNT_BUCKETS];
+	int manifoldCounts[B3_MAX_MANIFOLDS];
 	// Prevent false sharing
 	char cacheLine[64];
 } b3TaskContext;
@@ -130,7 +131,7 @@ typedef struct b3World
 	b3ConstraintGraph constraintGraph;
 
 	// Manifold allocators have one allocator for each manifold count.
-	b3Array( b3BlockAllocator ) manifoldAllocators;
+	b3BlockAllocator manifoldAllocators[B3_MAX_MANIFOLDS];
 	b3Mutex* manifoldAllocatorMutex;
 
 	// The body id pool is used to allocate and recycle body ids. Body ids
@@ -146,10 +147,12 @@ typedef struct b3World
 	// Provides free list for solver sets.
 	b3IdPool solverSetIdPool;
 
-	// Solvers sets allow sims to be stored in contiguous arrays. The first
-	// set is all static sims. The second set is active sims. The third set is disabled
-	// sims. The remaining sets are sleeping islands.
-	b3Array( b3SolverSet ) solverSets;
+	// Solvers sets allow body sims to be stored in contiguous arrays. The first holds static bodies. The second set
+	// holds disabled bodies. The third holds awake bodies. A growable array holds the sleeping islands.
+	// This is split up so that the static set can be accessed without being remapped during a static query while
+	// the physics step is concurrently putting an island to sleep (race condition).
+	b3SolverSet fixedSets[b3_firstSleepingSet];
+	b3Array( b3SolverSet ) sleepingSets;
 
 	// Used to create stable ids for joints
 	b3IdPool jointIdPool;
@@ -176,10 +179,20 @@ typedef struct b3World
 	// These are sparse arrays that point into the pools above
 	b3Array( b3Shape ) shapes;
 
+	// This follows the shape array and is split out for the hot path in the narrow phase.
+	b3Array( b3AABB ) fatAABBs;
+
+	// Compound shapes are static only, so only the broad-phase static pass can meet one. This
+	// lets a world without compounds skip the shape type read in the pair batch.
+	int compoundShapeCount;
+
 	// Reference counted store of shared hull data keyed by content. Shapes hold a
-	// pointer to the owned copy here. Opaque to avoid leaking the verstable map
+	// pointer to the hull stored in the db. Type erased to avoid leaking the verstable map
 	// type into this header.
 	void* hullDatabase;
+
+	// Name cache for shape and body names. This works with recording.
+	b3NameCache names;
 
 	// This is a dense array of sensor data.
 	b3Array( b3Sensor ) sensors;
@@ -224,7 +237,10 @@ typedef struct b3World
 	b3Vec3 gravity;
 	float hitEventThreshold;
 	float restitutionThreshold;
+	int restitutionIterations;
+	bool enableRestitutionPropagation;
 	float maxLinearSpeed;
+	float isotropicInertiaTolerance;
 	float contactSpeed;
 	float contactHertz;
 	float contactDampingRatio;
@@ -238,7 +254,7 @@ typedef struct b3World
 	b3Profile profile;
 	int satCallCount;
 	int satCacheHitCount;
-	int manifoldCounts[B3_CONTACT_MANIFOLD_COUNT_BUCKETS];
+	int manifoldCounts[B3_MAX_MANIFOLDS];
 
 	b3Capacity maxCapacity;
 
@@ -249,23 +265,26 @@ typedef struct b3World
 	void* customFilterContext;
 
 	int workerCount;
+	int simdWidth;
 	b3EnqueueTaskCallback* enqueueTaskFcn;
 	b3FinishTaskCallback* finishTaskFcn;
 	void* userTaskContext;
-	void* userTreeTask;
+	struct b3StepContext* stepContext;
 
 	struct b3Scheduler* scheduler;
+	bool useScheduler;
 
 	void* userData;
+
+	// Non-NULL while a recording session is active. Set by b3World_StartRecording,
+	// cleared by b3World_StopRecording. Hooks in mutators check this before writing.
+	struct b3Recording* recording;
 
 	// latest inverse sub-step
 	float inv_h;
 
 	// latest inverse full-step
 	float inv_dt;
-
-	int activeTaskCount;
-	int taskCount;
 
 	uint16_t worldId;
 
@@ -274,22 +293,41 @@ typedef struct b3World
 	// This indicates there is a world write operation in progress. This is for debugging and
 	// not a real mutex. This should have minimal performance impact.
 	bool locked;
-
-	// Non-NULL while a recording session is active. Set by b3World_StartRecording,
-	// cleared by b3World_StopRecording. Hooks in mutators check this before writing.
-	struct b3Recording* recording;
-
 	bool enableWarmStarting;
 	bool enableContinuous;
 	bool enableSpeculative;
 	bool inUse;
 } b3World;
 
+static inline b3SolverSet* b3GetSolverSet( b3World* world, int setIndex )
+{
+	if ( setIndex < b3_firstSleepingSet )
+	{
+		B3_ASSERT( 0 <= setIndex );
+		return world->fixedSets + setIndex;
+	}
+
+	return b3Array_Get( world->sleepingSets, setIndex - b3_firstSleepingSet );
+}
+
+static inline b3SolverSet* b3GetFixedSolverSet( b3World* world, int setIndex )
+{
+	B3_ASSERT( 0 <= setIndex && setIndex < b3_firstSleepingSet );
+	return world->fixedSets + setIndex;
+}
+
+static inline int b3GetSolverSetCount( const b3World* world )
+{
+	return b3_firstSleepingSet + world->sleepingSets.count;
+}
+
 b3World* b3GetUnlockedWorldFromId( b3WorldId id );
 b3World* b3GetWorldFromId( b3WorldId id );
 
 b3World* b3GetUnlockedWorld( int index );
 b3World* b3GetWorld( int index );
+
+void b3World_RebuildStaticTree( b3WorldId worldId );
 
 void b3ValidateConnectivity( b3World* world );
 void b3ValidateSolverSets( b3World* world );
@@ -313,19 +351,11 @@ static inline b3Manifold* b3AllocateManifolds( b3World* world, int count )
 		return NULL;
 	}
 
-	int index = count - 1;
+	B3_ASSERT( count <= B3_MAX_MANIFOLDS );
 
-	// Need lock because this is called from the parallel narrow phase
+	// Need lock because this is called from the parallel narrow phase.
 	b3LockMutex( world->manifoldAllocatorMutex );
-	int currentCount = world->manifoldAllocators.count;
-	for ( int i = currentCount; i < count; ++i )
-	{
-		b3BlockAllocator allocator = b3CreateBlockAllocator( ( i + 1 ) * sizeof( b3Manifold ), 2 * B3_BLOCK_SIZE );
-		b3Array_Push( world->manifoldAllocators, allocator );
-	}
-
-	b3BlockAllocator* allocator = b3Array_Get( world->manifoldAllocators, index );
-	b3Manifold* manifolds = (b3Manifold*)b3AllocateElement( allocator );
+	b3Manifold* manifolds = b3AllocateElement( world->manifoldAllocators + count - 1 );
 	b3UnlockMutex( world->manifoldAllocatorMutex );
 	memset( manifolds, 0, count * sizeof( b3Manifold ) );
 	return manifolds;
@@ -338,10 +368,9 @@ static inline void b3FreeManifolds( b3World* world, b3Manifold* manifolds, int c
 		return;
 	}
 
-	int index = count - 1;
+	B3_ASSERT( count <= B3_MAX_MANIFOLDS );
+
 	b3LockMutex( world->manifoldAllocatorMutex );
-	b3BlockAllocator* allocator = b3Array_Get( world->manifoldAllocators, index );
-	b3FreeElement( allocator, manifolds );
+	b3FreeElement( world->manifoldAllocators + count - 1, manifolds );
 	b3UnlockMutex( world->manifoldAllocatorMutex );
 }
-

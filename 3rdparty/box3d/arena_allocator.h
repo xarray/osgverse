@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #pragma once
-#include "box3d/base.h"
+#include "base.h"
 #include "container.h"
 
 #include <stdbool.h>

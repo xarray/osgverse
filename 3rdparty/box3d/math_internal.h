@@ -5,8 +5,8 @@
 
 #include "core.h"
 
-#include "box3d/collision.h"
-#include "box3d/math_functions.h"
+#include "collision.h"
+#include "math_functions.h"
 
 struct b3Sweep;
 struct b3Plane;
@@ -28,7 +28,6 @@ typedef struct b3Triangle
 {
 	b3Vec3 vertices[3];
 	int i1, i2, i3;
-	int flags;
 } b3Triangle;
 
 typedef struct b3TrianglePoint
@@ -43,7 +42,7 @@ typedef struct b3ShapeExtent
 	b3Vec3 maxExtent;
 } b3ShapeExtent;
 
-b3TrianglePoint b3ClosestPointOnTriangle( b3Vec3 a, b3Vec3 b, b3Vec3 c, b3Vec3 q );
+b3TrianglePoint b3ClosestPointOnTriangle( b3Vec3 a, b3Vec3 b, b3Vec3 c, b3Vec3 p );
 
 float b3IntersectSegmentTriangle( b3Vec3 p, b3Vec3 q, b3Vec3 a, b3Vec3 b, b3Vec3 c );
 float b3IntersectSegmentSphere( b3Vec3 p, b3Vec3 q, b3Vec3 c, float r );
@@ -61,6 +60,7 @@ b3Matrix3 b3BoxInertia( float mass, b3Vec3 min, b3Vec3 max );
 int b3GetProxySupport( const b3ShapeProxy* proxy, b3Vec3 axis );
 int b3GetPointSupport( const b3Vec3* points, int count, b3Vec3 axis );
 
+// Align up to 8 byte alignment.
 static inline size_t b3AlignUp8( size_t x )
 {
 	return ( x + 7u ) & ~(size_t)7u;
@@ -393,16 +393,6 @@ static inline b3Matrix3 b3MakeDiagonalMatrix( float a, float b, float c )
 	return (b3Matrix3){ { a, 0.0f, 0.0f }, { 0.0f, b, 0.0f }, { 0.0f, 0.0f, c } };
 }
 
-static inline b3Matrix3 b3Skew( b3Vec3 v )
-{
-	b3Matrix3 out;
-	out.cx = (b3Vec3){ 0, v.z, -v.y };
-	out.cy = (b3Vec3){ -v.z, 0, v.x };
-	out.cz = (b3Vec3){ v.y, -v.x, 0 };
-
-	return out;
-}
-
 static inline b3Plane b3NormalizePlane( b3Plane plane )
 {
 	float invLength = 1.0f / b3Length( plane.normal );
@@ -464,6 +454,16 @@ static inline b3Matrix3 b3RotateInertia( b3Quat q, b3Matrix3 centralInertia )
 	b3Matrix3 rotationMatrix = b3MakeMatrixFromQuat( q );
 	b3Matrix3 inertia = b3MulMM( rotationMatrix, b3MulMM( centralInertia, b3Transpose( rotationMatrix ) ) );
 	return inertia;
+}
+
+// Useful for bounding the inertia tensor eigenvalues.
+// https://en.wikipedia.org/wiki/Gershgorin_circle_theorem
+static inline float b3MaxAbsRowSum( b3Matrix3 m )
+{
+	float x = b3AbsFloat( m.cx.x ) + b3AbsFloat( m.cy.x ) + b3AbsFloat( m.cz.x );
+	float y = b3AbsFloat( m.cx.y ) + b3AbsFloat( m.cy.y ) + b3AbsFloat( m.cz.y );
+	float z = b3AbsFloat( m.cx.z ) + b3AbsFloat( m.cy.z ) + b3AbsFloat( m.cz.z );
+	return b3MaxFloat( x, b3MaxFloat( y, z ) );
 }
 
 static inline b3Matrix3 b3TransformInertia( b3Transform transform, b3Matrix3 centralInertia, float mass )

@@ -1,11 +1,44 @@
 // SPDX-FileCopyrightText: 2025 Erin Catto
 // SPDX-License-Identifier: MIT
 
-#include "box3d/types.h"
+#include "types.h"
 
 #include "core.h"
 
-#include "box3d/constants.h"
+#include "constants.h"
+
+const char* b3GetTaskTypeName( b3TaskType type )
+{
+	switch ( type )
+	{
+		case b3_taskPairs:
+			return "pairs";
+
+		case b3_taskCollide:
+			return "collide";
+
+		case b3_taskTreeRebuild:
+			return "tree";
+
+		case b3_taskIslandSplit:
+			return "split";
+
+		case b3_taskSolver:
+			return "solve";
+
+		case b3_taskFinalize:
+			return "finalize";
+
+		case b3_taskContinuous:
+			return "continuous";
+
+		case b3_taskSensors:
+			return "sensors";
+
+		default:
+			return "";
+	}
+}
 
 b3WorldDef b3DefaultWorldDef( void )
 {
@@ -16,12 +49,16 @@ b3WorldDef b3DefaultWorldDef( void )
 	def.gravity.y = -10.0f;
 	def.hitEventThreshold = 1.0f * lengthUnits;
 	def.restitutionThreshold = 1.0f * lengthUnits;
+	def.restitutionIterations = 2;
+	def.enableRestitutionPropagation = false;
 	def.contactSpeed = 3.0f * lengthUnits;
 	def.contactHertz = 30.0f;
 	def.contactDampingRatio = 10.0f;
 
 	// 400 meters per second, faster than the speed of sound
 	def.maximumLinearSpeed = 400.0f * lengthUnits;
+
+	def.isotropicInertiaTolerance = 0.2f;
 
 	def.enableSleep = true;
 	def.enableContinuous = true;
@@ -35,6 +72,7 @@ b3BodyDef b3DefaultBodyDef( void )
 	def.type = b3_staticBody;
 	def.rotation = b3Quat_identity;
 	def.sleepThreshold = 0.05f * b3GetLengthUnitsPerMeter();
+	def.safetyFactor = 0.5f;
 	def.gravityScale = 1.0f;
 	def.enableSleep = true;
 	def.isAwake = true;
@@ -75,14 +113,14 @@ b3ShapeDef b3DefaultShapeDef( void )
 	def.filter = b3DefaultFilter();
 	def.updateBodyMass = true;
 	def.invokeContactCreation = true;
+	def.enableSpeculativeContact = true;
 	def.internalValue = B3_SECRET_COOKIE;
 	return def;
 }
 
-static bool b3EmptyDrawShape( void* userShape, b3WorldTransform transform, b3HexColor color, void* context )
+static void b3EmptyDrawShape( void* userShape, b3WorldTransform transform, b3HexColor color, void* context )
 {
 	B3_UNUSED( userShape, transform, color, context );
-	return false;
 }
 
 static void b3EmptyDrawSegment( b3Pos p1, b3Pos p2, b3HexColor color, void* context )
@@ -148,7 +186,7 @@ b3DebugDraw b3DefaultDebugDraw( void )
 	};
 
 	draw.jointScale = 1.0f;
-	draw.forceScale = 1.0f;
+	draw.forceScale = 0.001f;
 
 	return draw;
 }

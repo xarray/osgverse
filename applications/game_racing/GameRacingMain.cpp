@@ -31,7 +31,8 @@ static std::vector<float> buildAutoProfile(const TrackLine& line, float topSpeed
 {
     int n = line.count();
     std::vector<float> v(n, topSpeed);
-    const float mu = 2.8f, down = 0.0003f, g = 9.8f;
+    // The tire-joint car has ~3.4g of grip; leave margin for braking and steering corrections
+    const float mu = 2.1f, down = 0.0003f, g = 9.8f;
     const std::vector<TrackLine::Point>& pts = line.points();
     for (int i = 0; i < n; ++i)
     {
@@ -56,7 +57,7 @@ static std::vector<float> buildAutoProfile(const TrackLine& line, float topSpeed
     {
         int i = k % n, nxt = (i + 1) % n;
         float ds = line.distances()[i + 1] - line.distances()[i];
-        v[i] = std::min(v[i], std::sqrt(v[nxt] * v[nxt] + 2.0f * 34.0f * ds));
+        v[i] = std::min(v[i], std::sqrt(v[nxt] * v[nxt] + 2.0f * 18.0f * ds));
     }
     return v;
 }
@@ -260,21 +261,30 @@ int main(int argc, char** argv)
                     if (autoProfile.empty()) autoProfile = buildAutoProfile(line, 155.0f);
                     osg::Vec3 pos = game.playerWorldPosition();
                     TrackLine::Location loc = line.locate(pos.x(), pos.y());
-                    float lookAhead = 14.0f + std::max(0.0f, game.playerSpeed()) * 0.32f;
+                    float speedNow = std::max(0.0f, game.playerSpeed());
+                    float lookAhead = 12.0f + speedNow * 0.70f;
                     TrackPose pose = line.sample(loc.s + lookAhead, 0.0f);
                     float err = std::atan2(pose.pos.y() - pos.y(), pose.pos.x() - pos.x()) - game.playerHeading();
                     const double kPi = 3.14159265358979323846;
                     while (err > (float)kPi) err -= (float)(2.0 * kPi);
                     while (err < -(float)kPi) err += (float)(2.0 * kPi);
-                    float steerRatio = std::min(1.0f, std::max(0.0f, game.playerSpeed()) / 190.0f);
-                    float steerGain = 2.0f / (1.0f + 2.0f * steerRatio);
-                    in.steer = std::max(-1.0f, std::min(1.0f, -err * steerGain));
+
+                    // Pure-pursuit steering normalized by the car's speed-limited steering angle
+                    float kappa = 2.0f * std::sin(err) / lookAhead;
+                    float wheelbase = 5.1f, maxSteerAngle = 0.52f;
+                    float aLatMax = 3.2f * (9.8f + 0.0003f * speedNow * speedNow);
+                    float steerLimit = maxSteerAngle;
+                    if (speedNow * speedNow > 1.0f &&
+                        speedNow * speedNow * std::tan(maxSteerAngle) > wheelbase * aLatMax)
+                        steerLimit = std::atan(wheelbase * aLatMax / (speedNow * speedNow));
+                    float steerDes = std::atan(wheelbase * kappa);
+                    in.steer = std::max(-1.0f, std::min(1.0f, -steerDes / steerLimit));
 
                     // speed control: brake early enough for upcoming corners
                     float target = line.length();
                     int idx = line.indexAt(line.wrap(loc.s));
                     if (idx >= 0 && idx < (int)autoProfile.size()) target = autoProfile[idx];
-                    const float decel = 32.0f;
+                    const float decel = 18.0f;
                     for (int k = 1; k <= 32; ++k)
                     {
                         float ds = (float)k * 8.0f;
@@ -284,7 +294,8 @@ int main(int argc, char** argv)
                         float allowed = std::sqrt(vp * vp + 2.0f * decel * ds);
                         target = std::min(target, allowed);
                     }
-                    if (std::fabs(err) > 0.5f && game.playerSpeed() > 80.0f) target = std::min(target, 60.0f);
+                    if (std::fabs(err) > 0.35f && game.playerSpeed() > 40.0f)
+                        target = std::min(target, std::max(15.0f, game.playerSpeed() * 0.75f));
                     in.throttle = game.playerSpeed() < target - 1.0f;
                     in.brake = game.playerSpeed() > target + 2.0f;
                     in.ers = in.throttle && game.playerSpeed() > 80.0f;

@@ -6,9 +6,9 @@
 #include "math_internal.h"
 #include "shape.h"
 
-#include "box3d/base.h"
-#include "box3d/collision.h"
-#include "box3d/constants.h"
+#include "base.h"
+#include "collision.h"
+#include "constants.h"
 
 b3MassData b3ComputeSphereMass( const b3Sphere* shape, float density )
 {
@@ -242,6 +242,6 @@ int b3CollideMoverAndSphere( b3PlaneResult* result, const b3Sphere* shape, const
 	}
 
 	b3Plane plane = { normal, totalRadius - distance };
-	*result = ( b3PlaneResult ){ plane, shape->center };
+	*result = (b3PlaneResult){ plane, shape->center, 0, 0, 0 };
 	return 1;
 }
