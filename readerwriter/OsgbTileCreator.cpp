@@ -133,9 +133,9 @@ protected:
     void collectObjectMetadata(SourceObject& obj, osg::Geometry& geom);
 
     static bool isInternalUserObject(const osg::Object* obj)
-    {   // Pipeline::setPipelineMask() stores its mask/flags as user values
-        return obj != NULL && (obj->getName() == "PipelineMask"
-                            || obj->getName() == "PipelineFlags");
+    {   // Pipeline::setPipelineMask() / ResourceManager::setSharingMask() store masks as user values
+        return obj != NULL && (obj->getName() == "PipelineMask"  || obj->getName() == "PipelineFlags"
+                            || obj->getName() == "SharingMask"   || obj->getName() == "SharingFlags");
     }
 
     bool mergeUserObjects(osg::Object* owner, std::set<const osg::Object*>& seen,

@@ -109,7 +109,8 @@ namespace osgVerse
 #endif
                     const std::string& key = item ? item->getName() : std::string();
                     if (!valueObject || key.empty()) continue;
-                    if (key == "PipelineMask" || key == "PipelineFlags" || keys.count(key)) continue;
+                    if (key == "PipelineMask" || key == "PipelineFlags" ||
+                        key == "SharingMask" || key == "SharingFlags" || keys.count(key)) continue;
 
                     ValueToJsonVisitor visitor; valueObject->get(visitor);
                     if (visitor.value.empty()) continue;

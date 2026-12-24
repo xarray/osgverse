@@ -1,8 +1,11 @@
 #include <osg/io_utils>
+#include <osg/BlendFunc>
+#include <osg/LineWidth>
 #include <osg/Texture2D>
 #include <osg/MatrixTransform>
 #include <osgDB/ReadFile>
 #include <osgDB/FileUtils>
+#include <osgDB/FileNameUtils>
 #include <osgDB/WriteFile>
 #include <osgGA/TrackballManipulator>
 #include <osgGA/StateSetManipulator>
@@ -12,15 +15,18 @@
 #include <osgViewer/config/SingleWindow>
 #include <iostream>
 #include <sstream>
+#include <cmath>
 
 #include <modeling/Math.h>
 #include <readerwriter/EarthManipulator.h>
+#include <readerwriter/FeatureDefinition.h>
 #include <readerwriter/FileCache.h>
 #include <readerwriter/DatabasePager.h>
 #include <readerwriter/TileCallback.h>
 #include <pipeline/IncrementalCompiler.h>
 #include <pipeline/ResourceManager.h>
 #include <pipeline/Pipeline.h>
+#include <pipeline/DecalModule.h>
 #include <pipeline/Utilities.h>
 #include <pipeline/VolumetricCloud.h>
 #include <VerseCommon.h>
@@ -211,6 +217,55 @@ protected:
     bool _withOcean;
 };
 
+// Viewer with a fixed earth-scale near/far projection when the screen-space decal module is
+// active. The decal camera copies the main camera's view/projection during cull traversal, so
+// the projection must already be final when updateTraversal() finishes.
+class EarthDecalViewer : public osgViewer::Viewer
+{
+public:
+    EarthDecalViewer() : _fov(osg::DegreesToRadians(60.0)), _fixedProjection(false) {}
+
+    void enableFixedEarthProjection()
+    {
+        osg::Camera* cam = getCamera(); if (!cam) return;
+        double fov = _fov, aspect = 1.0, zn = 1.0, zf = 1e7;
+        if (cam->getProjectionMatrix().getPerspective(fov, aspect, zn, zf) && fov > 0.0)
+            _fov = fov;
+        _fixedProjection = true;
+        cam->setComputeNearFarMode(osg::Camera::DO_NOT_COMPUTE_NEAR_FAR);
+        updateEarthProjection();
+    }
+
+    void updateEarthProjection()
+    {
+        if (!_fixedProjection) return;
+        osg::Camera* cam = getCamera(); if (!cam) return;
+        osg::Viewport* vp = cam->getViewport();
+        double aspect = (vp && vp->height() > 0.0) ? vp->width() / vp->height() : 1.0;
+        osg::Vec3d eye = osg::Matrixd::inverse(cam->getViewMatrix()).getTrans();
+        double dist = eye.length();
+        const double rE = 6378137.0, rP = 6356752.314245;
+        osg::Vec3d dir = dist > 1e-6 ? eye / dist : osg::Vec3d(0.0, 0.0, 1.0);
+        double invR = (dir.x() * dir.x() + dir.y() * dir.y()) / (rE * rE)
+                    + (dir.z() * dir.z()) / (rP * rP);
+        double surfaceR = invR > 1e-30 ? 1.0 / std::sqrt(invR) : rE;
+        double altitude = osg::maximum(dist - surfaceR, 1.0);
+        double nearP = osg::maximum(altitude * 0.1, 1.0);
+        double farP = osg::maximum(dist + rE * 1.05, nearP + 1000.0);
+        cam->setProjectionMatrixAsPerspective(_fov, aspect, nearP, farP);
+    }
+
+    virtual void updateTraversal()
+    {
+        osgViewer::Viewer::updateTraversal();
+        updateEarthProjection();
+    }
+
+protected:
+    double _fov;
+    bool _fixedProjection;
+};
+
 int main(int argc, char** argv)
 {
     osgVerse::ConsoleHandler* logger = new osgVerse::ConsoleHandler;
@@ -254,6 +309,31 @@ int main(int argc, char** argv)
     bool usePolarSouth = usePolar || arguments.read("--polar-south");
     bool usePolarCaps = (usePolarNorth || usePolarSouth) && !use2D;
     if (use2D && usePolar) OSG_NOTICE << "Polar caps are incompatible with 2D maps and will be ignored\n";
+
+    // Optional ECEF vector overlay drawn as a screen-space decal on the globe
+    bool useVector = arguments.read("--vector");
+    bool vectorLines = true; arguments.read("--vector-lines");
+    if (arguments.read("--vector-polygons")) vectorLines = false;
+    std::string vectorFile; arguments.read("--vector-file", vectorFile);
+    float vectorBias = 2000.0f; arguments.read("--vector-bias", vectorBias);
+    float vectorIntensity = 1.0f; arguments.read("--vector-intensity", vectorIntensity);
+    float vectorResolutionScale = 1.0f; arguments.read("--vector-resolution-scale", vectorResolutionScale);
+
+    // Optional image pasted onto a local area on the globe with a projector decal
+    std::string imageFile; arguments.read("--image", imageFile);
+    bool useImage = !imageFile.empty();
+    double imageLon = 116.4074, imageLat = 39.9042, imageHalfSize = 200000.0;
+    arguments.read("--image-lon", imageLon); arguments.read("--image-lat", imageLat);
+    arguments.read("--image-size", imageHalfSize);
+    bool imageFlipY = arguments.read("--image-flip-y");
+    float imageIntensity = 1.0f; arguments.read("--image-intensity", imageIntensity);
+
+    if ((useVector || useImage) && (use2D || useOcean || useSky || useClouds))
+    {
+        OSG_NOTICE << "[earth_example] --vector/--image currently require direct 3D earth rendering "
+                   << "(without --map2d/--ocean/--sky/--clouds); decals disabled\n";
+        useVector = false; useImage = false;
+    }
     
     std::string startFile, use2Dor3D = use2D ? "UseEarth3D=0" : "UseEarth3D=1";
     std::string useBottomLeftImage = bLeft ? "OriginBottomLeft=1" : "OriginBottomLeft=0";
@@ -517,6 +597,187 @@ int main(int argc, char** argv)
             }
     }
 
+    // Optional vector decal scene in ECEF, drawn onto the globe by DecalModule
+    osg::ref_ptr<osg::Node> vectorNode;
+    if (useVector)
+    {
+        if (vectorFile.empty())
+        {
+            const std::string candidates[] = {
+                BASE_DIR + "/models/VectorData/WorldCountries.shp",
+                BASE_DIR + "/../../assets/models/VectorData/WorldCountries.shp",
+                "assets/models/VectorData/WorldCountries.shp"
+            };
+            for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i)
+            {
+                if (osgDB::fileExists(candidates[i])) { vectorFile = candidates[i]; break; }
+            }
+            if (vectorFile.empty()) vectorFile = BASE_DIR + "/models/VectorData/WorldCountries.shp";
+        }
+        std::string ext = osgDB::getLowerCaseFileExtension(vectorFile);
+        std::string loadFile = vectorFile;
+        if (ext == "shp") loadFile += ".verse_shp";
+        else if (ext == "json" || ext == "geojson") loadFile += ".verse_geojson";
+        else if (ext == "kml") loadFile += ".verse_kml";
+        else if (ext == "osm" || ext == "pbf") loadFile += ".verse_osm";
+
+        osg::ref_ptr<osgDB::Options> vecOptions = new osgDB::Options("ECEF=1 IncludeFeatures=1");
+        vectorNode = osgDB::readNodeFile(loadFile, vecOptions.get());
+        if (vectorNode.valid())
+        {
+            // Optional: draw the original polygon rings as draped boundary lines instead of the
+            // triangulated fill. Large country triangles are flat chords cutting through the
+            // ellipsoid, which makes them intersect and z-fight with the curved terrain tiles.
+            osg::Geode* srcGeode = vectorNode->asGeode();
+            osgVerse::FeatureCollection* fc = (vectorLines && srcGeode)
+                ? dynamic_cast<osgVerse::FeatureCollection*>(srcGeode->getUserData()) : NULL;
+            if (fc)
+            {
+                osg::ref_ptr<osg::Vec3Array> lineVerts = new osg::Vec3Array;
+                osg::ref_ptr<osg::Geometry> lineGeom = new osg::Geometry;
+                for (size_t fi = 0; fi < fc->features.size(); ++fi)
+                {
+                    osgVerse::Feature* feature = fc->features[fi];
+                    if (!feature) continue;
+                    GLenum mode = (feature->getType() == GL_POLYGON) ? GL_LINE_LOOP : GL_LINE_STRIP;
+                    const std::vector<osg::ref_ptr<osg::Vec3Array>>& lists = feature->getPointList();
+                    for (size_t li = 0; li < lists.size(); ++li)
+                    {
+                        osg::Vec3Array* pts = lists[li].get();
+                        if (!pts || pts->size() < 2) continue;
+                        unsigned int start = (unsigned int)lineVerts->size();
+
+                        // Use the original ring vertices as-is: the overlay content must not be
+                        // modified or subdivided, it is projected by the decal pass directly.
+                        for (size_t pi = 0; pi < pts->size(); ++pi)
+                            lineVerts->push_back((*pts)[pi]);
+                        lineGeom->addPrimitiveSet(new osg::DrawArrays(
+                            mode, start, (GLsizei)(lineVerts->size() - start)));
+                    }
+                }
+
+                if (!lineVerts->empty())
+                {
+                    lineGeom->setVertexArray(lineVerts.get());
+                    osgVerse::convertGeometryToECEF(*lineGeom, "EPSG:4326");
+                    osg::ref_ptr<osg::Geode> lineGeode = new osg::Geode;
+                    lineGeode->addDrawable(lineGeom.get());
+                    lineGeode->getOrCreateStateSet()->setAttributeAndModes(
+                        new osg::LineWidth(1.5f), osg::StateAttribute::ON);
+                    vectorNode = lineGeode.get();
+                    std::cout << "[earth_example] Vector decal boundary rings: " << loadFile
+                              << " (" << lineVerts->size() << " vertices)" << std::endl;
+                }
+            }
+
+            const char* vsCode = {
+                "VERSE_VS_OUT vec4 texCoord0;\n"
+                "void main()\n"
+                "{\n"
+                "    texCoord0 = osg_MultiTexCoord0;\n"
+                "    gl_Position = VERSE_MATRIX_MVP * osg_Vertex;\n"
+                "}\n"
+            };
+            const char* fsCode = {
+                "uniform vec4 VectorColor;\n"
+                "VERSE_FS_IN vec4 texCoord0;\n"
+                "VERSE_FS_OUT vec4 fragData;\n"
+                "void main()\n"
+                "{\n"
+                "    fragData = VectorColor;\n"
+                "    VERSE_FS_FINAL(fragData);\n"
+                "}\n"
+            };
+            int cxtVer = 0, glslVer = 0; osgVerse::guessOpenGLVersions(cxtVer, glslVer);
+            osg::ref_ptr<osg::Shader> vs = new osg::Shader(osg::Shader::VERTEX, vsCode);
+            osg::ref_ptr<osg::Shader> fs = new osg::Shader(osg::Shader::FRAGMENT, fsCode);
+            osgVerse::Pipeline::createShaderDefinitions(vs.get(), cxtVer, glslVer);
+            osgVerse::Pipeline::createShaderDefinitions(fs.get(), cxtVer, glslVer);
+            osg::ref_ptr<osg::Program> prog = new osg::Program;
+            prog->addShader(vs.get()); prog->addShader(fs.get());
+
+            osg::StateSet* vss = vectorNode->getOrCreateStateSet();
+            vss->setAttributeAndModes(prog.get(), osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+            vss->setMode(GL_LIGHTING, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
+            vss->setMode(GL_CULL_FACE, osg::StateAttribute::OFF | osg::StateAttribute::OVERRIDE);
+            vss->setMode(GL_BLEND, osg::StateAttribute::ON);
+            vss->setAttributeAndModes(new osg::BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
+            vss->addUniform(new osg::Uniform("VectorColor", osg::Vec4(1.0f, 0.85f, 0.25f, 0.95f)));
+            std::cout << "[earth_example] Vector decal scene: " << loadFile << std::endl;
+        }
+        else
+        {
+            OSG_WARN << "[earth_example] Failed to load vector decal scene: " << loadFile << std::endl;
+            useVector = false;
+        }
+    }
+
+    // Optional local image decal (e.g. a texture pasted at Beijing) using a top-down projector
+    osg::ref_ptr<osg::Texture2D> imageTexture;
+    osg::Matrix imageProjectorView, imageProjectorProjection;
+    if (useImage)
+    {
+        if (!osgDB::fileExists(imageFile) && !imageFile.empty() && imageFile[0] != '/')
+        {
+            const std::string candidates[] = {
+                BASE_DIR + "/" + imageFile,
+                BASE_DIR + "/../../" + imageFile,
+                BASE_DIR + "/../../assets/textures/" + imageFile,
+                "assets/textures/" + imageFile
+            };
+            for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i)
+            {
+                if (osgDB::fileExists(candidates[i])) { imageFile = candidates[i]; break; }
+            }
+        }
+
+        osg::ref_ptr<osg::Image> image = osgDB::readImageFile(imageFile);
+        if (!image.valid() || image->s() < 1 || image->t() < 1)
+        {
+            OSG_WARN << "[earth_example] Failed to load decal image: " << imageFile << std::endl;
+            useImage = false;
+        }
+        else
+        {
+            if (imageHalfSize <= 1.0) imageHalfSize = 1.0;
+            imageTexture = new osg::Texture2D;
+            imageTexture->setImage(image.get());
+            imageTexture->setFilter(osg::Texture2D::MIN_FILTER, osg::Texture2D::LINEAR);
+            imageTexture->setFilter(osg::Texture2D::MAG_FILTER, osg::Texture2D::LINEAR);
+            imageTexture->setWrap(osg::Texture2D::WRAP_S, osg::Texture2D::CLAMP_TO_EDGE);
+            imageTexture->setWrap(osg::Texture2D::WRAP_T, osg::Texture2D::CLAMP_TO_EDGE);
+            imageTexture->setResizeNonPowerOfTwoHint(false);
+
+            // Construct an orthographic projector covering the requested local area. The image
+            // is mapped onto the local ENU tangent frame; the decal pass samples it using the
+            // reconstructed visible earth surface position, so it follows the globe curvature
+            // and terrain without depth bias or z-fighting.
+            osg::Matrix localToWorld = osgVerse::Coordinate::convertLLAtoENU(
+                osg::Vec3d(osg::inDegrees(imageLat), osg::inDegrees(imageLon), 0.0));
+            osg::Matrix localRot = localToWorld; localRot.setTrans(0.0, 0.0, 0.0);
+            osg::Vec3d center = localToWorld.getTrans();
+            osg::Vec3d north = osg::Vec3d(0.0, 1.0, 0.0) * localRot;
+            osg::Vec3d up = osg::Vec3d(0.0, 0.0, 1.0) * localRot;
+
+            double halfW = imageHalfSize;
+            double halfH = imageHalfSize * (double)image->t() / (double)image->s();
+            double diag = std::sqrt(halfW * halfW + halfH * halfH);
+            double curvatureSag = diag * diag / (2.0 * 6378137.0);
+            double eyeHeight = osg::maximum(imageHalfSize * 0.5, 1000.0);
+            osg::Vec3d eye = center + up * eyeHeight;
+            double nearD = 1.0;
+            double farD = osg::maximum(eyeHeight * 2.0, eyeHeight + curvatureSag + 100000.0);
+            imageProjectorView = osg::Matrix::lookAt(eye, center, north);
+            imageProjectorProjection = osg::Matrix::ortho(
+                -halfW, halfW, -halfH, halfH, nearD, farD);
+
+            std::cout << "[earth_example] Image decal loaded: " << imageFile
+                      << " (" << image->s() << "x" << image->t() << "), center="
+                      << imageLon << "," << imageLat << ", halfSize=" << imageHalfSize
+                      << "m, flipY=" << (imageFlipY ? 1 : 0) << std::endl;
+        }
+    }
+
     // Create camera manipulator
     osg::ref_ptr<osgGA::CameraManipulator> camManipulator;
     if (use2D || arguments.read("--trackball"))
@@ -560,13 +821,47 @@ int main(int argc, char** argv)
     //osg::ref_ptr<osgVerse::IncrementalCompiler> incrementalCompiler = new osgVerse::IncrementalCompiler;
     //incrementalCompiler->setCompileCallback(new UserIncrementalCompileCallback);
 
-    osgViewer::Viewer viewer;
+    EarthDecalViewer viewer;
+    if ((useVector && vectorNode.valid()) || useImage)
+        viewer.setThreadingModel(osgViewer::Viewer::SingleThreaded);
     viewer.getCamera()->setNearFarRatio(0.00001);
     //viewer.setIncrementalCompileOperation(incrementalCompiler.get());
     if (useOcean || useSky || useClouds) viewer.addEventHandler(new EnvironmentHandler(&earthRenderingUtils, useOcean));
     viewer.addEventHandler(new osgViewer::StatsHandler);
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
     viewer.addEventHandler(new osgGA::StateSetManipulator(viewer.getCamera()->getOrCreateStateSet()));
+
+    osg::ref_ptr<osgVerse::DecalModule> decal, imageDecal;
+    bool anyDecal = false;
+    if (useVector && vectorNode.valid())
+    {
+        decal = new osgVerse::DecalModule("Decal", NULL);
+        decal->setMainCamera(viewer.getCamera());
+        decal->setDecalScene(vectorNode.get());
+        decal->setDepthBias(vectorBias);
+        decal->setIntensity(vectorIntensity);
+        decal->setResolutionScale(vectorResolutionScale);
+        root->addChild(decal->getStandaloneRoot());
+        anyDecal = true;
+        std::cout << "[earth_example] Vector decal enabled: bias=" << vectorBias
+                  << ", intensity=" << vectorIntensity << std::endl;
+    }
+    if (useImage && imageTexture.valid())
+    {
+        imageDecal = new osgVerse::DecalModule("ImageDecal", NULL);
+        imageDecal->setMainCamera(viewer.getCamera());
+        imageDecal->setMode(osgVerse::DecalModule::Projector);
+        imageDecal->setProjectorMatrices(imageProjectorView, imageProjectorProjection);
+        imageDecal->setDecalColorMap(imageTexture.get(), imageFlipY);
+        imageDecal->setIntensity(imageIntensity);
+        imageDecal->setCompositeRenderOrder(10001);
+        root->addChild(imageDecal->getStandaloneRoot());
+        anyDecal = true;
+        std::cout << "[earth_example] Image decal enabled: " << imageFile
+                  << ", halfSize=" << imageHalfSize << "m" << std::endl;
+    }
+    if (anyDecal) viewer.enableFixedEarthProjection();
+
     viewer.setCameraManipulator(camManipulator.get());
     viewer.setSceneData(root.get());
     viewer.setRealizeOperation(new osgVerse::RealizeOperation);

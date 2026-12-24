@@ -1074,6 +1074,13 @@ namespace
         virtual void shareTextures(osg::Node& node)
         {
             if (!toShareTextures) return;
+            // Default: nodes without a sharing mask (or with sharing disabled) are not
+            // traversed at all, so loading large scenes stays cheap unless opted in.
+            unsigned int mask = osgVerse::ResourceManager::getSharingMask(node);
+            unsigned int flags = osgVerse::ResourceManager::getSharingMaskFlags(node);
+            if ((mask & (osgVerse::ResourceManager::SHARE_IMAGES | osgVerse::ResourceManager::SHARE_TEXTURES)) == 0 ||
+                (flags & osg::StateAttribute::ON) == 0)
+                return;
             osgVerse::ResourceManager::instance()->shareNodeResources(node,
                 osgVerse::ResourceManager::SHARE_IMAGES | osgVerse::ResourceManager::SHARE_TEXTURES);
         }

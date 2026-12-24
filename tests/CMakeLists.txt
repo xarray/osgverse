@@ -190,6 +190,7 @@ NEW_EXAMPLE(osgVerse_Test_Pipeline pipeline_example.cpp)  # Basic pipeline usage
 NEW_EXAMPLE(osgVerse_Test_Report_Graph report_graph_example.cpp)  # Scene graph structure printer example
 NEW_EXAMPLE(osgVerse_Test_Shader_Library shader_library_example.cpp)  # Shader library loading and platform-testing example
 NEW_EXAMPLE(osgVerse_Test_Shadow shadow_example.cpp)  # Shadow algorithm and efficiency testing example
+NEW_EXAMPLE(osgVerse_Test_Decal decal_example.cpp)  # Screen-space decal / overlay module example
 NEW_EXAMPLE(osgVerse_Test_Many_Lights many_lights_example.cpp)  # Many lights with clustered light culling example
 NEW_EXAMPLE(osgVerse_Test_Perf_Profile perf_profile_example.cpp)  # Per-model GPU/counter/resource profiling example with HUD
 

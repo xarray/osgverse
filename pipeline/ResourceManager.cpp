@@ -48,33 +48,73 @@ namespace
     struct ResourceSharingVisitor : public osg::NodeVisitor
     {
         ResourceSharingVisitor(ResourceManager* r, unsigned int opt)
-            : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN), res(r), options(opt) {}
+            : osg::NodeVisitor(TRAVERSE_ALL_CHILDREN), res(r), options(opt),
+              _currentMask(ResourceManager::SHARE_NONE), _currentFlags(0) {}
 
         virtual void apply(osg::Node& node)
         {
-            osg::StateSet* ss = node.getStateSet();
-            if (ss && _visitedStateSets.insert(ss).second)
-                res->shareStateSet(*ss, options);
+            unsigned int prevMask = _currentMask, prevFlags = _currentFlags;
+            bool pushed = false;
 
-#if OSG_VERSION_GREATER_THAN(3, 3, 0)
-            osg::Geometry* geom = node.asGeometry();
-            if (geom && (options & ResourceManager::SHARE_BUFFERS) &&
-                _visitedGeometries.insert(geom).second)
-                shareGeometryBuffers(geom);
-#else
-            // osg::Drawable is not an osg::Node before OSG 3.4: collect via the Geode
-            osg::Geode* geode = node.asGeode();
-            if (geode && (options & ResourceManager::SHARE_BUFFERS))
+            unsigned int nodeMask = ResourceManager::SHARE_NONE, nodeFlags = osg::StateAttribute::ON;
+            bool hasMask = false;
+            if (node.getUserDataContainer() != NULL)
             {
-                for (unsigned int i = 0; i < geode->getNumDrawables(); ++i)
+                hasMask = node.getUserValue("SharingMask", nodeMask);
+                if (hasMask && !node.getUserValue("SharingFlags", nodeFlags))
+                    nodeFlags = osg::StateAttribute::ON;
+            }
+            if (hasMask)
+            {
+                if ((_currentFlags & osg::StateAttribute::OVERRIDE) != 0 &&
+                    (nodeFlags & osg::StateAttribute::PROTECTED) == 0)
+                {   // Parent's OVERRIDE mask replaces the child's own settings
+                    nodeMask = _currentMask; nodeFlags = _currentFlags;
+                }
+                if (nodeFlags & osg::StateAttribute::ON)
                 {
-                    osg::Geometry* geom = geode->getDrawable(i) ? geode->getDrawable(i)->asGeometry() : NULL;
-                    if (geom && _visitedGeometries.insert(geom).second)
-                        shareGeometryBuffers(geom);
+                    _currentMask = nodeMask; _currentFlags = nodeFlags; pushed = true;
+                }
+                else if ((nodeFlags & osg::StateAttribute::INHERIT) == 0)
+                {   // OFF (0) disables sharing for this node and its children
+                    _currentMask = ResourceManager::SHARE_NONE; _currentFlags = nodeFlags; pushed = true;
                 }
             }
+
+            unsigned int shareOptions = options & _currentMask;
+            if (shareOptions != 0)
+            {
+                osg::StateSet* ss = node.getStateSet();
+                std::map<osg::StateSet*, unsigned int>::iterator it = _visitedStateSets.find(ss);
+                unsigned int done = (ss && it != _visitedStateSets.end()) ? it->second : 0;
+                if (ss && (done & shareOptions) != shareOptions)
+                {
+                    res->shareStateSet(*ss, shareOptions);
+                    _visitedStateSets[ss] = done | shareOptions;
+                }
+
+#if OSG_VERSION_GREATER_THAN(3, 3, 0)
+                osg::Geometry* geom = node.asGeometry();
+                if (geom && (shareOptions & ResourceManager::SHARE_BUFFERS) &&
+                    _visitedGeometries.insert(geom).second)
+                    shareGeometryBuffers(geom);
+#else
+                // osg::Drawable is not an osg::Node before OSG 3.4: collect via the Geode
+                osg::Geode* geode = node.asGeode();
+                if (geode && (shareOptions & ResourceManager::SHARE_BUFFERS))
+                {
+                    for (unsigned int i = 0; i < geode->getNumDrawables(); ++i)
+                    {
+                        osg::Geometry* geom = geode->getDrawable(i) ? geode->getDrawable(i)->asGeometry() : NULL;
+                        if (geom && _visitedGeometries.insert(geom).second)
+                            shareGeometryBuffers(geom);
+                    }
+                }
 #endif
+            }
+
             traverse(node);
+            if (pushed) { _currentMask = prevMask; _currentFlags = prevFlags; }
         }
 
         void shareGeometryBuffers(osg::Geometry* geom)
@@ -136,9 +176,42 @@ namespace
 
         ResourceManager* res;
         unsigned int options;
-        std::set<osg::StateSet*> _visitedStateSets;
+        unsigned int _currentMask, _currentFlags;
+        std::map<osg::StateSet*, unsigned int> _visitedStateSets;
         std::set<osg::Geometry*> _visitedGeometries;
     };
+}
+
+void ResourceManager::setSharingMask(osg::Object& node, unsigned int mask, unsigned int flags)
+{
+    if (node.getUserDataContainer() != NULL)
+    {
+        osg::DefaultUserDataContainer* defUdc =
+            dynamic_cast<osg::DefaultUserDataContainer*>(node.getUserDataContainer());
+        if (!defUdc)
+        {
+            OSG_NOTICE << "The node already has a user-define data container '"
+                       << node.getUserDataContainer()->className()
+                       << "' before setting sharing mask, which may cause overwriting problems. "
+                       << "Consider a better way to handle user values!" << std::endl;
+        }
+    }
+    node.setUserValue("SharingMask", mask);
+    node.setUserValue("SharingFlags", flags);
+}
+
+unsigned int ResourceManager::getSharingMask(osg::Object& node)
+{
+    unsigned int mask = SHARE_NONE;
+    if (node.getUserDataContainer() != NULL) node.getUserValue("SharingMask", mask);
+    return mask;
+}
+
+unsigned int ResourceManager::getSharingMaskFlags(osg::Object& node)
+{
+    unsigned int flags = 0;
+    if (node.getUserDataContainer() != NULL) node.getUserValue("SharingFlags", flags);
+    return flags;
 }
 
 ResourceManager* ResourceManager::instance()

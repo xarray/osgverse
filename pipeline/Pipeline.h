@@ -53,6 +53,7 @@ namespace osgVerse
 {
     class LightModule;
     class ShadowModule;
+    class DecalModule;
     class UserInputModule;
     class VirtualShadowModule;
     class ScriptableProgram;
@@ -128,6 +129,7 @@ namespace osgVerse
     public:
         virtual LightModule* asLightModule() { return NULL; }
         virtual ShadowModule* asShadowModule() { return NULL; }
+        virtual DecalModule* asDecalModule() { return NULL; }
         virtual UserInputModule* asUserInputModule() { return NULL; }
         virtual VirtualShadowModule* asVirtualShadowModule() { return NULL; }
     };

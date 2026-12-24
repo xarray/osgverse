@@ -108,6 +108,13 @@ struct GeodeCollector : public osg::NodeVisitor
     std::vector<osg::Geode*> geodes;
 };
 
+static osg::Texture* stateSetTexture(osg::Geode* geode)
+{
+    osg::StateSet* ss = geode ? geode->getStateSet() : NULL;
+    return ss ? dynamic_cast<osg::Texture*>(
+        ss->getTextureAttribute(0, osg::StateAttribute::TEXTURE)) : NULL;
+}
+
 static void testObservationAndPruning(osgVerse::Test::Context& ctx)
 {
     ResourceManager* rm = ResourceManager::instance();
@@ -304,6 +311,20 @@ static void testShareNodeResources(osgVerse::Test::Context& ctx)
     ctx.check(scene.programs[0]->getShader(0) != scene.programs[1]->getShader(0),
               "scene starts with distinct shader objects");
 
+    // Default: without a sharing mask nothing is shared
+    rm->shareNodeResources(*scene.root, ResourceManager::SHARE_ALL);
+    osg::Texture* skipped0 = dynamic_cast<osg::Texture*>(
+        scene.geodes[0]->getStateSet()->getTextureAttribute(0, osg::StateAttribute::TEXTURE));
+    osg::Texture* skipped1 = dynamic_cast<osg::Texture*>(
+        scene.geodes[1]->getStateSet()->getTextureAttribute(0, osg::StateAttribute::TEXTURE));
+    ctx.check(skipped0 != NULL && skipped1 != NULL && skipped0 != skipped1,
+              "shareNodeResources() skips nodes without sharing mask");
+    ctx.check(scene.geometries[0]->getVertexArray() != scene.geometries[1]->getVertexArray(),
+              "skipped nodes keep distinct buffers");
+    ctx.check(scene.programs[0]->getShader(0) != scene.programs[1]->getShader(0),
+              "skipped nodes keep distinct shaders");
+
+    ResourceManager::setSharingMask(*scene.root, ResourceManager::SHARE_ALL);
     rm->shareNodeResources(*scene.root, ResourceManager::SHARE_ALL);
 
     osg::StateSet* ss0 = scene.geodes[0]->getStateSet();
@@ -320,9 +341,13 @@ static void testShareNodeResources(osgVerse::Test::Context& ctx)
         ss1->getTextureAttributePair(0, osg::StateAttribute::TEXTURE);
     ctx.check(pair1 != NULL && pair1->second == osg::StateAttribute::PROTECTED,
               "texture attribute override/protected value is preserved when replacing the texture");
+#ifdef OSG_GL_FIXED_FUNCTION_AVAILABLE
     ctx.check((ss1->getTextureMode(0, GL_TEXTURE_2D) & osg::StateAttribute::PROTECTED) != 0 &&
               (ss1->getTextureMode(0, GL_TEXTURE_2D) & osg::StateAttribute::ON) != 0,
               "associated texture GL mode stays enabled and keeps the protected flag");
+#else
+    ctx.note("associated texture GL mode check skipped: OSG built without fixed-function texture modes");
+#endif
 
     osg::Geometry* g0 = scene.geometries[0].get();
     osg::Geometry* g1 = scene.geometries[1].get();
@@ -358,6 +383,7 @@ static void testGlobalNodeOptimizer(osgVerse::Test::Context& ctx)
     ctx.check(gated.geodes[0]->getStateSet()->getTextureAttribute(0, osg::StateAttribute::TEXTURE) !=
               gated.geodes[1]->getStateSet()->getTextureAttribute(0, osg::StateAttribute::TEXTURE),
               "shareTextures() does nothing when SharingTextures is disabled");
+    ResourceManager::setSharingMask(*gated.root, ResourceManager::SHARE_ALL);
     params.nodeOptimizer.get()->shareTextures(*gated.root);
     ctx.check(gated.geodes[0]->getStateSet()->getTextureAttribute(0, osg::StateAttribute::TEXTURE) ==
               gated.geodes[1]->getStateSet()->getTextureAttribute(0, osg::StateAttribute::TEXTURE),
@@ -371,6 +397,7 @@ static void testGlobalNodeOptimizer(osgVerse::Test::Context& ctx)
     osg::Texture* tex1 = dynamic_cast<osg::Texture*>(
         forced.geodes[1]->getStateSet()->getTextureAttribute(0, osg::StateAttribute::TEXTURE));
     ctx.check(tex0 != tex1, "forced scene starts with distinct textures");
+    ResourceManager::setSharingMask(*forced.root, ResourceManager::SHARE_ALL);
     noParams.nodeOptimizer.get()->shareBuffers(*forced.root);
     ctx.check(forced.geometries[0]->getVertexArray() == forced.geometries[1]->getVertexArray() &&
               forced.geometries[0]->getPrimitiveSet(0) == forced.geometries[1]->getPrimitiveSet(0),
@@ -391,8 +418,10 @@ static void testGlobalNodeOptimizer(osgVerse::Test::Context& ctx)
               "explicit shareResources(true, ...) forces texture sharing");
 
     // End-to-end: reading a scene with the default read callback shares textures automatically
+    // when the scene root carries a sharing mask
     DuplicateScene readScene = makeDuplicateScene("rm_auto_read.png", 81, 82,
         "void main() { gl_Position = vec4(0.2, 0.6, 0.4, 1.0); }");
+    ResourceManager::setSharingMask(*readScene.root, ResourceManager::SHARE_ALL);
     std::string file = ctx.output("resource_manager_auto.osgb");
     ctx.check(osgDB::writeNodeFile(*readScene.root, file), "auto-read test scene writes to .osgb");
     osg::ref_ptr<osg::Node> loaded = osgDB::readNodeFile(file);
@@ -422,6 +451,83 @@ static void testGlobalNodeOptimizer(osgVerse::Test::Context& ctx)
     ResourceManager::instance()->pruneExpired();
     ctx.check(ResourceManager::instance()->getTexture("rm_auto_read.png") == NULL,
               "released read scene texture is pruned from ResourceManager");
+
+    // Without a sharing mask, automatic read sharing leaves the scene untouched
+    DuplicateScene noMaskScene = makeDuplicateScene("rm_auto_nomask.png", 83, 84,
+        "void main() { gl_Position = vec4(0.5, 0.2, 0.7, 1.0); }");
+    std::string noMaskFile = ctx.output("resource_manager_auto_nomask.osgb");
+    ctx.check(osgDB::writeNodeFile(*noMaskScene.root, noMaskFile), "unmasked scene writes to .osgb");
+    osg::ref_ptr<osg::Node> noMaskLoaded = osgDB::readNodeFile(noMaskFile);
+    ctx.check(noMaskLoaded.valid(), "unmasked scene reads back");
+    if (noMaskLoaded.valid())
+    {
+        GeodeCollector collector; noMaskLoaded->accept(collector);
+        ctx.check(collector.geodes.size() == 2, "unmasked scene contains two geodes");
+        if (collector.geodes.size() == 2)
+        {
+            osg::Texture* t0 = stateSetTexture(collector.geodes[0]);
+            osg::Texture* t1 = stateSetTexture(collector.geodes[1]);
+            ctx.check(t0 != NULL && t1 != NULL && t0 != t1,
+                      "GlobalNodeOptimizer skips scenes without sharing mask");
+        }
+    }
+    ctx.check(ResourceManager::instance()->getTexture("rm_auto_nomask.png") == NULL,
+              "unmasked read scene texture is not registered in ResourceManager");
+}
+
+static void testSharingMaskSemantics(osgVerse::Test::Context& ctx)
+{
+    ResourceManager* rm = ResourceManager::instance();
+    const std::string shader = "void main() { gl_Position = vec4(0.3, 0.4, 0.5, 1.0); }";
+
+    // Inherited ON from root applies to children
+    DuplicateScene inherited = makeDuplicateScene("rm_mask_inherit.png", 101, 102, shader);
+    ctx.check(ResourceManager::getSharingMask(*inherited.root) == ResourceManager::SHARE_NONE &&
+              ResourceManager::getSharingMaskFlags(*inherited.root) == 0,
+              "sharing mask and flags are unset by default");
+    ResourceManager::setSharingMask(*inherited.root, ResourceManager::SHARE_IMAGES);
+    ctx.check(ResourceManager::getSharingMask(*inherited.root) == ResourceManager::SHARE_IMAGES &&
+              ResourceManager::getSharingMaskFlags(*inherited.root) == osg::StateAttribute::ON,
+              "setSharingMask() stores mask and ON flag as user values");
+    rm->shareNodeResources(*inherited.root, ResourceManager::SHARE_ALL);
+    osg::Texture* i0 = stateSetTexture(inherited.geodes[0].get());
+    osg::Texture* i1 = stateSetTexture(inherited.geodes[1].get());
+    ctx.check(i0 != NULL && i1 != NULL && i0 != i1, "SHARE_IMAGES does not share textures");
+    ctx.check(i0 && i1 && i0->getImage(0) != NULL && i0->getImage(0) == i1->getImage(0),
+              "root sharing mask is inherited by children");
+    ctx.check(inherited.geometries[0]->getVertexArray() != inherited.geometries[1]->getVertexArray(),
+              "SHARE_IMAGES leaves buffers untouched");
+
+    // OFF on a child disables sharing for it
+    DuplicateScene offScene = makeDuplicateScene("rm_mask_off.png", 111, 112, shader);
+    ResourceManager::setSharingMask(*offScene.root, ResourceManager::SHARE_IMAGES | ResourceManager::SHARE_TEXTURES);
+    ResourceManager::setSharingMask(*offScene.geodes[1], ResourceManager::SHARE_NONE, osg::StateAttribute::OFF);
+    rm->shareNodeResources(*offScene.root, ResourceManager::SHARE_ALL);
+    osg::Texture* o0 = stateSetTexture(offScene.geodes[0].get());
+    osg::Texture* o1 = stateSetTexture(offScene.geodes[1].get());
+    ctx.check(o0 != NULL && o1 != NULL && o0 != o1, "OFF on a child disables inherited sharing");
+    ctx.check(o0 && o1 && o0->getImage(0) != o1->getImage(0),
+              "OFF on a child keeps its images unshared");
+
+    // Parent OVERRIDE replaces child's own setting; PROTECTED resists it
+    DuplicateScene overrideScene = makeDuplicateScene("rm_mask_override.png", 121, 122, shader);
+    ResourceManager::setSharingMask(*overrideScene.root, ResourceManager::SHARE_IMAGES | ResourceManager::SHARE_TEXTURES,
+                                    osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+    ResourceManager::setSharingMask(*overrideScene.geodes[1], ResourceManager::SHARE_NONE, osg::StateAttribute::ON);
+    rm->shareNodeResources(*overrideScene.root, ResourceManager::SHARE_ALL);
+    osg::Texture* v0 = stateSetTexture(overrideScene.geodes[0].get());
+    osg::Texture* v1 = stateSetTexture(overrideScene.geodes[1].get());
+    ctx.check(v0 != NULL && v0 == v1, "parent OVERRIDE forces child sharing mask");
+
+    DuplicateScene protectedScene = makeDuplicateScene("rm_mask_protected.png", 131, 132, shader);
+    ResourceManager::setSharingMask(*protectedScene.root, ResourceManager::SHARE_ALL,
+                                    osg::StateAttribute::ON | osg::StateAttribute::OVERRIDE);
+    ResourceManager::setSharingMask(*protectedScene.geodes[1], ResourceManager::SHARE_NONE,
+                                    osg::StateAttribute::ON | osg::StateAttribute::PROTECTED);
+    rm->shareNodeResources(*protectedScene.root, ResourceManager::SHARE_ALL);
+    osg::Texture* p0 = stateSetTexture(protectedScene.geodes[0].get());
+    osg::Texture* p1 = stateSetTexture(protectedScene.geodes[1].get());
+    ctx.check(p0 != NULL && p1 != NULL && p0 != p1, "PROTECTED child resists parent OVERRIDE");
 }
 
 int main(int argc, char** argv)
@@ -435,6 +541,7 @@ int main(int argc, char** argv)
     testObservationAndPruning(ctx);
     testHashSemantics(ctx);
     testShareNodeResources(ctx);
+    testSharingMaskSemantics(ctx);
     testGlobalNodeOptimizer(ctx);
 
     std::cout << (ctx.failures() == 0 ? "All ResourceManager checks passed.\n"

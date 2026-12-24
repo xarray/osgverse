@@ -4,6 +4,7 @@
 #include <osg/Image>
 #include <osg/Geometry>
 #include <osg/Program>
+#include <osg/StateAttribute>
 #include <osg/Texture>
 #include <osg/Object>
 #include <osg/observer_ptr>
@@ -45,6 +46,17 @@ namespace osgVerse
 
         static ResourceManager* instance();
 
+        /** Set the sharing mask (ShareOption bit flags) of a scene graph node, similar to
+            Pipeline::setPipelineMask(). Nodes without a sharing mask do not take part in
+            resource sharing. flags follows the osg::StateAttribute convention:
+            ON applies the mask to the node and its children (inherited),
+            OFF disables sharing for the node and its children,
+            OVERRIDE forces the parent's mask/flags onto children unless a child is PROTECTED. */
+        static void setSharingMask(osg::Object& node, unsigned int mask,
+                                   unsigned int flags = osg::StateAttribute::ON);
+        static unsigned int getSharingMask(osg::Object& node);
+        static unsigned int getSharingMaskFlags(osg::Object& node);
+
         /** Check a new image and return the shared one if already exists in manager.
             Images are first matched by fileName (fast path, with image layout/metadata
             verification) and then by a metadata+content hash. */
@@ -70,7 +82,11 @@ namespace osgVerse
             SHARE_TEXTURES : share osg::Texture objects in StateSets (their images are shared
                              as well when SHARE_IMAGES is combined);
             SHARE_BUFFERS  : share geometry arrays and index buffers;
-            SHARE_SHADERS  : share shaders inside osg::Program attributes. */
+            SHARE_SHADERS  : share shaders inside osg::Program attributes.
+            Only nodes with an effective sharing mask (setSharingMask() or inherited from an
+            ancestor) are processed; the effective mask is intersected with 'options'. Nodes
+            without a mask are left untouched, which avoids hashing every texture of large
+            scenes loaded through globalInitialize()'s SharingTextures hook. */
         void shareNodeResources(osg::Node& node, unsigned int options = SHARE_ALL);
 
         /** Share the resources of one StateSet (textures/programs), can be called directly
