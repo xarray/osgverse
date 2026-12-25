@@ -59,6 +59,8 @@ namespace osgVerse
     class ScriptableProgram;
     class RenderCallbackXR;
     class ExposureController;
+    class NISUpscalerModule;
+    class VRSImageModule;
 
     /** Texture buffer objects (samplerBuffer) are core since desktop GL 3.1 / GLSL 1.40 and
         GLES 3.1, and are what LightModule uploads the light parameter table and the light cluster
@@ -93,9 +95,11 @@ namespace osgVerse
         int glVersion, glslVersion;
         bool glslSupported, fboSupported;
         bool drawBuffersSupported, depthStencilSupported;
+        bool vrsSupported;  // GL_NV_shading_rate_image (NVIDIA Turing+ desktop GL)
 
         GLVersionData() : glVersion(0), glslVersion(0), glslSupported(false), fboSupported(false),
-                          drawBuffersSupported(false), depthStencilSupported(false) {}
+                          drawBuffersSupported(false), depthStencilSupported(false),
+                          vrsSupported(false) {}
         void copy(GLVersionData* data);  // copy from another version checker
 
         /** Lightweight capability-only score in [0, 100]. No rendering benchmark is run; the
@@ -132,6 +136,8 @@ namespace osgVerse
         virtual DecalModule* asDecalModule() { return NULL; }
         virtual UserInputModule* asUserInputModule() { return NULL; }
         virtual VirtualShadowModule* asVirtualShadowModule() { return NULL; }
+        virtual NISUpscalerModule* asNISUpscalerModule() { return NULL; }
+        virtual VRSImageModule* asVRSImageModule() { return NULL; }
     };
 
     /** Effect pipeline using a list of slave cameras, without invading main scene graph
@@ -637,6 +643,16 @@ namespace osgVerse
             post effects (tone mapping) stages; it is ignored on the GLES/WebGL builds or
             without them */
         int upscaling;
+        /** Variable Rate Shading (GL_NV_shading_rate_image) module. When enabled,
+            setupStandardPipeline() creates a VRSImageModule attached to the GBuffer and
+            forward cameras: the user supplies an R8UI shading rate image (one palette index
+            per 16x16 tile) via vrsRateImage, or leaves it NULL to get a default foveated
+            image. It is a no-op when the extension is absent (AMD/Intel/Mesa/GLES/WebGL) */
+        bool enableVRS;
+        /** User-supplied R8UI shading rate image (GL_R8UI / GL_RED_INTEGER / GL_UNSIGNED_BYTE),
+            sized ceil(stageWidth / texelWidth) x ceil(stageHeight / texelHeight). Each byte
+            indexes the palette configured on VRSImageModule (0=none, 1=1x1, 2=2x2, 3=4x4) */
+        osg::ref_ptr<osg::Image> vrsRateImage;
         /** Virtual shadow map (VSM) component. When enabled, setupStandardPipeline() creates a
             VirtualShadowModule next to the cascade ShadowModule: it rasterises the pages of a
             world-anchored page table and the per-light loop of the PBR lighting shader samples

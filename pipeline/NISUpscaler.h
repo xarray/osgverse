@@ -10,6 +10,7 @@
 #include <osg/NodeCallback>
 #include <osg/RenderInfo>
 #include <osg/StateSet>
+#include "Pipeline.h"
 
 struct NISOptimizer;
 struct NISConfig;
@@ -280,6 +281,47 @@ namespace osgVerse
 
     protected:
         osg::ref_ptr<NISUpscaler> _upscaler;  // keeps the upscaler alive with the camera callback
+    };
+
+    /**
+     * Pipeline module wrapping NVIDIA Image Scaling (NIS).
+     *
+     * Follows the LightModule / ShadowModule pattern: constructed with a name and a Pipeline,
+     * registers itself with Pipeline::addModule(), and owns the setup of the NISUpscaling stage
+     * (which dispatches the compute shader in its pre-draw callback) and the upscaled output
+     * texture consumed by the final display stage. All the NIS wiring previously done inline
+     * in setupStandardPipelineEx() now lives in createStages().
+     */
+    class NISUpscalerModule : public RenderingModuleBase
+    {
+    public:
+        NISUpscalerModule(const std::string& name, Pipeline* pipeline,
+                          int upscaling = 0, float sharpness = 0.5f);
+        virtual NISUpscalerModule* asNISUpscalerModule() { return this; }
+        virtual void operator()(osg::Node* node, osg::NodeVisitor* nv);
+
+        /** Create the NISUpscaling work stage from the color buffer of 'inputStage'
+            (usually the last stage before the final display stage). Returns NULL when NIS
+            cannot be initialized, in which case no stage is added to the pipeline. */
+        Pipeline::Stage* createStages(Pipeline::Stage* inputStage);
+
+        void setUpscaling(int factor) { _upscaling = factor; }
+        int getUpscaling() const { return _upscaling; }
+        void setSharpness(float s) { _sharpness = s; }
+        float getSharpness() const { return _sharpness; }
+        NISUpscaler* getUpscaler() { return _upscaler.get(); }
+        const NISUpscaler* getUpscaler() const { return _upscaler.get(); }
+        Pipeline::Stage* getStage() { return _stage.get(); }
+
+    protected:
+        virtual ~NISUpscalerModule();
+
+        std::string _name;
+        osg::observer_ptr<Pipeline> _pipeline;
+        int _upscaling;
+        float _sharpness;
+        osg::ref_ptr<NISUpscaler> _upscaler;
+        osg::observer_ptr<Pipeline::Stage> _stage;
     };
 }
 

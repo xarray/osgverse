@@ -3,8 +3,8 @@ SET(LIBRARY_INCLUDE_FILES
     Pipeline.h DeferredCallback.h UserInputModule.h ShadowModule.h DecalModule.h LightModule.h LightCluster.h
     HistoryBufferCallback.h ResourceManager.h LightDrawable.h SkyBox.h NodeSelector.h MultiEffectNode.h
     ExternalTexture2D.h SymbolManager.h Drawer2D.h IncrementalCompiler.h IntersectionManager.h Rasterizer.h
-    ShaderLibrary.h RenderCallbackXR.h NISUpscaler.h Allocator.h VolumetricCloud.h CloudFormBaker.h CSGNode.h
-    PipelinePathTracing.h PathTracingMaterial.h
+    ShaderLibrary.h RenderCallbackXR.h NISUpscaler.h VRSImageModule.h Allocator.h VolumetricCloud.h
+    CloudFormBaker.h CSGNode.h PipelinePathTracing.h PathTracingMaterial.h
     Utilities.h Global.h PerfProfiler.h PerfAnalyzer.h NaniteRenderer.h GpuDriven.h
 )
 SET(VSM_INCLUDE_FILES
@@ -17,9 +17,9 @@ SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES} ${VSM_INCLUDE_FILES}
     ShadowModule.cpp DecalModule.cpp LightModule.cpp LightCluster.cpp LightDrawable.cpp HistoryBufferCallback.cpp
     SkyBox.cpp NodeSelector.cpp MultiEffectNode.cpp SymbolManager.cpp Drawer2D.cpp IncrementalCompiler.cpp
     IntersectionManager.cpp Rasterizer.cpp ShaderLibrary.cpp RenderCallbackXR.cpp ExternalTexture2D.cpp
-    NISUpscaler.cpp VolumetricCloud.cpp CloudFormBaker.cpp CSGNode.cpp CSGNodeRenderer.cpp ResourceManager.cpp
-    PipelinePathTracing.cpp PathTracingMaterial.cpp
-    Utilities.cpp UtilitiesEx.cpp UtilitiesAgent.cpp PerfProfiler.cpp PerfAnalyzer.cpp NaniteRenderer.cpp GpuDriven.cpp
+    NISUpscaler.cpp VRSImageModule.cpp VolumetricCloud.cpp CloudFormBaker.cpp CSGNode.cpp CSGNodeRenderer.cpp
+    ResourceManager.cpp PipelinePathTracing.cpp PathTracingMaterial.cpp GpuDriven.cpp
+    Utilities.cpp UtilitiesEx.cpp UtilitiesAgent.cpp PerfProfiler.cpp PerfAnalyzer.cpp NaniteRenderer.cpp
     vsm/VirtualShadowPageTable.cpp vsm/VirtualShadowTilePool.cpp vsm/VirtualShadowScheduler.cpp
     vsm/VirtualShadowMap.cpp vsm/VirtualShadowPageRenderer.cpp vsm/VirtualShadowModule.cpp
 )

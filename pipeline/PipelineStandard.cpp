@@ -10,6 +10,7 @@
 #include "IntersectionManager.h"
 #include "NodeSelector.h"
 #include "NISUpscaler.h"
+#include "VRSImageModule.h"
 #include "Utilities.h"
 #include "Global.h"
 
@@ -235,6 +236,10 @@ public:
         if (versionString != NULL) d->version = versionString;
         if (rendererString != NULL) d->renderer = rendererString;
         if (extensions != NULL) d->extensions = splitExtensions(extensions);
+        // glGetString(GL_EXTENSIONS) returns NULL in a core profile, so query OSG's
+        // glGetStringi-based extension table for VRS instead of parsing the string above
+        d->vrsSupported = osg::isGLExtensionSupported(state->getContextID(),
+                                                     "GL_NV_shading_rate_image");
         if (!d->capabilities.empty()) return;  // query only once
 
         // Check graphics card performance
@@ -434,6 +439,7 @@ namespace osgVerse
         glslSupported = data->glslSupported; fboSupported = data->fboSupported;
         drawBuffersSupported = data->drawBuffersSupported;
         depthStencilSupported = data->depthStencilSupported;
+        vrsSupported = data->vrsSupported;
     }
 
     int GLVersionData::score() const
@@ -680,7 +686,7 @@ namespace osgVerse
         enableVSync(true), enableMRT(true), enableAO(true), enablePostEffects(true),
         enableUserInput(false), enableDepthPartition(false), enableVR(false), enable3DGS(true),
         enableTAA(false), enableBloom(true), enableExposure(true), useDeferredSky(false),
-        enableInstancing(false), upscaling(0), enableGI(true), taaJitter(false),
+        enableInstancing(false), upscaling(0), enableVRS(false), enableGI(true), taaJitter(false),
         enableVirtualShadowMap(false)
     {
         obtainScreenResolution(originWidth, originHeight);
@@ -706,7 +712,7 @@ namespace osgVerse
         enableVSync(true), enableMRT(true), enableAO(true), enablePostEffects(true),
         enableUserInput(false), enableDepthPartition(false), enableVR(false), enable3DGS(true),
         enableTAA(false), enableBloom(true), enableExposure(true), useDeferredSky(false),
-        enableInstancing(false), upscaling(0), enableGI(true), taaJitter(false),
+        enableInstancing(false), upscaling(0), enableVRS(false), enableGI(true), taaJitter(false),
         enableVirtualShadowMap(false)
     {
         obtainScreenResolution(originWidth, originHeight);
@@ -1844,52 +1850,14 @@ namespace osgVerse
                 gbuffer->getBufferTexture(osg::Camera::DEPTH_BUFFER));
         }
 
-        // Optional last pass: NVIDIA Image Scaling. Its input is the color buffer of the last
-        // stage above, which the pipeline rendered at the reduced render resolution, while its
-        // output is a full-sized texture presented by the final stage below
+        // Optional last pass: NVIDIA Image Scaling. Setup is owned by NISUpscalerModule, which
+        // creates the NISUpscaling work stage from the color buffer of the last stage above and
+        // exposes the full-sized upscaled texture to the final display stage below
+        osg::ref_ptr<osgVerse::NISUpscalerModule> nisModule;
         if (upscaling > 0)
         {
-            osgVerse::Pipeline::Stage* colorStage = p->getStage(p->getNumStages() - 1);
-            osg::Texture* colorBuffer =
-                colorStage ? colorStage->getBufferTexture(osg::Camera::COLOR_BUFFER) : NULL;
-            osg::Texture2D* inputTexture = dynamic_cast<osg::Texture2D*>(colorBuffer);
-            if (inputTexture != NULL)
-            {
-                int inW = inputTexture->getTextureWidth(), inH = inputTexture->getTextureHeight();
-                int outW = (int)p->getStageSize()[0], outH = (int)p->getStageSize()[1];
-                osg::ref_ptr<osg::Texture2D> outputTexture =
-                    osgVerse::NISUpscaler::createTexture(outW, outH);
-                osg::ref_ptr<osgVerse::NISUpscaler> nis = new osgVerse::NISUpscaler(
-                    (upscaling > 1) ? osgVerse::NISUpscaler::SCALER :
-                                      osgVerse::NISUpscaler::SHARPEN);
-                if (outputTexture.valid() && nis->initialize(inW, inH, outW, outH, 0.5f))
-                {
-                    nis->setInputTexture(inputTexture);
-                    nis->setOutputTexture(outputTexture.get());
-
-                    osgVerse::Pipeline::BufferDescriptions buffers;
-                    buffers.push_back(osgVerse::Pipeline::BufferDescription(
-                        "UpscaledBuffer", osgVerse::Pipeline::RGBA_INT8, outputTexture.get()));
-                    osgVerse::Pipeline::Stage* nisStage =
-                        p->addWorkStage("NISUpscaling", 1.0f, NULL, NULL, buffers);
-
-                    // The stage itself draws nothing: its pre-draw callback dispatches the NIS
-                    // compute shader, which writes the upscaled texture through an image binding.
-                    // The quad of a work stage and the buffer clear are therefore both removed
-                    osg::Camera* nisCamera = nisStage->camera.get();
-                    nisCamera->removeChildren(0, nisCamera->getNumChildren());
-                    nisCamera->setClearMask(0);
-                    nisCamera->setPreDrawCallback(new osgVerse::NISDrawCallback(nis.get()));
-                }
-                else
-                {
-                    OSG_WARN << "[StandardPipeline] Failed to initialize NIS upscaling from "
-                             << inW << "x" << inH << " to " << outW << "x" << outH << std::endl;
-                }
-            }
-            else
-                OSG_WARN << "[StandardPipeline] NIS upscaling needs a Texture2D color buffer."
-                         << std::endl;
+            nisModule = new osgVerse::NISUpscalerModule("NISUpscaler", p, upscaling);
+            nisModule->createStages(p->getStage(p->getNumStages() - 1));
         }
 
         // Final stage (color grading)
@@ -1917,6 +1885,18 @@ namespace osgVerse
         }
         p->applyStagesToView(view, mainCam, spp.forwardMask);
         p->requireDepthBlit(gbuffer, true);
+
+        // Optional Variable Rate Shading module (GL_NV_shading_rate_image): hooks the GBuffer
+        // and forward cameras only so shadow, post-processing and UI stay at full rate. It
+        // detects the extension lazily on the first draw and becomes a no-op if unsupported
+        osg::ref_ptr<osgVerse::VRSImageModule> vrsModule;
+        if (spp.enableVRS)
+        {
+            vrsModule = new osgVerse::VRSImageModule("VRSImage", p);
+            if (spp.vrsRateImage.valid()) vrsModule->setRateImage(spp.vrsRateImage.get());
+            vrsModule->createStages(gbuffer, p->getForwardCamera());
+            mainCam->addUpdateCallback(vrsModule.get());
+        }
 
         // Forward-shading objects (drawn by the main camera with the forwardMask) can use the
         // same PBR lighting as the deferred pass: create a stateset with

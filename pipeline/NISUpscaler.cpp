@@ -662,4 +662,65 @@ void main()
         return chain;
 #endif
     }
+
+    NISUpscalerModule::NISUpscalerModule(const std::string& name, Pipeline* pipeline,
+                                         int upscaling, float sharpness)
+        : _name(name), _pipeline(pipeline), _upscaling(upscaling), _sharpness(sharpness)
+    {
+    }
+
+    NISUpscalerModule::~NISUpscalerModule()
+    {
+    }
+
+    void NISUpscalerModule::operator()(osg::Node* node, osg::NodeVisitor* nv)
+    {
+        traverse(node, nv);
+    }
+
+    Pipeline::Stage* NISUpscalerModule::createStages(Pipeline::Stage* inputStage)
+    {
+        if (!_pipeline.valid() || _upscaling <= 0) return NULL;
+
+        osg::Texture2D* inputTexture = inputStage ?
+            dynamic_cast<osg::Texture2D*>(inputStage->getBufferTexture(osg::Camera::COLOR_BUFFER)) : NULL;
+        if (inputTexture == NULL)
+        {
+            OSG_WARN << "[NISUpscalerModule] NIS upscaling needs a Texture2D color buffer."
+                     << std::endl;
+            return NULL;
+        }
+
+        int inW = inputTexture->getTextureWidth(), inH = inputTexture->getTextureHeight();
+        int outW = (int)_pipeline->getStageSize()[0], outH = (int)_pipeline->getStageSize()[1];
+        osg::ref_ptr<osg::Texture2D> outputTexture = NISUpscaler::createTexture(outW, outH);
+        _upscaler = new NISUpscaler((_upscaling > 1) ? NISUpscaler::SCALER : NISUpscaler::SHARPEN);
+        if (!outputTexture.valid() || !_upscaler->initialize(inW, inH, outW, outH, _sharpness))
+        {
+            OSG_WARN << "[NISUpscalerModule] Failed to initialize NIS upscaling from "
+                     << inW << "x" << inH << " to " << outW << "x" << outH << std::endl;
+            _upscaler = NULL;
+            return NULL;
+        }
+        _upscaler->setInputTexture(inputTexture);
+        _upscaler->setOutputTexture(outputTexture.get());
+
+        Pipeline::BufferDescriptions buffers;
+        buffers.push_back(Pipeline::BufferDescription(
+            "UpscaledBuffer", Pipeline::RGBA_INT8, outputTexture.get()));
+        _stage = _pipeline->addWorkStage("NISUpscaling", 1.0f, NULL, NULL, buffers);
+
+        // The stage itself draws nothing: its pre-draw callback dispatches the NIS compute
+        // shader, which writes the upscaled texture through an image binding. The quad of a
+        // work stage and the buffer clear are therefore both removed
+        osg::Camera* nisCamera = _stage->camera.get();
+        nisCamera->removeChildren(0, nisCamera->getNumChildren());
+        nisCamera->setClearMask(0);
+        nisCamera->setPreDrawCallback(new NISDrawCallback(_upscaler.get()));
+
+        _pipeline->addModule(_name, this);
+        OSG_NOTICE << "[NISUpscalerModule] Created " << _name << " (" << inW << "x" << inH
+                   << " -> " << outW << "x" << outH << ")" << std::endl;
+        return _stage.get();
+    }
 }

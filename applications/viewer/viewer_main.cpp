@@ -18,6 +18,7 @@
 #include <pipeline/Pipeline.h>
 #include <pipeline/LightModule.h>
 #include <pipeline/ShadowModule.h>
+#include <pipeline/VRSImageModule.h>
 #include <pipeline/Utilities.h>
 #include <readerwriter/DatabasePager.h>
 #include <readerwriter/Utilities.h>
@@ -416,6 +417,8 @@ int main(int argc, char** argv)
     // window is created; the GL2 build also needs its compatibility profile for the
     // fixed-function states it still uses
     int upscaling = 0; arguments.read("--upscaling", upscaling);
+    bool enableVRS = arguments.read("--vrs");
+    std::string vrsImageFile; arguments.read("--vrs-image", vrsImageFile);
     if (upscaling > 0)
     {
         osg::DisplaySettings* ds = osg::DisplaySettings::instance();
@@ -436,6 +439,32 @@ int main(int argc, char** argv)
     // query (and runs no rendering stress test) compared with the normal startup path.
     osgVerse::GLVersionData* glData = pipeline->getVersionData();
     if (!glData) glData = osgVerse::queryOpenGLVersion(pipeline.get(), false, NULL);
+
+    // Variable Rate Shading: --vrs enables a default foveated rate image (center 1x1,
+    // periphery 4x4/no invocations), --vrs-image <file> overrides it with a user rate image
+    if (enableVRS)
+    {
+        if (glData && !glData->vrsSupported)
+        {
+            OSG_WARN << "[Viewer] --vrs ignored: GL_NV_shading_rate_image is not supported "
+                     << "by this GPU/driver (requires NVIDIA Turing+ with desktop GL 4.5)"
+                     << std::endl;
+            enableVRS = false;
+        }
+        else
+        {
+            if (!vrsImageFile.empty())
+            {
+                params.vrsRateImage = osgVerse::VRSImageModule::loadRateImage(vrsImageFile);
+                if (!params.vrsRateImage.valid())
+                {
+                    OSG_WARN << "[Viewer] --vrs-image failed to load " << vrsImageFile
+                             << "; using the default foveated rate image" << std::endl;
+                }
+            }
+            params.enableVRS = true;
+        }
+    }
 
     if (arguments.read("--msaa-4x")) params.coverageSamples = osgVerse::Pipeline::COVERAGE_SAMPLES_4X;
     else if (arguments.read("--msaa-16x")) params.coverageSamples = osgVerse::Pipeline::COVERAGE_SAMPLES_16X;
