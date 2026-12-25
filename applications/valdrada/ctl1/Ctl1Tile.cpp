@@ -7,7 +7,8 @@
 #include <osg/GLExtensions>
 #include <osg/State>
 #include <osgUtil/SmoothingVisitor>
-#include <pipeline/Pipeline.h>
+#include <osgDB/Options>
+#include <readerwriter/Utilities.h>
 #include "Ctl1Shader.h"
 #include "Ctl1BuildingFilter.h"
 #include "Ctl1GroundFilter.h"
@@ -1931,11 +1932,14 @@ namespace osgVerseCtl1
             osgVerse::Ctl1LampManager::instance()->addSegment(tileId, lamps);
         }
 
-        int slots[3] = { -1, -1, -1 };
-        // Pipeline's static flag lives in a static library, so this DLL would see a
-        // different copy. The app publishes the resolved slots through Ctl1ShaderManager.
-        bool instanced = osgVerse::Ctl1ShaderManager::instance()->getFurnitureInstancing(slots) &&
-                         slots[0] >= 0 && slots[1] >= 0 && slots[2] >= 0;
+        osgVerse::InstancingData* inst =
+            osgVerse::InstancingData::get();
+        int slots[3] = { inst ? inst->getSlot(0) : -1,
+                         inst ? inst->getSlot(1) : -1,
+                         inst ? inst->getSlot(2) : -1 };
+        // InstancingData lives in the shared readerwriter library, so the host
+        // application and this reader observe the same singleton
+        bool instanced = slots[0] >= 0 && slots[1] >= 0 && slots[2] >= 0;
         std::map<unsigned int, std::vector<FurnInstance> > groups;
         if (instanced)
         {

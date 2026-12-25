@@ -173,9 +173,10 @@ struct BatchCollector : public osg::NodeVisitor
     void collectBatch(const osg::Geometry& geometry)
     {
         ++batches;
-        const int slotT = osgVerse::Pipeline::getInstancingAttributeSlot(0);
-        const int slotR = osgVerse::Pipeline::getInstancingAttributeSlot(1);
-        const int slotS = osgVerse::Pipeline::getInstancingAttributeSlot(2);
+        osgVerse::InstancingData* inst = osgVerse::InstancingData::get();
+        const int slotT = inst ? inst->getSlot(0) : -1;
+        const int slotR = inst ? inst->getSlot(1) : -1;
+        const int slotS = inst ? inst->getSlot(2) : -1;
         const osg::Array* tArr = geometry.getVertexAttribArray(slotT);
         const osg::Array* rArr = geometry.getVertexAttribArray(slotR);
         const osg::Array* sArr = geometry.getVertexAttribArray(slotS);
@@ -218,12 +219,12 @@ static void testFragmentsInstancing(osgVerse::Test::Context& ctx)
     osg::ref_ptr<osgDB::Options> opt = new osgDB::Options("FragmentsInstancing=1");
 
     // With pipeline instancing disabled the plugin must keep the standard A scene
-    osgVerse::Pipeline::setInstancingEnabled(false);
+    osgVerse::InstancingData::instance()->setFlag(osgVerse::Instancing_None);
     osg::ref_ptr<osg::Node> fallback = osgDB::readNodeFile(file, opt.get());
     ctx.check(fallback.valid() && extraValue(*fallback, "fragments.instancing.valid") == "0",
               "Fragments instancing: disabled pipeline instancing falls back to the standard scene");
 
-    osgVerse::Pipeline::setInstancingEnabled(true);
+    osgVerse::InstancingData::instance()->setFlag(osgVerse::Instancing_Pipeline);
     osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(file, opt.get());
     ctx.check(node.valid() && extraValue(*node, "fragments.instancing.valid") == "1",
               "Fragments instancing: enabled option builds the instanced layer");
@@ -246,7 +247,7 @@ static void testFragmentsInstancing(osgVerse::Test::Context& ctx)
         ctx.check(elements.elements.size() > 0,
                   "Fragments instancing: semantic element nodes stay in the scene graph");
     }
-    osgVerse::Pipeline::setInstancingEnabled(false);
+    osgVerse::InstancingData::instance()->setFlag(osgVerse::Instancing_None);
 }
 
 static void testFragmentsGpuDriven(osgVerse::Test::Context& ctx)
@@ -435,6 +436,123 @@ static void testDwgWriterOptions(osgVerse::Test::Context& ctx)
               "DWG writer: unknown DwgVersion is rejected");
 }
 
+static void testRvmVuePlugin(osgVerse::Test::Context& ctx)
+{
+    // Minimal AVEVA RVM: one CNTB group with one Box primitive.
+    struct Chunk { const char* tag; std::vector<uint8_t> body; };
+    std::vector<Chunk> chunks;
+    auto beginChunk = [&](const char* tag) { chunks.push_back(Chunk{tag, {}}); return &chunks.back().body; };
+    auto p32 = [](std::vector<uint8_t>& body, uint32_t v) {
+        body.push_back((uint8_t)(v >> 24)); body.push_back((uint8_t)(v >> 16));
+        body.push_back((uint8_t)(v >> 8)); body.push_back((uint8_t)v);
+    };
+    auto pf32 = [&](std::vector<uint8_t>& body, float v) { uint32_t b = 0; memcpy(&b, &v, 4); p32(body, b); };
+    auto pstr = [&](std::vector<uint8_t>& body, const char* text) {
+        size_t len = strlen(text); uint32_t words = (uint32_t)std::max<size_t>(1, (len + 4) / 4);
+        p32(body, words); size_t s = body.size(); body.resize(s + words * 4, 0);
+        memcpy(&body[s], text, len);
+    };
+    {
+        std::vector<uint8_t>* b = beginChunk("HEAD");
+        p32(*b, 2); pstr(*b, "test"); pstr(*b, ""); pstr(*b, ""); pstr(*b, ""); pstr(*b, "UTF-8");
+        b = beginChunk("MODL");
+        p32(*b, 1); pstr(*b, "TESTPROJ"); pstr(*b, "/TESTMODEL");
+        b = beginChunk("CNTB");
+        p32(*b, 2); pstr(*b, "/TEST"); pf32(*b, 0); pf32(*b, 0); pf32(*b, 0); p32(*b, 2);
+        b = beginChunk("PRIM");
+        p32(*b, 1); p32(*b, 2);
+        const float matrix[12] = {0.001f,0,0, 0,0.001f,0, 0,0,0.001f, 0,0,0};
+        const float bbox[6] = {-500,-500,-500, 500,500,500};
+        for (int i = 0; i < 12; ++i) pf32(*b, matrix[i]);
+        for (int i = 0; i < 6; ++i) pf32(*b, bbox[i]);
+        pf32(*b, 1000); pf32(*b, 1000); pf32(*b, 1000);
+        b = beginChunk("CNTE");
+        p32(*b, 1);
+        beginChunk("END:");
+    }
+    std::vector<uint8_t> rvm;
+    size_t rvmSize = 0;
+    for (size_t i = 0; i < chunks.size(); ++i) rvmSize += 24 + chunks[i].body.size();
+    rvm.assign(rvmSize, 0);
+    size_t off = 0;
+    auto writeU32BE = [&](size_t at, uint32_t v) {
+        rvm[at] = (uint8_t)(v >> 24); rvm[at + 1] = (uint8_t)(v >> 16);
+        rvm[at + 2] = (uint8_t)(v >> 8); rvm[at + 3] = (uint8_t)v;
+    };
+    for (size_t i = 0; i < chunks.size(); ++i)
+    {
+        for (int k = 0; k < 4; ++k) rvm[off + k * 4 + 3] = (uint8_t)chunks[i].tag[k];
+        writeU32BE(off + 16, (uint32_t)(off + 24 + chunks[i].body.size()));
+        writeU32BE(off + 20, 1);
+        if (!chunks[i].body.empty()) memcpy(&rvm[off + 24], &chunks[i].body[0], chunks[i].body.size());
+        off += 24 + chunks[i].body.size();
+    }
+    std::string rvmPath = ctx.output("plugin_sample.rvm");
+    { std::ofstream out(rvmPath.c_str(), std::ios::binary); out.write((const char*)&rvm[0], (std::streamsize)rvm.size()); }
+    {
+        osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(rvmPath);
+        BimCollector collector; if (node.valid()) node->accept(collector);
+        ctx.check(node.valid() && collector.elements.size() == 1 &&
+                  extraValue(*node, "rvm.primitives") == "1",
+                  "RVM plugin: .rvm reads 1 group / 1 primitive through osgDB");
+    }
+
+    // Minimal SmartPlant Review VUE: one 230 group with an extruded square.
+    std::vector<uint8_t> vue(0x5c0 + 1536, 0);
+    auto writeU32LE = [&](size_t at, uint32_t v) {
+        vue[at] = (uint8_t)v; vue[at + 1] = (uint8_t)(v >> 8);
+        vue[at + 2] = (uint8_t)(v >> 16); vue[at + 3] = (uint8_t)(v >> 24);
+    };
+    auto writeF64LE = [&](size_t at, double v) {
+        uint64_t b = 0; memcpy(&b, &v, 8);
+        for (int k = 0; k < 8; ++k) vue[at + k] = (uint8_t)(b >> (8 * k));
+    };
+    memcpy(&vue[0], "SmartPlant Review", 17);
+    memcpy(&vue[0x40], "SmartPlant3D", 13);
+    memcpy(&vue[0x80], "06.02.00.17", 12);
+    const size_t namesTable = 0x5c0, objOff = 0x600, base = objOff + 0x70;
+    const size_t blkOff = objOff + 0x90, grpOff = blkOff + 0x20, pNodeOff = grpOff + 0x170;
+    const size_t primDataOff = pNodeOff + 0x20, curveDataOff = primDataOff + 0x30;
+    const size_t ptsOff = curveDataOff + 0x10, countsTable = ptsOff + 120 + 16;
+    const size_t nameStrOff = countsTable + 4;
+    vue.resize(nameStrOff + 16, 0);
+    writeU32LE(0x510, (uint32_t)vue.size());
+    writeU32LE(0x558, (uint32_t)namesTable);
+    writeU32LE(0x564, (uint32_t)(namesTable + 4));
+    writeU32LE(0x570, (uint32_t)countsTable);
+    writeU32LE(0x5bc, 1);
+    writeU32LE(namesTable, (uint32_t)nameStrOff);
+    writeU32LE(namesTable + 4, (uint32_t)objOff);
+    memcpy(&vue[nameStrOff], "Piping", 6);
+    writeU32LE(countsTable, 1);
+    writeF64LE(objOff + 0x20, 1.0); writeF64LE(objOff + 0x28, 1.0); writeF64LE(objOff + 0x30, 2.0);
+    writeU32LE(objOff + 0x68, 230);
+    writeU32LE(objOff + 0x70, (uint32_t)blkOff);
+    writeU32LE(blkOff, (uint32_t)(grpOff - base));
+    for (int i = 0; i < 16; ++i)
+        writeF64LE(grpOff + 0x20 + i * 8, (i == 0 || i == 5 || i == 10 || i == 15) ? 1.0 : 0.0);
+    writeU32LE(grpOff + 0x168, (uint32_t)(pNodeOff - base));
+    writeU32LE(pNodeOff + 4, (uint32_t)(primDataOff - base));
+    writeU32LE(pNodeOff + 8, 31);
+    writeF64LE(primDataOff + 16, 2.0);
+    writeU32LE(primDataOff + 0x1c, 0x10000);
+    writeU32LE(primDataOff + 0x20, (uint32_t)(curveDataOff - base));
+    writeU32LE(primDataOff + 0x24, 4);
+    writeU32LE(curveDataOff, (uint32_t)(ptsOff - base));
+    writeU32LE(curveDataOff + 4, 5);
+    const double pts[15] = {0,0,0, 1,0,0, 1,1,0, 0,1,0, 0,0,0};
+    for (int k = 0; k < 15; ++k) writeF64LE(ptsOff + k * 8, pts[k]);
+    std::string vuePath = ctx.output("plugin_sample.vue");
+    { std::ofstream out(vuePath.c_str(), std::ios::binary); out.write((const char*)&vue[0], (std::streamsize)vue.size()); }
+    {
+        osg::ref_ptr<osg::Node> node = osgDB::readNodeFile(vuePath);
+        BimCollector collector; if (node.valid()) node->accept(collector);
+        ctx.check(node.valid() && collector.elements.size() == 1 &&
+                  extraValue(*node, "vue.objects") == "1",
+                  "VUE plugin: .vue reads 1 object through osgDB");
+    }
+}
+
 int main(int argc, char** argv)
 {
     osg::ArgumentParser arguments = osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
@@ -449,6 +567,7 @@ int main(int argc, char** argv)
     testFragmentsWriteAndAutoConvert(ctx);
     testNewCadDecoders(ctx);
     testDwgWriterOptions(ctx);
+    testRvmVuePlugin(ctx);
 
     std::cout << (ctx.failures() == 0 ? "All BIM plugin checks passed.\n"
                                       : "Some BIM plugin checks failed.\n");

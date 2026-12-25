@@ -973,7 +973,7 @@ namespace osgVerse
         }
 
         // EXT_mesh_gpu_instancing affects the attribute bindings of all programs created below
-        Pipeline::setInstancingEnabled(spp.enableInstancing);
+        p->setInstancingEnabled(spp.enableInstancing);
 
         GLVersionData* data = p->getVersionData();
         if (!data) data = queryOpenGLVersion(p, spp.withEmbeddedViewer, mainCam->getGraphicsContext());

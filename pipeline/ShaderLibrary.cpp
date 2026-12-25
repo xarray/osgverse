@@ -73,18 +73,27 @@ void ShaderLibrary::refreshModules(const std::string& baseDir)
 }
 
 void ShaderLibrary::updateProgram(osg::Program& program, Pipeline* pipeline,
-                                  int moduleFlags, bool needDefinitions)
+                                  int moduleFlags, bool needDefinitions,
+                                  const int* instancingSlots)
 {
     // EXT_mesh_gpu_instancing: bind to the slots reported by the pipeline, which follow the
-    // aliased arrays of the compact attribute layout (see Pipeline::getInstancingAttributeSlot)
-    if (Pipeline::isInstancingEnabled())
+    // aliased arrays of the compact attribute layout; callers without a Pipeline instance can
+    // pass the process-wide slots (osgVerse::InstancingData) explicitly
+    if (pipeline && pipeline->isInstancingEnabled())
     {
         program.addBindAttribLocation("osg_InstanceTranslation",
-                                      Pipeline::getInstancingAttributeSlot(0));
+                                      pipeline->getInstancingAttributeSlot(0));
         program.addBindAttribLocation("osg_InstanceRotation",
-                                      Pipeline::getInstancingAttributeSlot(1));
+                                      pipeline->getInstancingAttributeSlot(1));
         program.addBindAttribLocation("osg_InstanceScale",
-                                      Pipeline::getInstancingAttributeSlot(2));
+                                      pipeline->getInstancingAttributeSlot(2));
+    }
+    else if (instancingSlots && instancingSlots[0] >= 0 &&
+             instancingSlots[1] >= 0 && instancingSlots[2] >= 0)
+    {
+        program.addBindAttribLocation("osg_InstanceTranslation", instancingSlots[0]);
+        program.addBindAttribLocation("osg_InstanceRotation", instancingSlots[1]);
+        program.addBindAttribLocation("osg_InstanceScale", instancingSlots[2]);
     }
 
     int cxtVer = 0, glslVer = 0; guessOpenGLVersions(cxtVer, glslVer);

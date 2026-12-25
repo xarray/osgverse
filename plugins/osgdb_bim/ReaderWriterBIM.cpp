@@ -43,7 +43,9 @@
 //
 // Read : IFC / ifczip / NWC / NWD / NWF / RVT / RFA / DWG / DXF / DGN / SVF /
 //        SolidWorks / CATIA / STEP / IGES / Tekla (db1,db2,dg) /
-//        Archicad (pla,pln,bimx) / Fragments (frag) / SketchUp (skp, VFF 2021+)
+//        Archicad (pla,pln,bimx) / Fragments (frag) / SketchUp (skp, VFF 2021+) /
+//        AVEVA PDMS/E3D Review (rvm, companion .att auto-loaded) /
+//        SmartPlant 3D Review (vue, companion .xml auto-loaded)
 //        -> osg::Node. With FragmentsAutoConvert=1 a non-Fragments 3D model is
 //        written to a cached .frag and read back through the Fragments reader.
 // Write: osg::Node -> DXF (ASCII) / GLB (glTF 2.0) / IFC4 STEP /
@@ -1192,6 +1194,8 @@ public:
         supportsExtension("bimx", "Graphisoft Archicad BIMx bundle (cover only)");
         supportsExtension("frag", "That Open Fragments (FlatBuffers BIM, .frag)");
         supportsExtension("skp", "SketchUp model (VFF 2021+; classic pre-2021 containers unsupported)");
+        supportsExtension("rvm", "AVEVA PDMS/E3D Review model (companion .att auto-loaded)");
+        supportsExtension("vue", "SmartPlant 3D / SmartPlant Review model (companion .xml auto-loaded)");
         supportsExtension("glb", "glTF 2.0 binary (write)");
         supportsOption("NoGeometry", "Skip geometry on read. Default: 0");
         supportsOption("NoProperties", "Skip property sets on read/write. Default: 0");
@@ -1233,7 +1237,7 @@ public:
 
     virtual const char* className() const
     { return "[osgVerse] BIM (IFC/NWC/NWD/NWF/RVT/DWG/DXF/DGN/SVF/F2D/Tekla/Archicad/"
-             "SolidWorks/CATIA/STEP/IGES/Fragments/SketchUp) reader & writer"; }
+             "SolidWorks/CATIA/STEP/IGES/Fragments/SketchUp/RVM/VUE) reader & writer"; }
 
     std::string getRealFileName(const std::string& path, std::string& ext) const
     {
@@ -1608,7 +1612,7 @@ protected:
                ext == "iges" || ext == "igs" ||
                ext == "db1" || ext == "db2" || ext == "dg" ||
                ext == "pla" || ext == "pln" || ext == "bimx" || ext == "frag" ||
-               ext == "skp";
+               ext == "skp" || ext == "rvm" || ext == "vue";
     }
 };
 

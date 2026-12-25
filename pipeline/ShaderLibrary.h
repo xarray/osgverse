@@ -49,12 +49,14 @@ namespace osgVerse
             Parameter moduleFlags is the commbination of PreDefinedModules
         */
         void updateProgram(osg::Program& program, Pipeline* pipeline = NULL,
-                           int moduleFlags = COMMON_SHADERS, bool needDefinitions = true);
+                           int moduleFlags = COMMON_SHADERS, bool needDefinitions = true,
+                           const int* instancingSlots = NULL);
         void updateProgram(osg::StateSet& ss, Pipeline* pipeline = NULL,
-                           int moduleFlags = COMMON_SHADERS, bool needDefinitions = true)
+                           int moduleFlags = COMMON_SHADERS, bool needDefinitions = true,
+                           const int* instancingSlots = NULL)
         {
             osg::Program* prog = static_cast<osg::Program*>(ss.getAttribute(osg::StateAttribute::PROGRAM));
-            if (prog) updateProgram(*prog, pipeline, moduleFlags, needDefinitions);
+            if (prog) updateProgram(*prog, pipeline, moduleFlags, needDefinitions, instancingSlots);
         }
 
         /** Add necessaray definitions for GLSL shaders

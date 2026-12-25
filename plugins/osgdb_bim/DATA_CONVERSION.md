@@ -105,7 +105,7 @@ osg::ref_ptr<osg::Node> node = osgDB::readNodeFile("model.dwg.verse_bim", opt.ge
 | `MeshInParallel=0` | OCCT：关闭并行网格化（默认开启） |
 | `FragmentsCellSize=x` | Fragments：cell 分组尺寸（米）；`0` 自动（约 1024 元素/cell），负数禁用分组（默认 0） |
 | `FragmentsCellDistance=x` | Fragments：通过 `osg::LOD` 超过该距离隐藏 cell；`<=0` 始终可见（默认 0） |
-| `FragmentsInstancing=1` | Fragments：把重复原型/材质/同 cell 的 part 合并为带 per-instance TRS 属性的 `osg::Geometry` 实例化批次（默认 0）；需先 `Pipeline::setInstancingEnabled(true)` 并在 `StandardPipelineParameters::enableInstancing` 启用，否则自动回退 A 方案；合并后的语义 part 节点 `NodeMask=0`，写回仍走语义树 |
+| `FragmentsInstancing=1` | Fragments：把重复原型/材质/同 cell 的 part 合并为带 per-instance TRS 属性的 `osg::Geometry` 实例化批次（默认 0）；需先在启动阶段调用 `osgVerse::InstancingData::instance()->setFlag(osgVerse::Instancing_Pipeline)` 并在 `StandardPipelineParameters::enableInstancing` 启用，否则自动回退 A 方案；合并后的语义 part 节点 `NodeMask=0`，写回仍走语义树 |
 | `FragmentsGpuDriven=1` | Fragments：构建 GPU 驱动渲染层（默认 0）：原型合并 VBO/IBO + 每批 20B 间接命令 + 每实例 TRS/包围球 SSBO；compute shader 做视锥/距离裁剪并将可见实例按批紧凑化，写 `DrawElementsIndirectCommand`，每个材质状态组一次 `glMultiDrawElementsIndirect`。**仅前向渲染路径**（自带 raw GL shader，不参与 osgVerse 延迟/阴影管线），需桌面 GL 4.6（`gl_BaseInstance`）；GL 初始化失败时自动恢复被隐藏的 part 节点回退标准场景。距离裁剪读取 `FragmentsCellDistance`（<=0 关闭） |
 | `FragmentsGpuCulling=0` | `FragmentsGpuDriven=1` 时关闭 compute 视锥裁剪（默认 1，仍做距离裁剪与紧凑化；调试/对比用） |
 | `FragmentsAutoConvert=1` | 读入非 Fragments 的 3D 模型（RVT / NWD / NWC / NWF / IFC 等，要求场景含三角面且非 2D 平面图）后，先写出 zlib 压缩的 `.frag` 缓存（保留原型/实例/材质/属性/空间树），再通过 Fragments 读取器重建场景；因此 `FragmentsCellSize` / `FragmentsCellDistance` / `FragmentsInstancing` 会对转换后的场景生效。缓存按源文件绝对路径 + 大小 + 修改时间 + 读选项哈希命名；命中缓存时直接读 `.frag`。无三角面的纯属性文件或 2D 图纸保持原直读路径；含几何元素比例低于 10% 的源场景（如 RVT 仅解码出极少量几何）也会跳过自动转换，避免生成巨大的纯语义缓存。转换或回读失败时自动回退直读场景。`ModelInfo::extra` 写入 `fragments.autoConvert`、`fragments.autoConvert.sourceFormat`、`fragments.autoConvert.sourceFile`、`fragments.autoConvert.cache`（`written` / `hit` / `memory`）与 `fragments.autoConvert.cachePath` |
@@ -405,9 +405,10 @@ osg::ref_ptr<osg::Node> instanced = osgDB::readNodeFile("model.rvt", opt2.get())
 
 ### 6.7 实例化渲染测试
 
-Viewer 新增 `--enable-instancing`：在读取场景前打开 `Pipeline::setInstancingEnabled(true)`、把
-`StandardPipelineParameters::enableInstancing` 置为 true，并自动为 BIM/Fragments 读取附加
-`FragmentsInstancing=1`（可用 `-O FragmentsInstancing=0` 覆盖）。
+Viewer 新增 `--enable-instancing`：在读取场景前调用
+`osgVerse::InstancingData::instance()->setFlag(osgVerse::Instancing_Pipeline)`、把
+`StandardPipelineParameters::enableInstancing` 置为 true（由该单例同步），并自动为
+BIM/Fragments 读取附加 `FragmentsInstancing=1`（可用 `-O FragmentsInstancing=0` 覆盖）。
 
 ```bash
 # 完整后处理管线 + GPU 实例化批次

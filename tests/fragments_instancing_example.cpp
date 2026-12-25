@@ -175,7 +175,8 @@ public:
             state->setUseModelViewAndProjectionUniforms(true);
             state->setUseVertexAttributeAliasing(true);
         }
-        const int slot = osgVerse::Pipeline::getInstancingAttributeSlot(2);
+        osgVerse::InstancingData* inst = osgVerse::InstancingData::get();
+        const int slot = inst ? inst->getSlot(2) : -1;
 #if OSG_VERSION_GREATER_THAN(3, 5, 9)
         if (slot >= 0 && state->getCurrentVertexArrayState())
             state->getCurrentVertexArrayState()->assignVertexAttribArrayDispatcher(slot + 1);
@@ -195,9 +196,12 @@ osg::Program* createSimpleProgram(const std::string& vsFile, const std::string& 
 
     osg::ref_ptr<osg::Program> program = new osg::Program;
     program->addShader(vs); program->addShader(fs);
-    // NULL pipeline: still emits the shader definitions and, because Pipeline instancing
+    // NULL pipeline: still emits the shader definitions and, because global instancing
     // was enabled before loading, binds osg_Instance* to the instancing attribute slots.
-    osgVerse::ShaderLibrary::instance()->updateProgram(*program, NULL, 0);
+    osgVerse::InstancingData* inst = osgVerse::InstancingData::get();
+    int instSlots[3] = { inst ? inst->getSlot(0) : -1, inst ? inst->getSlot(1) : -1,
+                         inst ? inst->getSlot(2) : -1 };
+    osgVerse::ShaderLibrary::instance()->updateProgram(*program, NULL, 0, true, instSlots);
     return program.release();
 }
 
@@ -245,9 +249,10 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    // The plugin builds the instanced batches only when instancing is enabled in the pipeline
+    // The plugin builds the instanced batches only when instancing is enabled globally
     // (and the read option FragmentsInstancing=1 is given); do both before reading.
-    osgVerse::Pipeline::setInstancingEnabled(useInstancing);
+    if (useInstancing)
+        osgVerse::InstancingData::instance()->setFlag(osgVerse::Instancing_Pipeline);
     std::string optText;
     if (gpuDriven)
     {
@@ -286,7 +291,8 @@ int main(int argc, char** argv)
     rootState->addUniform(new osg::Uniform("baseColor", osg::Vec4(0.72f, 0.75f, 0.78f, 1.0f)));
 
     size_t instancedBatches = 0;
-    const int slotT = osgVerse::Pipeline::getInstancingAttributeSlot(0);
+    osgVerse::InstancingData* inst = osgVerse::InstancingData::get();
+    const int slotT = inst ? inst->getSlot(0) : -1;
     if (useInstancing)
     {
         InstancedProgramVisitor visitor(instancedProgram.get(), slotT);
@@ -350,7 +356,8 @@ int main(int argc, char** argv)
     if (osgVerse::applyAgentOptions(&viewer, agentOptions))
     {
         viewer.run();
-        osgVerse::Pipeline::setInstancingEnabled(false);
+        if (osgVerse::InstancingData* inst = osgVerse::InstancingData::get())
+            inst->setFlag(osgVerse::Instancing_None);
         return osgVerse::getAgentExitCode();
     }
 
@@ -381,6 +388,7 @@ int main(int argc, char** argv)
     {
         while (!viewer.done()) viewer.frame();
     }
-    osgVerse::Pipeline::setInstancingEnabled(false);
+    if (osgVerse::InstancingData* inst = osgVerse::InstancingData::get())
+        inst->setFlag(osgVerse::Instancing_None);
     return 0;
 }

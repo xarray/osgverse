@@ -541,6 +541,15 @@ namespace osgVerse
     };
     enum ReadingKtxFlag { ReadKtx_ToRGBA, ReadKtx_NoDXT, ReadKtx_PassThrough };
 
+    /** GPU instancing flags stored in InstancingData (bitwise OR). Higher bits are reserved
+        for future instancing backends */
+    enum GlobalInstancingFlag
+    {
+        Instancing_None = 0,
+        Instancing_Pipeline = 0x1,
+        Instancing_All = Instancing_Pipeline
+    };
+
     typedef std::map<std::string, osg::ref_ptr<osg::Object>> InitResourceMap;
     struct InitParameters;
 
@@ -567,6 +576,33 @@ namespace osgVerse
 
     /** Setup KTX trancoding flags */
     OSGVERSE_RW_EXPORT void setReadingKtxFlag(ReadingKtxFlag flag, int value);
+
+    /** Process-wide instancing state: lazy singleton, not created by default. It lives in the
+        shared readerwriter library so the host application, model readers and plugins all
+        observe the same instance, regardless of how many static copies of osgVersePipeline a
+        build links. Hosts that support GPU instancing call instance() once at startup and
+        configure flag/slots; readers and plugins call get() (which never allocates) and query
+        the slots. */
+    class OSGVERSE_RW_EXPORT InstancingData
+    {
+    public:
+        /** Create (if needed) and return the process-wide singleton. Hosts call this once
+            when enabling instancing; readers should prefer get() */
+        static InstancingData* instance();
+        /** Return the singleton only when some host has already created it, else NULL */
+        static InstancingData* get();
+
+        void setFlag(unsigned int flag);
+        unsigned int getFlag() const;
+        bool isEnabled() const;
+        void setSlots(int slot0, int slot1, int slot2);
+        int getSlot(int index) const;  // 0=translation, 1=rotation, 2=scale; -1 if disabled
+
+    private:
+        InstancingData();
+        unsigned int _flag;
+        int _slots[3];
+    };
 
     /** Small helpers shared by the headless CTest programs. They are kept in the
         readerwriter library so test sources do not need a private test-header. */

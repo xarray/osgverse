@@ -57,6 +57,14 @@ public:
                 osgVerse::StandardPipelineParameters params(SHADER_DIR, SKYBOX_DIR + "barcelona.hdr");
                 params.enableInstancing = _enableInstancing;
                 setupStandardPipeline(_pipeline.get(), view, params);
+                if (_pipeline->isInstancingEnabled())
+                {
+                    osgVerse::InstancingData* inst =
+                        osgVerse::InstancingData::instance();
+                    inst->setSlots(_pipeline->getInstancingAttributeSlot(0),
+                                   _pipeline->getInstancingAttributeSlot(1),
+                                   _pipeline->getInstancingAttributeSlot(2));
+                }
 
                 osgVerse::LightModule* light = static_cast<osgVerse::LightModule*>(_pipeline->getModule("Light"));
                 if (light) light->setMainLight(_mainLight.get(), "Shadow");
@@ -206,7 +214,8 @@ int main(int argc, char** argv)
     while (arguments.read("-O", optString)) optAll += optString + " ";
     if (enableInstancing)
     {
-        osgVerse::Pipeline::setInstancingEnabled(true);
+        osgVerse::InstancingData* inst = osgVerse::InstancingData::instance();
+        inst->setFlag(osgVerse::Instancing_Pipeline);
         if (optAll.find("FragmentsInstancing") == std::string::npos)
             optAll += "FragmentsInstancing=1 ";
         OSG_NOTICE << "[Viewer] GPU instancing enabled" << std::endl;
@@ -510,7 +519,10 @@ int main(int argc, char** argv)
     params.addUserInputStage("Forward", CUSTOM_INPUT_MASK,
                              osgVerse::StandardPipelineParameters::BEFORE_FINAL_STAGE);
     
-    params.enableInstancing = enableInstancing;
+    {
+        osgVerse::InstancingData* inst = osgVerse::InstancingData::get();
+        params.enableInstancing = inst && inst->isEnabled();
+    }
     if (arguments.read("--no-ssao")) params.enableAO = false;
     if (arguments.read("--no-ssgi")) params.enableGI = false;
     if (arguments.read("--no-posteffects")) params.enablePostEffects = false;
@@ -574,6 +586,13 @@ int main(int argc, char** argv)
     }
 
     setupStandardPipeline(pipeline.get(), &viewer, params);
+    if (pipeline->isInstancingEnabled())
+    {
+        osgVerse::InstancingData* inst = osgVerse::InstancingData::instance();
+        inst->setSlots(pipeline->getInstancingAttributeSlot(0),
+                       pipeline->getInstancingAttributeSlot(1),
+                       pipeline->getInstancingAttributeSlot(2));
+    }
 
     // --no-sky removes the explicitly drawn skybox camera (the deferred sky, used by
     // TAA, is already disabled above), so only the clear color / scene remains

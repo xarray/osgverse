@@ -1126,12 +1126,14 @@ namespace osgVerse
         std::vector<std::string> keys = attrs.Keys();
         if (keys.empty()) return 0;
 
-        // Instancing is optional and off by default. The attribute channels are reported by the
-        // pipeline and follow the aliased arrays of the compact layout; -1 means it is disabled,
-        // in which case only the prototype is kept
-        int slots[3] = { Pipeline::getInstancingAttributeSlot(0),
-                         Pipeline::getInstancingAttributeSlot(1),
-                         Pipeline::getInstancingAttributeSlot(2) };
+        // Instancing is optional and off by default. The attribute channels are published by the
+        // host through osgVerse::InstancingData (see readerwriter/Utilities.h), following
+        // the aliased arrays
+        // of the compact layout; -1 means it is disabled, in which case only the prototype is
+        // kept
+        osgVerse::InstancingData* inst = osgVerse::InstancingData::get();
+        int slots[3] = { inst ? inst->getSlot(0) : -1, inst ? inst->getSlot(1) : -1,
+                         inst ? inst->getSlot(2) : -1 };
         if (slots[0] < 0) return 0;
 
         const char* names[3] = { "TRANSLATION", "ROTATION", "SCALE" };

@@ -1039,7 +1039,11 @@ int main(int argc, char** argv)
     if (noPomNormal) osgVerse::Ctl1ShaderManager::instance()->setPomNormalEnabled(false);
     if (noPuddles) osgVerse::Ctl1ShaderManager::instance()->setPuddlesEnabled(false);
     bool furnInstancing = arguments.read("--furn-instancing");
-    if (furnInstancing) osgVerse::Pipeline::setInstancingEnabled(true);
+    if (furnInstancing)
+    {
+        osgVerse::InstancingData* inst = osgVerse::InstancingData::instance();
+        inst->setFlag(osgVerse::Instancing_Pipeline);
+    }
 
     // Assemble the city: paged stubs by default, synchronous load with --eager
     bool eagerMode = arguments.read("--eager");
@@ -1319,7 +1323,10 @@ int main(int argc, char** argv)
     // use that texture (the 3-arg setEnvironmentMap overload is for 6-face
     // cubemaps posx.<ext> ... and would silently leave the sky black here)
     osgVerse::StandardPipelineParameters params(SHADER_DIR, SKYBOX_DIR + "barcelona.hdr");
-    params.enableInstancing = furnInstancing;
+    {
+        osgVerse::InstancingData* inst = osgVerse::InstancingData::get();
+        params.enableInstancing = inst && inst->isEnabled();
+    }
     // Cascades fitted to this distance keep street-scale shadow texels; see the
     // --shadow-distance note above. 0 keeps the old scene-bound behaviour.
     params.shadowMaxDistance = shadowDistance;
@@ -1521,12 +1528,15 @@ int main(int argc, char** argv)
     initValdradaGlow(pipeline.get());
     setValdradaGlowIntensity(envPreset->glowIntensity);
 
-    int furnSlots[3] = { osgVerse::Pipeline::getInstancingAttributeSlot(0),
-                         osgVerse::Pipeline::getInstancingAttributeSlot(1),
-                         osgVerse::Pipeline::getInstancingAttributeSlot(2) };
-    osgVerse::Ctl1ShaderManager::instance()->setFurnitureInstancing(
-        furnInstancing && furnSlots[0] >= 0, furnSlots[0], furnSlots[1], furnSlots[2]);
-    OSG_NOTICE << "[Valdrada] instancing enabled=" << osgVerse::Pipeline::isInstancingEnabled()
+    int furnSlots[3] = { pipeline->getInstancingAttributeSlot(0),
+                         pipeline->getInstancingAttributeSlot(1),
+                         pipeline->getInstancingAttributeSlot(2) };
+    if (furnInstancing && furnSlots[0] >= 0)
+    {
+        osgVerse::InstancingData* inst = osgVerse::InstancingData::instance();
+        inst->setSlots(furnSlots[0], furnSlots[1], furnSlots[2]);
+    }
+    OSG_NOTICE << "[Valdrada] instancing enabled=" << pipeline->isInstancingEnabled()
                << " slots=" << furnSlots[0] << "," << furnSlots[1] << "," << furnSlots[2]
                << std::endl;
 

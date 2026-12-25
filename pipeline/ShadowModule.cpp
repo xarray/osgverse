@@ -349,14 +349,14 @@ namespace osgVerse
             std::vector<Pipeline::Stage*> stages;
             osg::ref_ptr<ScriptableProgram> prog = new ScriptableProgram;
             prog->setName("ShadowCaster_PROGRAM");
-            if (Pipeline::isInstancingEnabled())
+            if (_pipeline.valid() && _pipeline->isInstancingEnabled())
             {
                 prog->addBindAttribLocation("osg_InstanceTranslation",
-                                            Pipeline::getInstancingAttributeSlot(0));
+                                            _pipeline->getInstancingAttributeSlot(0));
                 prog->addBindAttribLocation("osg_InstanceRotation",
-                                            Pipeline::getInstancingAttributeSlot(1));
+                                            _pipeline->getInstancingAttributeSlot(1));
                 prog->addBindAttribLocation("osg_InstanceScale",
-                                            Pipeline::getInstancingAttributeSlot(2));
+                                            _pipeline->getInstancingAttributeSlot(2));
             }
 
             int cxtVer = 0, glslVer = 0; guessOpenGLVersions(cxtVer, glslVer);

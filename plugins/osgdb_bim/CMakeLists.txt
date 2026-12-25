@@ -96,6 +96,8 @@ FILE(GLOB_RECURSE BIM_READER_SOURCES CONFIGURE_DEPENDS
     "${BIM_READER_DIR}/src/f2d/*.cpp"
     "${BIM_READER_DIR}/src/fragments/*.cpp"
     "${BIM_READER_DIR}/src/skp/*.cpp"
+    "${BIM_READER_DIR}/src/rvm/*.cpp"
+    "${BIM_READER_DIR}/src/vue/*.cpp"
     "${BIM_READER_DIR}/src/write/*.cpp")
 
 # Optional OpenCASCADE backend (STEP / IGES / booleans). Never GLOB the whole

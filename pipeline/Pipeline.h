@@ -259,13 +259,16 @@ namespace osgVerse
         static unsigned int getPipelineMaskFlags(osg::Object& node);
 
         /** EXT_mesh_gpu_instancing support, disabled by default as it takes 3 vertex attribute
-            slots. Enable it before loading models, then model readers can query the slots with
-            getInstancingAttributeSlot() and bind their per-instance arrays to them. The slots are
-            allocated right after the aliased arrays of the compact attribute layout, so they
-            never conflict with the built-in ones (13/14/15 with the standard 8 texcoord units) */
-        static void setInstancingEnabled(bool b);
-        static bool isInstancingEnabled();
-        static int getInstancingAttributeSlot(int index);  // 0=translation, 1=rotation, 2=scale
+            slots. This state is per-pipeline: the host syncs it from osgVerse::InstancingData
+            (declared in readerwriter/Utilities.h: set flag and slots before loading models)
+            and passes the enabled state to the pipeline during setup, while model readers and
+            plugins query InstancingData::get() before any Pipeline instance exists. The slots
+            are allocated right after the aliased arrays of the compact attribute layout, so
+            they never conflict with the built-in ones (13/14/15 with the standard 8 texcoord
+            units) */
+        void setInstancingEnabled(bool b);
+        bool isInstancingEnabled() const;
+        int getInstancingAttributeSlot(int index) const;  // 0=translation, 1=rotation, 2=scale
 
         void addStage(Stage* s) { _stages.push_back(s); }
         void removeStage(unsigned int index) { _stages.erase(_stages.begin() + index); }
@@ -421,6 +424,8 @@ namespace osgVerse
         // applyStagesToView() then skips installing the deferred callback, the depth blit
         // camera and the near/far clamp callback on the compatibility forward pass
         bool _deferredMachineryEnabled;
+        bool _instancingEnabled;
+        int _instancingSlots[3];  // 0=translation, 1=rotation, 2=scale
     };
 
     /** Eye adaptation (auto exposure) controller of the standard pipeline. The adaptation itself
@@ -607,7 +612,8 @@ namespace osgVerse
         /** EXT_mesh_gpu_instancing, forwarded to Pipeline::setInstancingEnabled() when the
             standard pipeline is set up. Readers decide whether to create the per-instance arrays
             when a model is read, so applications that load their scene before calling
-            setupStandardPipeline() should call Pipeline::setInstancingEnabled(true) by themselves */
+            setupStandardPipeline() should create osgVerse::InstancingData at startup
+            (instance()->setFlag(osgVerse::Instancing_Pipeline)) and pass the same state in here */
         bool enableInstancing;
         /** Sub-pixel projection jitter of the TAA (--taa-jitter): smoother geometric edges, but
             the 3x3 neighborhood clamp of the resolve shimmers on 1-texel texture detail (brick

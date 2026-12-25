@@ -850,15 +850,10 @@ struct MyResizedCallback : public osg::GraphicsContext::ResizedCallback
 
 namespace osgVerse
 {
-    // Vertex attribute slots of EXT_mesh_gpu_instancing: they follow the aliased arrays of the
-    // compact layout (13/14/15 with the standard 8 texcoord units) and are recomputed from the
-    // real state in Pipeline::startStages()
-    static bool g_instancingEnabled = false;
-    static int g_instancingSlots[3] = { 13, 14, 15 };
-
     bool g_disableTextureBuffer = false;
 
     Pipeline::Pipeline(int glContextVer, int glslVer)
+        : _instancingEnabled(false), _instancingSlots{ 13, 14, 15 }
     {
         _deferredCallback = new osgVerse::DeferredRenderCallback(true);
         _deferredDepth = new osg::Depth(osg::Depth::LESS, 0.0, 1.0, false);
@@ -1099,7 +1094,7 @@ namespace osgVerse
 
             // EXT_mesh_gpu_instancing takes 3 more vertex attributes. Append them right after the
             // aliased arrays of the compact layout, so they never conflict with the built-in ones
-            if (g_instancingEnabled)
+            if (_instancingEnabled)
             {
                 int base = 0;
                 base = std::max(base, (int)state->getVertexAlias()._location + 1);
@@ -1112,9 +1107,9 @@ namespace osgVerse
                 for (size_t i = 0; i < tcList.size(); ++i)
                     base = std::max(base, (int)tcList[i]._location + 1);
 
-                g_instancingSlots[0] = base;
-                g_instancingSlots[1] = base + 1;
-                g_instancingSlots[2] = base + 2;
+                _instancingSlots[0] = base;
+                _instancingSlots[1] = base + 1;
+                _instancingSlots[2] = base + 2;
 
                 // The compact layout leaves the attribute dispatcher list shorter than the
                 // highest aliased slot, so grow it here to keep setArray() of the instanced
@@ -1551,11 +1546,11 @@ namespace osgVerse
             prog->setName(name + "_PROGRAM");
             // EXT_mesh_gpu_instancing uses the slots following the aliased arrays of the
             // compact layout (see Pipeline::getInstancingAttributeSlot())
-            if (g_instancingEnabled)
+            if (_instancingEnabled)
             {
-                prog->addBindAttribLocation("osg_InstanceTranslation", g_instancingSlots[0]);
-                prog->addBindAttribLocation("osg_InstanceRotation", g_instancingSlots[1]);
-                prog->addBindAttribLocation("osg_InstanceScale", g_instancingSlots[2]);
+                prog->addBindAttribLocation("osg_InstanceTranslation", _instancingSlots[0]);
+                prog->addBindAttribLocation("osg_InstanceRotation", _instancingSlots[1]);
+                prog->addBindAttribLocation("osg_InstanceScale", _instancingSlots[2]);
             }
             if (vs)
             {
@@ -1658,11 +1653,11 @@ namespace osgVerse
     {
         osg::ref_ptr<ScriptableProgram> program = new ScriptableProgram;
         program->setName("Forward_PROGRAM");
-        if (g_instancingEnabled)
+        if (_instancingEnabled)
         {
-            program->addBindAttribLocation("osg_InstanceTranslation", g_instancingSlots[0]);
-            program->addBindAttribLocation("osg_InstanceRotation", g_instancingSlots[1]);
-            program->addBindAttribLocation("osg_InstanceScale", g_instancingSlots[2]);
+            program->addBindAttribLocation("osg_InstanceTranslation", _instancingSlots[0]);
+            program->addBindAttribLocation("osg_InstanceRotation", _instancingSlots[1]);
+            program->addBindAttribLocation("osg_InstanceScale", _instancingSlots[2]);
         }
         if (vs)
         {
@@ -1724,13 +1719,13 @@ namespace osgVerse
             node.getUserValue("PipelineFlags", flags); return flags;
     }
 
-    void Pipeline::setInstancingEnabled(bool b) { g_instancingEnabled = b; }
-    bool Pipeline::isInstancingEnabled() { return g_instancingEnabled; }
+    void Pipeline::setInstancingEnabled(bool b) { _instancingEnabled = b; }
+    bool Pipeline::isInstancingEnabled() const { return _instancingEnabled; }
 
-    int Pipeline::getInstancingAttributeSlot(int index)
+    int Pipeline::getInstancingAttributeSlot(int index) const
     {
-        if (!g_instancingEnabled || index < 0 || index > 2) return -1;
-        return g_instancingSlots[index];
+        if (!_instancingEnabled || index < 0 || index > 2) return -1;
+        return _instancingSlots[index];
     }
 
     osg::Texture* Pipeline::createTexture(BufferType type, int w, int h, int glVer)

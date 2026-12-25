@@ -31,6 +31,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -527,6 +528,60 @@ namespace
 
 namespace osgVerse
 {
+namespace
+{
+    std::mutex g_instancingDataMutex;
+    InstancingData* g_instancingData = NULL;
+}
+
+InstancingData::InstancingData()
+    : _flag((unsigned int)Instancing_None), _slots{ 13, 14, 15 } {}
+
+InstancingData* InstancingData::instance()
+{
+    std::lock_guard<std::mutex> lock(g_instancingDataMutex);
+    if (!g_instancingData) g_instancingData = new InstancingData();
+    return g_instancingData;
+}
+
+InstancingData* InstancingData::get()
+{
+    std::lock_guard<std::mutex> lock(g_instancingDataMutex);
+    return g_instancingData;
+}
+
+void InstancingData::setFlag(unsigned int flag)
+{
+    std::lock_guard<std::mutex> lock(g_instancingDataMutex);
+    _flag = flag;
+}
+
+unsigned int InstancingData::getFlag() const
+{
+    std::lock_guard<std::mutex> lock(g_instancingDataMutex);
+    return _flag;
+}
+
+bool InstancingData::isEnabled() const
+{
+    std::lock_guard<std::mutex> lock(g_instancingDataMutex);
+    return (_flag & (unsigned int)Instancing_Pipeline) != 0;
+}
+
+void InstancingData::setSlots(int slot0, int slot1, int slot2)
+{
+    std::lock_guard<std::mutex> lock(g_instancingDataMutex);
+    _slots[0] = slot0; _slots[1] = slot1; _slots[2] = slot2;
+}
+
+int InstancingData::getSlot(int index) const
+{
+    if (index < 0 || index > 2) return -1;
+    std::lock_guard<std::mutex> lock(g_instancingDataMutex);
+    if ((_flag & (unsigned int)Instancing_Pipeline) == 0) return -1;
+    return _slots[index];
+}
+
 BatchTable::BatchTable() {}
 
 BatchTable::BatchTable(const BatchTable& obj, const osg::CopyOp& op)

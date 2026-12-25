@@ -36,10 +36,10 @@ struct FragmentsInstancingStats
     get NodeMask 0, while a standard osg::Geometry with per-instance TRS vertex
     attributes is attached next to them under the same cell/spatial group.
 
-    Requires osgVerse::Pipeline::setInstancingEnabled(true) before the scene is
-    read (and enableInstancing in StandardPipelineParameters before shaders are
-    created). Returns valid=false without modifying the scene when instancing
-    is not enabled. */
+    Requires osgVerse::InstancingData to be created and enabled
+    (instance()->setFlag(osgVerse::Instancing_Pipeline)) before the scene is read,
+    plus enableInstancing in StandardPipelineParameters before shaders are created.
+    Returns valid=false without modifying the scene when instancing is not enabled. */
 FragmentsInstancingStats buildFragmentsInstancingLayer(osg::Group* root, bool verbose = true);
 
 /** One collected batch: a prototype geometry shared by one or more part nodes with

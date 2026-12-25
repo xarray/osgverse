@@ -12,7 +12,8 @@
 #include <osg/StateSet>
 #include <osg/Version>
 #include <bim/BimScene.h>
-#include <pipeline/Pipeline.h>
+#include <osgDB/Options>
+#include <readerwriter/Utilities.h>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -304,9 +305,10 @@ static osg::Geometry* buildBatchGeometry(const BatchItem& item,
     }
     if (batch->getNumPrimitiveSets() == 0) return NULL;
 
-    const int slotT = osgVerse::Pipeline::getInstancingAttributeSlot(0);
-    const int slotR = osgVerse::Pipeline::getInstancingAttributeSlot(1);
-    const int slotS = osgVerse::Pipeline::getInstancingAttributeSlot(2);
+    osgVerse::InstancingData* inst = osgVerse::InstancingData::get();
+    const int slotT = inst ? inst->getSlot(0) : -1;
+    const int slotR = inst ? inst->getSlot(1) : -1;
+    const int slotS = inst ? inst->getSlot(2) : -1;
     if (slotT < 0 || slotR < 0 || slotS < 0) return NULL;
 
     const size_t count = item.matrices.size();
@@ -376,15 +378,16 @@ FragmentsInstancingStats buildFragmentsInstancingLayer(osg::Group* root, bool ve
     FragmentsInstancingStats stats;
     if (!root) return stats;
 
-    const int slotT = osgVerse::Pipeline::getInstancingAttributeSlot(0);
-    const int slotR = osgVerse::Pipeline::getInstancingAttributeSlot(1);
-    const int slotS = osgVerse::Pipeline::getInstancingAttributeSlot(2);
+    osgVerse::InstancingData* inst = osgVerse::InstancingData::get();
+    const int slotT = inst ? inst->getSlot(0) : -1;
+    const int slotR = inst ? inst->getSlot(1) : -1;
+    const int slotS = inst ? inst->getSlot(2) : -1;
     if (slotT < 0 || slotR < 0 || slotS < 0)
     {
         OSG_WARN << "[ReaderWriterBIM] FragmentsInstancing requested but pipeline instancing is "
-                 << "disabled (call osgVerse::Pipeline::setInstancingEnabled(true) before loading "
-                 << "and enableInstancing in StandardPipelineParameters); keeping the standard scene"
-                 << std::endl;
+                 << "disabled (call InstancingData::instance() and set "
+                 << "Instancing_Pipeline before loading, plus enableInstancing in "
+                 << "StandardPipelineParameters); keeping the standard scene" << std::endl;
         return stats;
     }
 
