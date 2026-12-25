@@ -19,6 +19,7 @@
 #include <pipeline/LightModule.h>
 #include <pipeline/ShadowModule.h>
 #include <pipeline/VRSImageModule.h>
+#include <pipeline/MeshletDrawable.h>
 #include <pipeline/Utilities.h>
 #include <readerwriter/DatabasePager.h>
 #include <readerwriter/Utilities.h>
@@ -178,6 +179,12 @@ int main(int argc, char** argv)
     // --enable-instancing: enable EXT_mesh_gpu_instancing style attributes in the pipeline and
     // let the BIM/Fragments reader merge repeated prototypes into instanced batches
     bool enableInstancing = arguments.read("--enable-instancing");
+    // --meshlet: split the input scene into meshlets and render via GL_NV_mesh_shader
+    bool enableMeshlet = arguments.read("--meshlet");
+    bool meshletConeCull = arguments.read("--meshlet-cone-cull");
+    unsigned int meshletMaxVertices = 64, meshletMaxPrimitives = 84;
+    arguments.read("--meshlet-max-vertices", meshletMaxVertices);
+    arguments.read("--meshlet-max-primitives", meshletMaxPrimitives);
     float homeX = 0.0f, homeY = 0.0f, homeZ = 0.0f, homeRadius = 0.0f;
     bool hasHome = arguments.read("--home", homeX, homeY, homeZ, homeRadius) &&
                    homeRadius > 0.0f;
@@ -252,6 +259,9 @@ int main(int argc, char** argv)
     osg::ref_ptr<osg::MatrixTransform> sceneRoot = new osg::MatrixTransform;
     sceneRoot->setName("PbrSceneRoot"); sceneRoot->addChild(scene.get());
     if (customRender) osgVerse::Pipeline::setPipelineMask(*sceneRoot, CUSTOM_INPUT_MASK);
+    // MeshletDrawable writes the GBuffer MRT with its own program; exclude it from the
+    // shadow caster pass (which uses the standard shadow shader on MRT-less targets).
+    else if (enableMeshlet) osgVerse::Pipeline::setPipelineMask(*sceneRoot, DEFERRED_SCENE_MASK);
     else osgVerse::Pipeline::setPipelineMask(*sceneRoot, DEFERRED_SCENE_MASK | SHADOW_CASTER_MASK);
 
     osg::ref_ptr<osg::Node> otherSceneRoot = osgDB::readNodeFile(otherSceneFile);
@@ -419,10 +429,11 @@ int main(int argc, char** argv)
     int upscaling = 0; arguments.read("--upscaling", upscaling);
     bool enableVRS = arguments.read("--vrs");
     std::string vrsImageFile; arguments.read("--vrs-image", vrsImageFile);
-    if (upscaling > 0)
+    if (upscaling > 0 || enableMeshlet)
     {
         osg::DisplaySettings* ds = osg::DisplaySettings::instance();
-        ds->setGLContextVersion("4.3");
+        // GL_NV_mesh_shader requires desktop GL 4.5; NIS compute requires GL 4.3
+        ds->setGLContextVersion(enableMeshlet ? "4.5" : "4.3");
 #if !defined(OSG_GL3_AVAILABLE)
         ds->setGLContextProfileMask(0x00000002);  // GLX_CONTEXT_COMPATIBILITY_PROFILE_BIT_ARB
 #endif
@@ -463,6 +474,33 @@ int main(int argc, char** argv)
                 }
             }
             params.enableVRS = true;
+        }
+    }
+
+    // Meshlet split: convert triangle geometries in place to MeshletDrawable so they are
+    // rendered through GL_NV_mesh_shader task/mesh shaders while staying in the standard
+    // GBuffer stage. Unsupported hardware keeps the original scene untouched.
+    if (enableMeshlet)
+    {
+        if (glData && !glData->meshShaderSupported)
+        {
+            OSG_WARN << "[Viewer] --meshlet ignored: GL_NV_mesh_shader is not supported "
+                     << "by this GPU/driver (requires NVIDIA Turing+ with desktop GL 4.5)"
+                     << std::endl;
+            enableMeshlet = false;
+        }
+        else
+        {
+            osgVerse::MeshletConversionStats stats = osgVerse::convertSceneToMeshlets(
+                scene.get(), meshletMaxVertices, meshletMaxPrimitives, meshletConeCull);
+            OSG_NOTICE << "[Viewer] --meshlet: converted " << stats.convertedDrawables
+                       << " drawables into " << stats.totalMeshlets << " meshlets ("
+                       << stats.totalTriangles << " triangles, skipped "
+                       << stats.skippedDrawables << "); vertex normals and base color are "
+                       << "shaded directly (textures are not sampled by the mesh shader)"
+                       << std::endl;
+            if (stats.convertedDrawables == 0)
+                enableMeshlet = false;
         }
     }
 

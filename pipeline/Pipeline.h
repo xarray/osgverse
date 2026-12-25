@@ -95,11 +95,12 @@ namespace osgVerse
         int glVersion, glslVersion;
         bool glslSupported, fboSupported;
         bool drawBuffersSupported, depthStencilSupported;
-        bool vrsSupported;  // GL_NV_shading_rate_image (NVIDIA Turing+ desktop GL)
+        bool vrsSupported;       // GL_NV_shading_rate_image (NVIDIA Turing+ desktop GL)
+        bool meshShaderSupported;// GL_NV_mesh_shader (NVIDIA Turing+ desktop GL 4.5)
 
         GLVersionData() : glVersion(0), glslVersion(0), glslSupported(false), fboSupported(false),
                           drawBuffersSupported(false), depthStencilSupported(false),
-                          vrsSupported(false) {}
+                          vrsSupported(false), meshShaderSupported(false) {}
         void copy(GLVersionData* data);  // copy from another version checker
 
         /** Lightweight capability-only score in [0, 100]. No rendering benchmark is run; the

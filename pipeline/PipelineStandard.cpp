@@ -240,6 +240,8 @@ public:
         // glGetStringi-based extension table for VRS instead of parsing the string above
         d->vrsSupported = osg::isGLExtensionSupported(state->getContextID(),
                                                      "GL_NV_shading_rate_image");
+        d->meshShaderSupported = osg::isGLExtensionSupported(state->getContextID(),
+                                                             "GL_NV_mesh_shader");
         if (!d->capabilities.empty()) return;  // query only once
 
         // Check graphics card performance
@@ -440,6 +442,7 @@ namespace osgVerse
         drawBuffersSupported = data->drawBuffersSupported;
         depthStencilSupported = data->depthStencilSupported;
         vrsSupported = data->vrsSupported;
+        meshShaderSupported = data->meshShaderSupported;
     }
 
     int GLVersionData::score() const
