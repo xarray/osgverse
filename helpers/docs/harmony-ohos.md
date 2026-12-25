@@ -32,24 +32,31 @@ page (`harmony/entry/src/main/ets/pages/Index.ets`) binds the NAPI module
 touch events into the renderer (`harmony/entry/src/main/cpp/napi_init.cpp`,
 `OsgVerseRenderer.cpp`).
 
-The HAP ships a single example: the **PBR Sponza** scene rendered through
-`osgVerse::setupStandardPipeline()` (deferred shading + IBL from `sunset.png`),
-matching the Android and `wasm/pbr_demo` examples. The resources are stored in
-`entry/src/main/resources/rawfile/assets/` (shaders, `models/Sponza`, and
-`skyboxes/sunset.png` + `sunset.ibl.rseq`). Because OSG reads files through the
-normal file API, `AssetExtractor.cpp` copies them from rawfile into
-`<filesDir>/assets` once (guarded by a `.version` marker) when the page starts;
-`napi_init.cpp` exposes this as `prepareAssets(resourceManager, filesDir)`. The
-renderer then uses that directory as `BASE_DIR` and registers the `glsl`,
-`verse_gltf` and `verse_image` plugins before building the pipeline. The old
-three-demo selector (`selectDemo`) has been removed.
+The HAP mirrors the three-button demo picker of the Android app:
+
+| Button | Implementation | Resources |
+|--------|----------------|-----------|
+| `PBR + Deferred` | `osgVerse::setupStandardPipeline()` over Sponza (deferred shading + IBL from `sunset.png`) | `shaders/`, `models/Sponza/`, `skyboxes/sunset.*` |
+| `Earth + OSGB` | `wasm_demo::setupEarthScene()` from `wasm/shared/EarthScene.h` (NASA GIBS WMTS globe + local ContextCapture tiles) | `shaders/`, `models/TileData/`, network access to GIBS |
+| `Gaussian Splatting` | `wasm_demo::setupGaussianScene()` from `wasm/shared/GaussianScene.h` (`RenderMethod=TEX2D`) | `models/3dgs_parrot.splat` |
+
+All resources are stored in `entry/src/main/resources/rawfile/assets/`. Because
+OSG reads files through the normal file API, `AssetExtractor.cpp` copies them
+from rawfile into `<filesDir>/assets` once (guarded by a `.version` marker) when
+the page starts; `napi_init.cpp` exposes this as
+`prepareAssets(resourceManager, filesDir)` and the demo selection as
+`selectDemo(index)` (0 = PBR, 1 = Earth, 2 = Gaussian). The renderer uses that
+directory as `BASE_DIR`, registers the same plugins as `android/main/src/main.cpp`,
+and builds a separate `osgViewer::Viewer` per demo on one shared
+`GraphicsWindowOHOS` EGL context. The `返回` button returns to the picker.
 
 `rawfile/assets/` is a **generated staging directory**, not a second copy of
 `<repo>/assets`: hvigor only packages files inside
 `entry/src/main/resources/rawfile/`, so the resources required by the HAP must
 exist there, while the repository's `assets/` directory is the single source of
 truth. `harmony/sync_assets.sh` mirrors the used subset (all of `shaders/`,
-`models/Sponza/` and `skyboxes/sunset.*`) into `rawfile/assets/`; the directory
+`models/Sponza/`, `models/TileData/`, `models/3dgs_parrot.splat` and
+`skyboxes/sunset.*`) into `rawfile/assets/`; the directory
 is listed in `harmony/.gitignore` and must be re-synced after changing
 `assets/` (see section 4).
 
@@ -57,6 +64,8 @@ is listed in `harmony/.gitignore` and must be re-synced after changing
 |----------|----------------|--------------------|
 | Shaders | `assets/shaders/` | `resources/rawfile/assets/shaders/` |
 | Sponza model | `assets/models/Sponza/` | `resources/rawfile/assets/models/Sponza/` |
+| OSGB tiles | `assets/models/TileData/` | `resources/rawfile/assets/models/TileData/` |
+| Gaussian splat | `assets/models/3dgs_parrot.splat` | `resources/rawfile/assets/models/3dgs_parrot.splat` |
 | IBL skybox | `assets/skyboxes/sunset.png`, `sunset.ibl.rseq` | `resources/rawfile/assets/skyboxes/` |
 
 ## 2. Prerequisites
@@ -124,11 +133,13 @@ Verify the result:
 The `harmony/` directory is a standard DevEco "Stage model" application. Its
 `entry/src/main/cpp/CMakeLists.txt` links against `build/sdk_harmony*` and, at
 configure time, copies every SDK `.so` (plus `libomp.so` and
-`libc++_shared.so` from `DEVECO_SDK_HOME`, and the `glsl` / `verse_gltf` /
-`verse_image` plugins from `lib/osgPlugins-*`) into `entry/libs/<abi>/`, so
+`libc++_shared.so` from `DEVECO_SDK_HOME`, and the plugins required by the
+three demos (`glsl`, `osg`, `verse_gltf`, `verse_image`, `verse_3dgs`,
+`verse_ogc`, `verse_tiles`, `verse_ktx`, `verse_web` and the four OSG serializer
+libraries) from `lib/osgPlugins-*`) into `entry/libs/<abi>/`, so
 hvigor packages them into the HAP.
 
-Before assembling the HAP, stage the PBR resources into the HAP project:
+Before assembling the HAP, stage the demo resources into the HAP project:
 
 ```bash
 ./harmony/sync_assets.sh
@@ -137,12 +148,14 @@ Before assembling the HAP, stage the PBR resources into the HAP project:
 This is a required pre-packaging step: hvigor only packages files under
 `entry/src/main/resources/rawfile/`, and OSG cannot read from inside the HAP,
 so the resources used by the renderer must be placed there. The script copies
-the subset of `<repo>/assets` used by the demo (all `shaders/`,
-`models/Sponza/`, `skyboxes/sunset.png` and `sunset.ibl.rseq`) into
+the subset of `<repo>/assets` used by the demos (all `shaders/`,
+`models/Sponza/`, `models/TileData/`, `models/3dgs_parrot.splat`,
+`skyboxes/sunset.png` and `sunset.ibl.rseq`) into
 `entry/src/main/resources/rawfile/assets/`. That directory is generated and
 ignored by git (`harmony/.gitignore`), so there is no duplicated resource in
 the repository; re-run the script whenever `assets/` changes. The packaged
-resources make the HAP about 255 MB (Sponza textures + two 19 MB skybox files).
+resources make the HAP about 268 MB with both ABIs (including the Sponza
+textures, OSGB tiles, Gaussian splat and skybox files).
 
 `entry/build-profile.json5` declares `abiFilters: ["arm64-v8a", "x86_64"]`, so
 one HAP supports both arm64 devices and the x86_64 emulator. To build only one
@@ -160,7 +173,7 @@ Set-Location "D:\Solutions\osgverse\master\harmony"
 ```
 
 Result: `harmony/entry/build/default/outputs/default/entry-default-unsigned.hap`
-(about 164 MB with both ABIs). Verify its contents:
+(about 268 MB with both ABIs). Verify its contents:
 
 ```bash
 unzip -l entry-default-unsigned.hap | grep -E "libs/(arm64-v8a|x86_64)/lib(osgverse_ohos|osgVerseReaderWriter|osg)\.so"
@@ -224,7 +237,9 @@ requires an x86_64 native library set, which is why `OHOS_ABI=x86_64` exists.
    `com.osgverse.harmonydemo` running.
 2. **Startup**: `hilog -x | grep osgVerse` shows
    `osgVerseAsset: extracting rawfile assets ...` on the first launch (then
-   "already extracted"), followed by `osgVerseRender: Standard pipeline ready`.
+   "already extracted"), followed by `osgVerseRender: selectDemo ...` and
+   `Standard pipeline ready` for the PBR demo, or `[EarthOHOS]` /
+   `[GaussianOHOS]` status messages for the other two.
 3. **Rendering**: `hilog -x | grep DGLES` shows repeated
    `eglSwapBuffers_special ... API_num` lines from the app PID — proof that
    the EGL surface is drawing frames. These are software-GPU throughput
@@ -237,12 +252,17 @@ requires an x86_64 native library set, which is why `OHOS_ABI=x86_64` exists.
 & $hdc file recv /data/local/tmp/osg.jpeg ".\osg.jpeg"
 ```
 
-A correct screenshot shows the "osgVerse OHOS · PBR" header and the Sponza
-atrium with IBL lighting inside the XComponent (not a black screen). The first
-launch spends a few seconds unpacking ~90 MB into the sandbox before the scene
-appears. Touch gestures (drag to orbit, pinch to zoom)
+The picker shows three buttons (`PBR + Deferred`, `Earth + OSGB`,
+`Gaussian Splatting`); a correct PBR screenshot shows the Sponza atrium with
+IBL lighting inside the XComponent (not a black screen), and `返回` goes back
+to the picker. `Earth + OSGB` needs network access to the NASA GIBS WMTS
+server (`ohos.permission.INTERNET` is declared in `entry/src/main/module.json5`).
+The first launch spends a few seconds unpacking ~100 MB into the
+sandbox before the scene appears. Touch gestures (drag to orbit, pinch to zoom)
 cannot be injected with `hdc shell input` on this emulator; they are tested by
-hand in the DevEco emulator window or on a real device.
+hand in the DevEco emulator window or on a real device. For headless testing,
+`aa start -a EntryAbility -b com.osgverse.harmonydemo --pi demo <0|1|2>`
+invokes the same `startDemo()` path as the buttons (0=PBR, 1=Earth, 2=Gaussian).
 
 ## 8. Real-device testing and signing
 

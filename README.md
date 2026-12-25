@@ -442,7 +442,8 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
       and OSG cannot read directly from inside the HAP):
       - $ ./harmony/sync_assets.sh
         (Git Bash on Windows works too; it copies `assets/shaders`,
-        `assets/models/Sponza` and `assets/skyboxes/sunset.*` into
+        `assets/models/Sponza`, `assets/models/TileData`,
+        `assets/models/3dgs_parrot.splat` and `assets/skyboxes/sunset.*` into
         `harmony/entry/src/main/resources/rawfile/assets/`, which is generated
         and excluded from git. Re-run it whenever `assets/` changes.)
     - $ set DEVECO_SDK_HOME=`<deveco_folder>`/sdk
@@ -450,13 +451,18 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
     - $ node `<deveco_folder>`/tools/hvigor/bin/hvigorw.js --mode module -p module=entry@default -p product=default assembleHap
     - Result: `harmony/entry/build/default/outputs/default/entry-default-unsigned.hap`
       (contains both `libs/arm64-v8a` and `libs/x86_64` native libraries).
-      The demo renders the Sponza PBR scene with deferred shading and IBL; its
-      shaders/model/skybox are packed in `resources/rawfile/assets/` and unpacked
-      into the app sandbox on first launch (HAP is ~255 MB).
+      The app presents three buttons: `PBR + Deferred` (Sponza with deferred
+      shading and IBL), `Earth + OSGB` (NASA GIBS globe + local OSGB tiles) and
+      `Gaussian Splatting` (3dgs_parrot.splat), with scene setup shared from
+      `wasm/shared`. Resources are packed in `resources/rawfile/assets/` and
+      unpacked into the app sandbox on first launch (HAP is ~268 MB).
   - Step 3: install and run on a device or emulator with hdc:
     - $ hdc list targets
     - $ hdc app install `entry-default-unsigned.hap`
     - $ hdc shell aa start -a EntryAbility -b com.osgverse.harmonydemo
+    - Select one of the three demo buttons in the app; tap "返回" to return.
+      For automated tests, `hdc shell aa start -a EntryAbility -b com.osgverse.harmonydemo
+      --pi demo <0|1|2>` opens a demo directly (`Earth + OSGB` needs internet access).
     - $ hdc shell "hilog -x | grep -i osgVerse"
   - See `helpers/docs/harmony-ohos.md` for detailed SDK setup, ABI rules, emulator
     configuration, hilog/screenshot verification and real-device signing steps.

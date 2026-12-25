@@ -26,7 +26,7 @@ namespace
     const char* const RAW_ASSETS_DIR = "assets";       // rawfile/assets
     const char* const EXTRACT_FOLDER = "assets";       // <filesDir>/assets
     const char* const VERSION_FILE = ".version";
-    const int ASSET_VERSION = 4;                       // bump when rawfile assets change
+    const int ASSET_VERSION = 5;                       // bump when rawfile assets change
 
     bool pathExists(const std::string& path)
     {
@@ -195,7 +195,7 @@ std::string AssetExtractor::extract(napi_env env, napi_value jsResourceManager,
 
     if (!ok)
     {
-        LOGW("asset extraction reported errors; PBR resources may be incomplete");
+        LOGW("asset extraction reported errors; demo resources may be incomplete");
         return std::string();
     }
 

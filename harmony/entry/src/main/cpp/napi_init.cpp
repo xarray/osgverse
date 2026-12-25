@@ -105,8 +105,27 @@ namespace
         return NULL;
     }
 
+    /** NAPI: selectDemo(index)
+        0 = PBR + Deferred, 1 = Earth + OSGB, 2 = Gaussian Splatting. */
+    napi_value SelectDemo(napi_env env, napi_callback_info info)
+    {
+        size_t argc = 1;
+        napi_value args[1] = { NULL };
+        napi_get_cb_info(env, info, &argc, args, NULL, NULL);
+        if (argc < 1 || args[0] == NULL) return NULL;
+
+        int32_t index = 0;
+        if (napi_get_value_int32(env, args[0], &index) != napi_ok)
+        {
+            LOGW("selectDemo expects an integer index");
+            return NULL;
+        }
+        OsgVerseRenderer::instance()->selectDemo(index);
+        return NULL;
+    }
+
     /** NAPI: prepareAssets(resourceManager, filesDir)
-        Extracts the PBR resources from the HAP rawfile into <filesDir>/assets
+        Extracts the demo resources from the HAP rawfile into <filesDir>/assets
         and hands the directory to OsgVerseRenderer before rendering starts. */
     napi_value PrepareAssets(napi_env env, napi_callback_info info)
     {
@@ -137,6 +156,7 @@ namespace
         napi_property_descriptor desc[] = {
             { "bindContext", NULL, BindContext, NULL, NULL, NULL, napi_default_method, NULL },
             { "prepareAssets", NULL, PrepareAssets, NULL, NULL, NULL, napi_default_method, NULL },
+            { "selectDemo", NULL, SelectDemo, NULL, NULL, NULL, napi_default_method, NULL },
         };
         napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
 

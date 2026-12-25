@@ -9,17 +9,18 @@
 #include <osg/ref_ptr>
 
 namespace osgViewer { class Viewer; }
-namespace osg { class Group; class GraphicsContext; }
-namespace osgVerse { class Pipeline; }
+namespace osg { class GraphicsContext; }
 
-/** Owns the osgViewer and the GraphicsWindowOHOS that renders the PBR scene
-    into the XComponent surface. All EGL/OSG work is performed on one render
-    thread, started after OnSurfaceCreated delivers the OHNativeWindow.
+/** Owns the osgViewer(s) and the GraphicsWindowOHOS that renders them into the
+    XComponent surface. All EGL/OSG work is performed on one render thread,
+    started after OnSurfaceCreated delivers the OHNativeWindow.
 
-    The renderer runs osgVerse's Standard Deferred pipeline over the Sponza
-    model with IBL lighting from the sunset skybox, mirroring the Android and
-    wasm/pbr_demo examples. Resources are read from filesDir/assets, extracted
-    from the HAP rawfile by AssetExtractor before rendering starts. */
+    Mirrors the three Android demos, sharing their setup code from wasm/shared:
+      0 - PBR + Deferred  (Sponza with Standard Deferred pipeline and IBL)
+      1 - Earth + OSGB    (NASA GIBS WMTS globe and local ContextCapture tiles)
+      2 - Gaussian Splatting (3dgs_parrot.splat with TEX2D instancing)
+    Resources are read from filesDir/assets, extracted from the HAP rawfile by
+    AssetExtractor before rendering starts. */
 class OsgVerseRenderer
 {
 public:
@@ -28,6 +29,10 @@ public:
     /** Absolute path of the extracted assets directory (filesDir/assets).
         Must be set before the render loop builds the scene. */
     void setAssetDir(const std::string& dir);
+
+    /** Select the active demo (0=PBR, 1=Earth, 2=Gaussian). Safe to call from
+        the ArkTS/NAPI thread at any time; applied by the render thread. */
+    void selectDemo(int index);
 
     /** Called from OnSurfaceCreated / OnSurfaceChanged. The first call starts
         the render thread; later calls resize the existing EGL surface. */
@@ -55,12 +60,14 @@ private:
     std::string _assetDir;          // filesDir/assets (set from ArkTS)
     void* _window;                  // borrowed OHNativeWindow*
     int _width, _height;
+    int _demoIndex;                 // requested demo (set from ArkTS)
     bool _running;
     bool _surfaceValid;
 
     // Used only by the render thread
     osg::ref_ptr<osgViewer::Viewer> _viewer;
     osg::ref_ptr<osg::GraphicsContext> _graphicsContext;
+    int _appliedDemoIndex;
 };
 
 #endif

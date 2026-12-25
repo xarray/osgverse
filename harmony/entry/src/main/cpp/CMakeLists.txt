@@ -41,11 +41,15 @@ ELSE()
 ENDIF()
 
 GET_FILENAME_COMPONENT(OSGVERSE_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../build/${OSGVERSE_SDK_NAME}" ABSOLUTE)
+GET_FILENAME_COMPONENT(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../" ABSOLUTE)
 MESSAGE(STATUS "[osgVerse] Using SDK: ${OSGVERSE_SDK}")
 
 INCLUDE_DIRECTORIES(
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${REPO_ROOT}
     ${OSGVERSE_SDK}/include
+    # wasm/shared/*.h use unprefixed <pipeline/...>, <readerwriter/...> includes
+    ${OSGVERSE_SDK}/include/osgVerse
 )
 
 LINK_DIRECTORIES(${OSGVERSE_SDK}/lib ${OSGVERSE_SDK}/lib/osgPlugins-3.6.5)
@@ -77,22 +81,40 @@ FOREACH(RUNTIME_SO libomp.so libc++_shared.so)
     ENDIF()
 ENDFOREACH()
 
-# Stage the OSG/osgVerse plugins required by the PBR pipeline. These live in
+# Stage the OSG/osgVerse plugins required by the three demos. These live in
 # lib/osgPlugins-* (no "lib" prefix) and are registered explicitly via
-# USE_OSGPLUGIN() in OsgVerseRenderer.cpp, so they must be loaded at startup.
-FILE(GLOB PLUGIN_SO_FILES "${OSGVERSE_SDK}/lib/osgPlugins-*/osgdb_glsl.so"
-                          "${OSGVERSE_SDK}/lib/osgPlugins-*/osgdb_verse_gltf.so"
-                          "${OSGVERSE_SDK}/lib/osgPlugins-*/osgdb_verse_image.so")
-FOREACH(PLUGIN_SO ${PLUGIN_SO_FILES})
-    GET_FILENAME_COMPONENT(PLUGIN_SO_NAME "${PLUGIN_SO}" NAME)
+# USE_OSGPLUGIN() / USE_SERIALIZER_WRAPPER_LIBRARY() in OsgVerseRenderer.cpp,
+# so they must be loaded at startup. Keep this list in sync with android/main.
+SET(DEMO_PLUGIN_NAMES
+    osgdb_glsl.so
+    osgdb_osg.so
+    osgdb_verse_gltf.so
+    osgdb_verse_image.so
+    osgdb_verse_3dgs.so
+    osgdb_verse_ogc.so
+    osgdb_verse_tiles.so
+    osgdb_verse_ktx.so
+    osgdb_verse_web.so
+    osgdb_serializers_osg.so
+    osgdb_serializers_osgSim.so
+    osgdb_serializers_osgTerrain.so
+    osgdb_serializers_osgText.so
+)
+SET(DEMO_PLUGIN_LIBS)
+FOREACH(PLUGIN_NAME ${DEMO_PLUGIN_NAMES})
+    FILE(GLOB PLUGIN_SO "${OSGVERSE_SDK}/lib/osgPlugins-*/${PLUGIN_NAME}")
+    IF(NOT PLUGIN_SO)
+        MESSAGE(FATAL_ERROR "[osgVerse] Missing plugin ${PLUGIN_NAME} in ${OSGVERSE_SDK}")
+    ENDIF()
+    LIST(GET PLUGIN_SO 0 PLUGIN_SO_PATH)
     EXECUTE_PROCESS(COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${PLUGIN_SO}" "${HAP_LIB_DIR}/${PLUGIN_SO_NAME}")
+        "${PLUGIN_SO_PATH}" "${HAP_LIB_DIR}/${PLUGIN_NAME}")
+    # The plugin files have no "lib" prefix, so a plain -losgdb_* fails. Use
+    # the linker's -l:<exact-filename> form; LINK_DIRECTORIES above makes the
+    # DT_NEEDED entry the bare file name present in the HAP's libs/<abi>/.
+    LIST(APPEND DEMO_PLUGIN_LIBS "-l:${PLUGIN_NAME}")
 ENDFOREACH()
-# The plugin files have no "lib" prefix, so a plain -losgdb_glsl fails. Use the
-# linker's -l:<exact-filename> form; their directory was added to LINK_DIRECTORIES
-# above so the DT_NEEDED entry is the bare file name present in the HAP's libs/<abi>/.
-SET(PBR_PLUGIN_LIBS -l:osgdb_glsl.so -l:osgdb_verse_gltf.so -l:osgdb_verse_image.so)
-MESSAGE(STATUS "[osgVerse] PBR plugins: ${PBR_PLUGIN_LIBS}")
+MESSAGE(STATUS "[osgVerse] Demo plugins: ${DEMO_PLUGIN_LIBS}")
 
 ADD_LIBRARY(osgverse_ohos SHARED
     napi_init.cpp
@@ -119,6 +141,6 @@ TARGET_LINK_LIBRARIES(osgverse_ohos
     osgText
     osg
     OpenThreads
-    # PBR plugins: pass full paths because their files have no "lib" prefix.
-    ${PBR_PLUGIN_LIBS}
+    # Plugins for the three demos: -l:<exact-filename> form (no "lib" prefix)
+    ${DEMO_PLUGIN_LIBS}
 )
