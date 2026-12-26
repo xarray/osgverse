@@ -73,3 +73,10 @@ union RGBA64 {
         uint16_t r, g, b, a;
     } c;
 };
+
+// Convert packed RGBA8 (e.g. from a GL PBO readback) to NV12 (Y plane followed by interleaved UV).
+// nWidth and nHeight must be even; nChromaOffset is the byte offset of the UV plane (usually pitch * height).
+// iMatrix selects limited-range BT.709/BT.601 coefficients; flipY converts bottom-up rows to top-down.
+void RGBA32ToNv12(uint8_t *dpRgba, int nRgbaPitch, uint8_t *dpNv12, int nNv12Pitch,
+                  int nWidth, int nHeight, int nChromaOffset,
+                  int iMatrix = ColorSpaceStandard_BT709, int flipY = 1);

@@ -38,7 +38,7 @@ namespace osgVerse
         bool addInput(const std::vector<osg::Image*>& images, const std::string& inName);
         bool addCudaResourceInput(osg::Referenced* value, const std::string& inName, int gpuID = 0);
 
-        /** Add a CUDA execution-provider input directly from an OpenGL texture object id.
+        /** Add a GPU execution-provider input (CUDA or MUSA) directly from an OpenGL texture object id.
             The current GL context must own `textureId`, and its storage should be RGBA8.
             The texture is converted to the model's input shape/channels/layout on GPU.
             Optional mean/std (3 values in model channel order) apply (x/255 - mean)/std, and

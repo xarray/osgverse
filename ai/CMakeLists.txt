@@ -20,11 +20,7 @@ IF(VERSE_SUPPORT_CPP17)
                           SkinTokensEngine.h SkinTokensEngine.cpp)
         SET(LIBRARY_INCLUDE_FILES ${LIBRARY_INCLUDE_FILES} DepthAnythingEngine.h
                                   FreeSplatterEngine.h TrellisPipeline.h SkinTokensEngine.h)
-    ELSE(GGML_FOUND)
-        MESSAGE("[osgVerse] Dependency GGML not found. "
-                "osgVerseAI features will be ignored: 'depth-anything3';'free-splatter';'trellis2';'skin-tokens'.")
     ENDIF(GGML_FOUND)
-
 ELSE(VERSE_SUPPORT_CPP17)
     MESSAGE("[osgVerse] C++ 17 standard is disabled at present. "
             "osgVerseAI features will be ignored: 'bytetrack';'depth-anything3';'free-splatter';'trellis2'.")
@@ -36,9 +32,6 @@ IF(ONNXRUNTIME_FOUND)
     INCLUDE_DIRECTORIES(${ONNXRUNTIME_INCLUDE_DIR})
     SET(LIBRARY_FILES ${LIBRARY_FILES} OnnxRuntimeEngine.h OnnxRuntimeEngine.cpp)
     SET(LIBRARY_INCLUDE_FILES ${LIBRARY_INCLUDE_FILES} OnnxRuntimeEngine.h)
-ELSE(ONNXRUNTIME_FOUND)
-    MESSAGE("[osgVerse] Dependency onnxruntime not found. "
-            "osgVerseAI features will be ignored: 'onnx-runtime'.")
 ENDIF(ONNXRUNTIME_FOUND)
 
 NEW_LIBRARY(${LIB_NAME} STATIC)
@@ -47,10 +40,13 @@ TARGET_COMPILE_OPTIONS(${LIB_NAME} PUBLIC -D_SCL_SECURE_NO_WARNINGS)
 
 IF(ONNXRUNTIME_FOUND)
     TARGET_LINK_LIBRARIES(${LIB_NAME} onnxruntime onnxruntime_providers_shared)
-    IF(CUDA_FOUND)
+    IF(CUDA_FOUND AND VERSE_BUILD_WITH_CUDA)
         TARGET_LINK_LIBRARIES(${LIB_NAME} onnxruntime_providers_cuda)
         ADD_DEFINITIONS(-DVERSE_USE_CUDA=1)
-    ENDIF(CUDA_FOUND)
+    ELSEIF(MUSA_FOUND AND VERSE_BUILD_WITH_MUSA)
+        TARGET_LINK_LIBRARIES(${LIB_NAME} onnxruntime_providers_musa)
+        ADD_DEFINITIONS(-DVERSE_USE_MUSA=1)
+    ENDIF()
 ENDIF()
 
 IF(VERSE_SUPPORT_CPP17 AND GGML_FOUND)

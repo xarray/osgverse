@@ -413,3 +413,48 @@ void Bgra64ToP016(uint8_t *dpBgra, int nBgraPitch, uint8_t *dpP016, int nP016Pit
         <<<dim3((nWidth + 63) / 32 / 2, (nHeight + 3) / 2 / 2), dim3(32, 2)>>>
         (dpBgra, nBgraPitch, dpP016, nP016Pitch, nWidth, nHeight);
 }
+
+__device__ static inline uint8_t RgbaToByte(float v) {
+    v += 0.5f;
+    return (uint8_t)(v < 0.0f ? 0 : (v > 255.0f ? 255 : v));
+}
+
+__global__ static void RgbaToNv12Kernel(const uint8_t *pRgba, int nRgbaPitch, uint8_t *pNv12,
+                                        int nNv12Pitch, int nWidth, int nHeight, int nChromaOffset, int flipY) {
+    int x = (threadIdx.x + blockIdx.x * blockDim.x) * 2;
+    int y = (threadIdx.y + blockIdx.y * blockDim.y) * 2;
+    if (x + 1 >= nWidth || y + 1 >= nHeight) {
+        return;
+    }
+
+    int sy0 = flipY ? (nHeight - 1 - y) : y;
+    int sy1 = flipY ? (nHeight - 2 - y) : (y + 1);
+    const uint8_t *row0 = pRgba + (size_t)sy0 * nRgbaPitch + x * 4;
+    const uint8_t *row1 = pRgba + (size_t)sy1 * nRgbaPitch + x * 4;
+    uint8_t r[4] = { row0[0], row0[4], row1[0], row1[4] };
+    uint8_t g[4] = { row0[1], row0[5], row1[1], row1[5] };
+    uint8_t b[4] = { row0[2], row0[6], row1[2], row1[6] };
+
+    uint8_t *dst0 = pNv12 + (size_t)y * nNv12Pitch + x;
+    uint8_t *dst1 = pNv12 + (size_t)(y + 1) * nNv12Pitch + x;
+    for (int i = 0; i < 2; ++i) {
+        dst0[i] = RgbaToByte(matRgb2Yuv[0][0] * r[i] + matRgb2Yuv[0][1] * g[i] + matRgb2Yuv[0][2] * b[i] + 16.0f);
+        dst1[i] = RgbaToByte(matRgb2Yuv[0][0] * r[i + 2] + matRgb2Yuv[0][1] * g[i + 2] + matRgb2Yuv[0][2] * b[i + 2] + 16.0f);
+    }
+
+    float ra = (r[0] + r[1] + r[2] + r[3]) * 0.25f;
+    float ga = (g[0] + g[1] + g[2] + g[3]) * 0.25f;
+    float ba = (b[0] + b[1] + b[2] + b[3]) * 0.25f;
+    uint8_t *chroma = pNv12 + nChromaOffset + (size_t)(y / 2) * nNv12Pitch + x;
+    chroma[0] = RgbaToByte(matRgb2Yuv[1][0] * ra + matRgb2Yuv[1][1] * ga + matRgb2Yuv[1][2] * ba + 128.0f);
+    chroma[1] = RgbaToByte(matRgb2Yuv[2][0] * ra + matRgb2Yuv[2][1] * ga + matRgb2Yuv[2][2] * ba + 128.0f);
+}
+
+void RGBA32ToNv12(uint8_t *dpRgba, int nRgbaPitch, uint8_t *dpNv12, int nNv12Pitch,
+                  int nWidth, int nHeight, int nChromaOffset, int iMatrix, int flipY) {
+    if (nWidth < 2 || nHeight < 2) return;
+    nWidth &= ~1; nHeight &= ~1;
+    SetMatRgb2Yuv(iMatrix);
+    RgbaToNv12Kernel<<<dim3((nWidth + 63) / 32 / 2, (nHeight + 3) / 2 / 2), dim3(32, 2)>>>(
+        dpRgba, nRgbaPitch, dpNv12, nNv12Pitch, nWidth, nHeight, nChromaOffset, flipY);
+}

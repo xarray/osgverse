@@ -1,4 +1,7 @@
 #include <onnxruntime_cxx_api.h>
+#ifdef VERSE_USE_MUSA
+#   include <musa_provider_options.h>
+#endif
 #include "OnnxRuntimeEngine.h"
 #include "pipeline/Utilities.h"
 #include <osg/io_utils>
@@ -11,6 +14,14 @@ using namespace osgVerse;
 
 namespace
 {
+#if defined(VERSE_USE_CUDA) || defined(VERSE_USE_MUSA)
+#  ifdef VERSE_USE_MUSA
+    const char* kGpuMemoryInfoName = "MUSA";
+#  else
+    const char* kGpuMemoryInfoName = "Cuda";
+#  endif
+#endif
+
     class OnnxWrapper
     {
     public:
@@ -29,6 +40,16 @@ namespace
 #ifdef VERSE_USE_CUDA
             if (type == OnnxInferencer::CUDA)
                 status = Ort::Status(OrtSessionOptionsAppendExecutionProvider_CUDA(session_options, deviceID));
+#elif defined(VERSE_USE_MUSA)
+            if (type == OnnxInferencer::CUDA)
+            {
+                OrtMUSAProviderOptions musa_options; musa_options.device_id = deviceID;
+                try { session_options.AppendExecutionProvider_MUSA(musa_options); }
+                catch (const Ort::Exception& e)
+                {
+                    OSG_NOTICE << "[OnnxInferencer] Failed to load MUSA provider: " << e.what() << "\n";
+                }
+            }
 #endif
             //else if (type == OnnxInferencer::OneDNN)
             //    status = Ort::Status(OrtSessionOptionsAppendExecutionProvider_Dnnl(session_options, deviceID));
@@ -157,8 +178,8 @@ namespace
         Ort::Value createInput(CudaAlgorithm::TextureResource* tr, const std::string& checkInName, int gpuID)
         {
             Ort::Value tensor(nullptr);
-#ifdef VERSE_USE_CUDA
-            Ort::MemoryInfo memory_info("Cuda", OrtArenaAllocator, gpuID, OrtMemTypeDefault);
+#if defined(VERSE_USE_CUDA) || defined(VERSE_USE_MUSA)
+            Ort::MemoryInfo memory_info(kGpuMemoryInfoName, OrtArenaAllocator, gpuID, OrtMemTypeDefault);
             OnnxInferencer::DataLayout outLayout = OnnxInferencer::ImageNCHW;
             int channels = osg::Image::computeNumComponents(tr->getPixelFormat());
             std::vector<int64_t> shapes = { 1, channels, tr->getHeight(), tr->getWidth() };
@@ -182,7 +203,7 @@ namespace
             return tensor;
 #else
             (void)tr; (void)checkInName; (void)gpuID;
-            OSG_NOTICE << "[OnnxInferencer] GPU resource input requires VERSE_USE_CUDA\n";
+            OSG_NOTICE << "[OnnxInferencer] GPU resource input requires a CUDA or MUSA build\n";
             return tensor;
 #endif
         }
@@ -191,7 +212,7 @@ namespace
                                int gpuID, bool asBGR, const float* mean, const float* std, bool flipY)
         {
             Ort::Value tensor(nullptr);
-#ifdef VERSE_USE_CUDA
+#if defined(VERSE_USE_CUDA) || defined(VERSE_USE_MUSA)
             if (textureId == 0 || width <= 0 || height <= 0) return tensor;
             std::map<std::string, ONNXTensorElementDataType>::const_iterator typeItr =
                 _modelInfo.inputTypes.find(checkInName);
@@ -243,7 +264,7 @@ namespace
                 outLayout == OnnxInferencer::ImageNHWC, (elemType == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) ? 1 : 0,
                 asBGR, &tensorBytes, mean, std, flipY);
             if (cudaPtr == 0) return tensor;
-            Ort::MemoryInfo memory_info("Cuda", OrtArenaAllocator, gpuID, OrtMemTypeDefault);
+            Ort::MemoryInfo memory_info(kGpuMemoryInfoName, OrtArenaAllocator, gpuID, OrtMemTypeDefault);
             tensor = Ort::Value::CreateTensor(memory_info, (void*)cudaPtr, tensorBytes, shapes.data(),
                                               shapes.size(), elemType);
             if (!tensor) { CudaAlgorithm::freeDeviceMemory(cudaPtr); return tensor; }
@@ -252,7 +273,7 @@ namespace
 #else
             (void)textureId; (void)width; (void)height; (void)checkInName; (void)gpuID; (void)asBGR;
             (void)mean; (void)std; (void)flipY;
-            OSG_NOTICE << "[OnnxInferencer] GPU texture input requires VERSE_USE_CUDA\n";
+            OSG_NOTICE << "[OnnxInferencer] GPU texture input requires a CUDA or MUSA build\n";
             return tensor;
 #endif
         }

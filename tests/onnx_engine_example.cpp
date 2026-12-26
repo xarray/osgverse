@@ -137,10 +137,10 @@ int main(int argc, char** argv)
     bool useCpu = arguments.read("--cpu");
     osg::ref_ptr<osg::MatrixTransform> root = new osg::MatrixTransform;
 
-#ifdef VERSE_WITH_CUDA
+#if defined(VERSE_WITH_CUDA) || defined(VERSE_WITH_MUSA)
     CUcontext cuContext = gpuTextureMode ? osgVerse::CudaAlgorithm::initializeContext(0) : NULL;
     if (gpuTextureMode && cuContext == NULL)
-        std::cout << "Warning: failed to initialize CUDA context for GPU texture input\n";
+        std::cout << "Warning: failed to initialize GPU context for GPU texture input\n";
 #endif
 
     // Create a drawer for displaying final result, if needed
@@ -196,10 +196,10 @@ int main(int argc, char** argv)
         {
             std::cout << "GPU texture input: invalid test image\n"; return false;
         }
-#ifdef VERSE_WITH_CUDA
+#if defined(VERSE_WITH_CUDA) || defined(VERSE_WITH_MUSA)
         if (cuContext == NULL)
         {
-            std::cout << "GPU texture input: CUDA context is unavailable\n"; return false;
+            std::cout << "GPU texture input: GPU context is unavailable\n"; return false;
         }
         osg::ref_ptr<osg::Image> uploadImage = image;
         if (image->getOrigin() == osg::Image::BOTTOM_LEFT)
@@ -228,7 +228,7 @@ int main(int argc, char** argv)
         return true;
 #else
         (void)inName; (void)callback;
-        std::cout << "GPU texture input requires a CUDA build (VERSE_WITH_CUDA)\n";
+        std::cout << "GPU texture input requires a CUDA or MUSA build (VERSE_WITH_CUDA / VERSE_WITH_MUSA)\n";
         return false;
 #endif
     };
@@ -510,7 +510,7 @@ int main(int argc, char** argv)
             if (!keepOpen)
             {
                 gpuInput.texture->releaseGpuData();
-#ifdef VERSE_WITH_CUDA
+#if defined(VERSE_WITH_CUDA) || defined(VERSE_WITH_MUSA)
                 if (cuContext) osgVerse::CudaAlgorithm::deinitializeContext(cuContext);
 #endif
                 return 0;
@@ -518,12 +518,12 @@ int main(int argc, char** argv)
         }
         int result = viewer.run();
         if (gpuInput.texture.valid()) gpuInput.texture->releaseGpuData();
-#ifdef VERSE_WITH_CUDA
+#if defined(VERSE_WITH_CUDA) || defined(VERSE_WITH_MUSA)
         if (cuContext) osgVerse::CudaAlgorithm::deinitializeContext(cuContext);
 #endif
         return result;
     }
-#ifdef VERSE_WITH_CUDA
+#if defined(VERSE_WITH_CUDA) || defined(VERSE_WITH_MUSA)
     if (cuContext) osgVerse::CudaAlgorithm::deinitializeContext(cuContext);
 #endif
     return 0;

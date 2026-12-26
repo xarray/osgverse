@@ -302,3 +302,51 @@ MACRO(CHECK_CUDA_FEATURE_CODE)
     ENDIF()
 
 ENDMACRO(CHECK_CUDA_FEATURE_CODE)
+
+# mthreads-gmi/mthreads-smi do not report the compute capability, so compile and
+# run a tiny driver-API probe at configure time. Falls back to the previous
+# default (mp_21, MTT S80/S3000) when no device or compiler is available.
+MACRO(CHECK_MUSA_FEATURE_CODE)
+
+    SET(MUSA_GPU_FEATURE_CODE 21)
+    IF(CMAKE_CROSSCOMPILING OR NOT MUSA_TOOLKIT_INCLUDE OR NOT MUSA_MUSA_LIBRARY)
+        MESSAGE(STATUS "Notice: cannot detect MUSA feature code, use default mp_${MUSA_GPU_FEATURE_CODE}")
+    ELSE()
+        SET(_musa_probe_dir "${CMAKE_BINARY_DIR}/CMakeFiles/verse_musa_probe")
+        FILE(MAKE_DIRECTORY "${_musa_probe_dir}")
+        FILE(WRITE "${_musa_probe_dir}/probe.cpp"
+"#include <musa.h>
+#include <stdio.h>
+int main() {
+    MUdevice dev = 0; int major = 0, minor = 0, count = 0;
+    if (muInit(0) != MUSA_SUCCESS || muDeviceGetCount(&count) != MUSA_SUCCESS || count < 1) return 1;
+    if (muDeviceGet(&dev, 0) != MUSA_SUCCESS) return 1;
+    if (muDeviceGetAttribute(&major, MU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, dev) != MUSA_SUCCESS) return 1;
+    if (muDeviceGetAttribute(&minor, MU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, dev) != MUSA_SUCCESS) return 1;
+    printf(\"%d%d\\n\", major, minor);
+    return 0;
+}
+")
+        EXECUTE_PROCESS(
+            COMMAND ${CMAKE_CXX_COMPILER} "${_musa_probe_dir}/probe.cpp"
+                    -o "${_musa_probe_dir}/probe" -I${MUSA_TOOLKIT_INCLUDE} ${MUSA_MUSA_LIBRARY}
+            RESULT_VARIABLE _musa_probe_compile
+            OUTPUT_QUIET ERROR_QUIET)
+        IF(_musa_probe_compile EQUAL 0)
+            EXECUTE_PROCESS(
+                COMMAND "${_musa_probe_dir}/probe"
+                OUTPUT_VARIABLE _musa_probe_output OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET RESULT_VARIABLE _musa_probe_run TIMEOUT 30)
+            FILE(REMOVE "${_musa_probe_dir}/probe.cpp" "${_musa_probe_dir}/probe")
+            IF(_musa_probe_run EQUAL 0 AND _musa_probe_output MATCHES "^([0-9])([0-9]+)$")
+                MATH(EXPR ARCH "${CMAKE_MATCH_1} * 10 + ${CMAKE_MATCH_2}")
+                SET(MUSA_GPU_FEATURE_CODE ${ARCH})
+            ELSE()
+                MESSAGE(STATUS "Notice: no usable MUSA device for feature code detection, use default mp_${MUSA_GPU_FEATURE_CODE}")
+            ENDIF()
+        ELSE()
+            MESSAGE(STATUS "Notice: MUSA feature code probe did not compile, use default mp_${MUSA_GPU_FEATURE_CODE}")
+        ENDIF()
+    ENDIF()
+
+ENDMACRO(CHECK_MUSA_FEATURE_CODE)
