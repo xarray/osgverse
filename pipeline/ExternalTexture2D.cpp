@@ -286,7 +286,14 @@ void GpuResourceReaderBase::setDefaultTestImage(osg::Image* image)
 void GpuResourceReaderBase::load(const osg::Texture2D& texture, osg::State& state) const
 {
     char* vendor = (char*)glGetString(GL_VENDOR);
-    if (std::string(vendor).find("NVIDIA") != std::string::npos) _vendorStatus = true;
+    if (vendor)
+    {
+        std::string vendorName(vendor);
+        if (vendorName.find("NVIDIA") != std::string::npos ||
+            vendorName.find("Moore") != std::string::npos ||
+            vendorName.find("MTT") != std::string::npos ||
+            vendorName.find("MUSA") != std::string::npos) _vendorStatus = true;
+    }
     //else { _vendorStatus = false; return; }
 
 #if OSG_VERSION_GREATER_THAN(3, 3, 2)

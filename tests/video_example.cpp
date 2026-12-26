@@ -1,5 +1,5 @@
-// Video decode/encode example on the GPU using the NVENC/NVDEC codec plugin (osgdb_codec_nv)
-// and VAAPI fallback (osgdb_codec_va). The frame path is:
+// Video decode/encode example on the GPU using the NVIDIA (osgdb_codec_nv), Moore Threads
+// (osgdb_codec_mt) or VAAPI (osgdb_codec_va) codec plugin. The frame path is:
 //
 //   Decode: demuxer (.mp4/.verse_video/.verse_ffmpeg) -> GpuResourceReaderBase (CuvidResourceReader
 //           using NvDecoder) -> CUDA kernel converts NV12/YUV444/P016 to BGRA32 -> CUDA-GL PBO
@@ -139,7 +139,7 @@ int main(int argc, char** argv)
     viewer.setSceneData(root.get());
     viewer.setUpViewOnSingleScreen(0);
 
-#ifdef VERSE_WITH_CUDA
+#if defined(VERSE_WITH_CUDA) || defined(VERSE_WITH_MUSA)
     CUcontext inputContext = osgVerse::CudaAlgorithm::initializeContext(0);
 #else
     osgVerse::GraphicsWindowHandle* H = getEglHandle(viewer.getCamera()->getGraphicsContext());
@@ -172,8 +172,10 @@ int main(int argc, char** argv)
         encOptions->setPluginStringData("Bitrate", "6000000");
         encOptions->setPluginStringData("FrameRate", "30");
         osg::Object* encoderObj = NULL;
-#ifdef VERSE_WITH_CUDA
+#if defined(VERSE_WITH_CUDA)
         encoderObj = osgDB::readObjectFile("encoder.codec_nv", encOptions.get());
+#elif defined(VERSE_WITH_MUSA)
+        encoderObj = osgDB::readObjectFile("encoder.codec_mt", encOptions.get());
 #else
         encoderObj = osgDB::readObjectFile("encoder.codec_va", encOptions.get());
 #endif
@@ -204,8 +206,10 @@ int main(int argc, char** argv)
     else
     {   // Decode and play video
         osgVerse::GpuResourceReaderWriterContainer* container =
-#ifdef VERSE_WITH_CUDA
+#if defined(VERSE_WITH_CUDA)
             dynamic_cast<osgVerse::GpuResourceReaderWriterContainer*>(osgDB::readObjectFile("decoder.codec_nv", opt));
+#elif defined(VERSE_WITH_MUSA)
+            dynamic_cast<osgVerse::GpuResourceReaderWriterContainer*>(osgDB::readObjectFile("decoder.codec_mt", opt));
 #else
             dynamic_cast<osgVerse::GpuResourceReaderWriterContainer*>(osgDB::readObjectFile("decoder.codec_va", opt));
 #endif
@@ -271,7 +275,7 @@ int main(int argc, char** argv)
         videoWriter = NULL; videoMuxer = NULL; videoEncoder = NULL;
     }
     if (videoTexture.valid()) videoTexture->releaseGpuData();
-#ifdef VERSE_WITH_CUDA
+#if defined(VERSE_WITH_CUDA) || defined(VERSE_WITH_MUSA)
     osgVerse::CudaAlgorithm::deinitializeContext(inputContext);
 #endif
     return 0;

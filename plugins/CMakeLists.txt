@@ -63,6 +63,7 @@ ADD_SUBDIRECTORY(osgdb_video)
 
 # video decoder / encoder
 ADD_SUBDIRECTORY(osgdb_nvcodec)
+ADD_SUBDIRECTORY(osgdb_mtcodec)
 ADD_SUBDIRECTORY(osgdb_vacodec)
 
 # vision devices
