@@ -462,40 +462,49 @@ namespace osgVerse
             void push(PcmFrame item)
             {
                 std::unique_lock<std::mutex> lock(_mutex);
+                _queuedFloats += item.data.size();
                 _queue.push(item);
             }
 
             bool pop(PcmFrame& item, size_t maxDataSize)
             {
                 std::unique_lock<std::mutex> lock(_mutex);
+                item.data.clear(); item.samples = 0; item.channels = 0;
                 if (_queue.empty()) return false;
 
                 size_t sizeToFill = maxDataSize;
-                while (sizeToFill > 0)
+                while (sizeToFill > 0 && !_queue.empty())
                 {
                     PcmFrame& last = _queue.front();
-                    size_t lastSize = item.data.size() + last.data.size();
                     item.samples = last.samples; item.channels = last.channels;
 
                     std::vector<float>::iterator it = last.data.begin();
-                    if (sizeToFill < lastSize)
+                    if (sizeToFill < last.data.size())
                     {   // get part of current queue data
                         item.data.insert(item.data.end(), it, it + sizeToFill);
-                        last.data.erase(it, it + sizeToFill); sizeToFill = 0;
+                        last.data.erase(it, it + sizeToFill);
+                        _queuedFloats -= sizeToFill; sizeToFill = 0;
                     }
                     else
                     {
                         item.data.insert(item.data.end(), it, last.data.end());
-                        sizeToFill -= lastSize; _queue.pop();
+                        sizeToFill -= last.data.size(); _queuedFloats -= last.data.size();
+                        _queue.pop();
                     }
-                    if (_queue.empty()) return true;
                 }
-                return true;
+                return !item.data.empty();
+            }
+
+            size_t queuedFloats() const
+            {
+                std::unique_lock<std::mutex> lock(_mutex);
+                return _queuedFloats;
             }
 
         private:
             std::queue<PcmFrame> _queue;
-            std::mutex _mutex;
+            size_t _queuedFloats = 0;
+            mutable std::mutex _mutex;
         };
 
         struct OSGVERSE_RW_EXPORT Clip : public osg::Referenced
@@ -503,7 +512,8 @@ namespace osgVerse
             enum State { STOPPED = 0, PLAYING, PAUSED } state;
             float volume; bool looping; struct ma_decoder* decoder;
             osg::ref_ptr<osg::Referenced> decodeData;
-            Clip() : state(STOPPED), volume(1.0f), looping(false), decoder(NULL) {}
+            size_t prebufferFloats;
+            Clip() : state(STOPPED), volume(1.0f), looping(false), decoder(NULL), prebufferFloats(0) {}
         };
 
         static AudioPlayer* instance();

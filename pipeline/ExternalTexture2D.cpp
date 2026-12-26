@@ -439,28 +439,34 @@ namespace
     {
     public:
         ResourceUpdateCallback(GpuResourceReaderBase* cb)
-            : _manager(cb), _lastTick(0) {}
+            : _manager(cb), _lastTick(0), _elapsedMs(0.0) {}
 
         virtual void operator()(osg::StateAttribute* sa, osg::NodeVisitor* nv)
         {
             osg::Timer_t now = osg::Timer::instance()->tick();
-            if (_manager.valid())
+            if (!_manager.valid()) return;
+            double fps = _manager->getDemuxer() ? _manager->getDemuxer()->getFrameRate() : -1.0;
+            if (fps < 0.0)  // stream mode: fps = -1
+            { (*_manager)(sa, nv); return; }
+
+            double step = fps > 1.0 ? (1000.0 / fps) : 50.0;  // target msecs between two frames
+            if (_lastTick == 0) _lastTick = now;
+            _elapsedMs += osg::Timer::instance()->delta_m(_lastTick, now);
+            _lastTick = now;
+            // Accumulate elapsed time instead of resetting it after each update, otherwise
+            // the frame update granularity (render rate) makes playback slower than real time
+            if (_elapsedMs >= step)
             {
-                double fps = _manager->getDemuxer() ? _manager->getDemuxer()->getFrameRate() : -1.0;
-                if (fps >= 0.0)
-                {
-                    double step = fps > 1.0 ? (1000.0 / fps) : 50.0;  // target msecs between two frames
-                    double sec = osg::Timer::instance()->delta_m(_lastTick, now);
-                    if (step <= sec) { (*_manager)(sa, nv); _lastTick = now; }
-                }
-                else  // stream mode: fps = -1
-                    (*_manager)(sa, nv);
+                (*_manager)(sa, nv);
+                _elapsedMs -= step;
+                if (_elapsedMs > step) _elapsedMs = 0.0;  // stalled too long, resync
             }
         }
 
     protected:
         osg::observer_ptr<GpuResourceReaderBase> _manager;
         osg::Timer_t _lastTick;
+        double _elapsedMs;
     };
 }
 

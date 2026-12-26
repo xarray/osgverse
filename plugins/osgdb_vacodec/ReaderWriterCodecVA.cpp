@@ -63,8 +63,12 @@ namespace osgVerse
             if (_width < 1 || _height < 1)
             { _width = (_demuxer->getWidth() + 1) & ~1; _height = _demuxer->getHeight(); }
             
-            if (!_demuxer->demux(&video, &videoBytes, &pts)) { setState(PENDING); return; }
-            if (!_decoder->decode(video, videoBytes, pts)) { setState(PENDING); return; }
+            bool gotFrame = false;
+            if (!_demuxer->demux(&video, &videoBytes, &pts))
+                gotFrame = _decoder->flush();  // end of stream: drain reordered frames
+            else
+                gotFrame = _decoder->decode(video, videoBytes, pts);
+            if (!gotFrame) { setState(PENDING); return; }
 
             if (_decoder->convert() && getResourceType() == RES_EGL)
             {

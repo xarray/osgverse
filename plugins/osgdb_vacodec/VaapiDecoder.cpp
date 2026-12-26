@@ -2,6 +2,7 @@
 #include <cstring>
 #include <algorithm>
 #include <map>
+#include <deque>
 #include <vector>
 #include <fcntl.h>
 #include <unistd.h>
@@ -114,6 +115,16 @@ namespace
         }
     }
 
+    /** hrd_parameters() is only skipped: the decoder does not use HRD information. */
+    void skipHrdParameters(BitReader& br)
+    {
+        int cpbCnt = br.ue() + 1;
+        br.u(4); br.u(4);  // bit_rate_scale, cpb_size_scale
+        for (int i = 0; i < cpbCnt; ++i)
+        { br.ue(); br.ue(); br.u(1); }  // bit_rate_value, cpb_size_value, cbr_flag
+        br.u(5); br.u(5); br.u(5); br.u(5);  // delay lengths and time_offset_length
+    }
+
     /** True if the RBSP still contains syntax elements before its trailing stop bit. */
     bool moreRbspData(const uint8_t* data, int size, int bitPos)
     {
@@ -127,21 +138,24 @@ namespace osgVerse
 {
     /** Minimal host-side H.264 front-end for VA-API VLD: SPS/PPS/slice parsing, access unit
         assembly, reference picture management and submitting the VA parameter buffers. Current
-        limitations: progressive frame pictures, 8-bit 4:2:0, I/P slices only (B slices are
-        skipped), no scaling matrices (consumed but not sent). */
+        limitations: progressive frame pictures, 8-bit 4:2:0, I/P/B slices (SP/SI and field
+        pictures are skipped), no scaling matrices (consumed but not sent). */
     class VaapiH264Decoder
     {
     public:
         explicit VaapiH264Decoder(VaapiDecoder* d)
         : _d(d), _hasVcl(false), _auPts(0), _frameIdx(0), _prevFrameNum(0),
           _prevFrameNumOffset(0), _prevPocLsb(0), _prevPocMsb(0), _maxLongTermFrameIdx(-1),
-          _pendingFree(VA_INVALID_SURFACE), _decWidth(0), _decHeight(0),
+          _displayed(VA_INVALID_SURFACE), _decWidth(0), _decHeight(0),
           _warnedUnsupported(false), _warnedScaling(false), _warnedModification(false)
         {}
 
         ~VaapiH264Decoder() { releaseSurfaces(); }
 
         bool decode(const uint8_t* data, int size, long long pts);
+
+        /** Flush the pending access unit and present the next reordered picture, if any. */
+        bool flush();
 
         /** Destroy the decoded-picture surface pool (contexts are owned by VaapiDecoder). */
         void releaseSurfaces();
@@ -160,6 +174,7 @@ namespace osgVerse
             int picWidthInMbsMinus1 = 0, picHeightInMapUnitsMinus1 = 0;
             bool frameMbsOnly = true, mbAff = false, direct8x8 = true;
             int cropLeft = 0, cropRight = 0, cropTop = 0, cropBottom = 0;
+            int maxNumReorderFrames = -1, maxDecFrameBuffering = -1;
         };
 
         struct PPS
@@ -184,16 +199,20 @@ namespace osgVerse
             int frameNum = 0;
             int pocLsb = 0, deltaPoc0 = 0, deltaPoc1 = 0;
             int numRefL0 = 1, numRefL1 = 1;
+            bool directSpatialMvPred = true;
             bool adaptiveMarking = false, longTermReferenceFlag = false, noOutputOfPriorPics = false;
             struct Mod { int idc, value; };
-            std::vector<Mod> listModL0;
+            std::vector<Mod> listModL0, listModL1;
             struct Mmco { int op, arg1, arg2; };
             std::vector<Mmco> mmco;
             bool weighted = false;
             int lumaLog2WeightDenom = 0, chromaLog2WeightDenom = 0;
             bool lumaWeightFlagL0 = false, chromaWeightFlagL0 = false;
+            bool lumaWeightFlagL1 = false, chromaWeightFlagL1 = false;
             int lumaWeightL0[32] = {0}, lumaOffsetL0[32] = {0};
             int chromaWeightL0[32][2] = {{0}}, chromaOffsetL0[32][2] = {{0}};
+            int lumaWeightL1[32] = {0}, lumaOffsetL1[32] = {0};
+            int chromaWeightL1[32][2] = {{0}}, chromaOffsetL1[32][2] = {{0}};
             int cabacInitIdc = 0;
             int sliceQpDelta = 0;
             int disableDeblocking = 0, alphaOffset = 0, betaOffset = 0;
@@ -207,6 +226,12 @@ namespace osgVerse
             bool longTerm = false;
         };
 
+        struct DisplayFrame
+        {
+            VASurfaceID surface = VA_INVALID_SURFACE;
+            int poc = 0; long long pts = 0;
+        };
+
         bool addNal(const uint8_t* nal, int size, long long pts);
         bool submitAccessUnit(long long pts);
         void clearAccessUnit();
@@ -217,14 +242,21 @@ namespace osgVerse
         bool parseSliceHeader(const uint8_t* nal, int size, Slice& sh);
         bool computePoc(const Slice& sh, const SPS& sps, int& frameNumOffset, int& pocMsb, int& poc);
 
+        int reorderDepth(const SPS& sps) const;
+        int requiredSurfaceCount(const SPS& sps) const;
         bool ensureResources(const SPS& sps);
         VASurfaceID allocSurface();
         void releaseSurface(VASurfaceID id);
+        void addOwner(VASurfaceID id);
         void updateDpb(const Slice& sh, const SPS& sps, VASurfaceID cur,
                        int frameNum, int frameNumOffset, int poc, int pocMsb);
-        int buildRefList(const Slice& sh, const SPS& sps, VAPictureH264* list, int maxCount);
+        int buildRefList(const Slice& sh, const SPS& sps, int curPoc, bool list1,
+                         VAPictureH264* list, int maxCount);
         void fillPicture(const Ref& ref, VAPictureH264& pic) const;
         void resetPocState();
+        void moveReorderToDisplay();
+        bool presentNextFrame();
+        void releaseDisplayed();
 
         VaapiDecoder* _d;
         std::map<int, SPS> _sps;
@@ -236,8 +268,10 @@ namespace osgVerse
 
         std::vector<Ref> _dpb;             // decoded reference pictures (frame pictures only)
         std::vector<VASurfaceID> _pool;    // YUV decode surfaces
-        std::vector<char> _used;           // 1 if the surface is in use (current or reference)
-        VASurfaceID _pendingFree;
+        std::vector<int> _useCount;        // owners per surface (decoder/display + DPB reference)
+        std::deque<DisplayFrame> _reorder; // decoded pictures waiting for POC reordering
+        std::deque<DisplayFrame> _display; // pictures ready to be presented in display order
+        VASurfaceID _displayed;            // surface presented last (still owning a reference)
         int _decWidth, _decHeight;
 
         int _frameIdx, _prevFrameNum, _prevFrameNumOffset;
@@ -279,14 +313,27 @@ namespace osgVerse
         }
         if (spans.empty()) { Span s = { 0, 0 }; spans.push_back(s); }  // raw NAL without start code
 
-        bool submitted = false;
+        releaseDisplayed();
         for (size_t k = 0; k < spans.size(); ++k)
         {
             int start = spans[k].payloadStart;
             int end = (k + 1 < spans.size()) ? spans[k + 1].scStart : size;
-            if (end > start) submitted |= addNal(data + start, end - start, pts);
+            if (end > start) addNal(data + start, end - start, pts);
         }
-        return submitted;
+        return presentNextFrame();
+    }
+
+    bool VaapiH264Decoder::flush()
+    {
+        if (!_d->_initialized) return false;
+        releaseDisplayed();
+        if (_hasVcl)
+        {
+            submitAccessUnit(_auPts);
+            clearAccessUnit();
+        }
+        moveReorderToDisplay();
+        return presentNextFrame();
     }
 
     bool VaapiH264Decoder::addNal(const uint8_t* nal, int size, long long pts)
@@ -389,6 +436,34 @@ namespace osgVerse
         {
             sps.cropLeft = br.ue(); sps.cropRight = br.ue();
             sps.cropTop = br.ue(); sps.cropBottom = br.ue();
+        }
+        if (br.u(1))  // vui_parameters_present_flag
+        {
+            if (br.u(1))  // aspect_ratio_info_present_flag
+            {
+                if (br.u(8) == 255) { br.u(16); br.u(16); }  // sar_width, sar_height
+            }
+            if (br.u(1)) br.u(1);  // overscan_info_present_flag, overscan_appropriate_flag
+            if (br.u(1))  // video_signal_type_present_flag
+            {
+                br.u(3); br.u(1);  // video_format, video_full_range_flag
+                if (br.u(1)) { br.u(8); br.u(8); br.u(8); }  // colour description
+            }
+            if (br.u(1)) { br.ue(); br.ue(); }  // chroma_loc_info
+            if (br.u(1)) { br.u(32); br.u(32); br.u(1); }  // timing_info
+            bool nalHrd = (br.u(1) != 0);
+            if (nalHrd) skipHrdParameters(br);
+            bool vclHrd = (br.u(1) != 0);
+            if (vclHrd) skipHrdParameters(br);
+            if (nalHrd || vclHrd) br.u(1);  // low_delay_hrd_flag
+            br.u(1);  // pic_struct_present_flag
+            if (br.u(1))  // bitstream_restriction_flag
+            {
+                br.u(1);  // motion_vectors_over_pic_boundaries_flag
+                br.ue(); br.ue(); br.ue(); br.ue();
+                sps.maxNumReorderFrames = br.ue();
+                sps.maxDecFrameBuffering = br.ue();
+            }
         }
         if (br.error) return false;
 
@@ -496,12 +571,12 @@ namespace osgVerse
         const SPS& sps = spsIt->second;
         sh.spsId = pps.spsId;
 
-        if (sh.sliceType == 1 || sh.sliceType == 3 || sh.sliceType == 4)
+        if (sh.sliceType == 3 || sh.sliceType == 4)
         {
             if (!_warnedUnsupported)
             {
                 _warnedUnsupported = true;
-                OSG_WARN << "[VaapiDecoder] H.264 B/SP/SI slices are not supported yet" << std::endl;
+                OSG_WARN << "[VaapiDecoder] H.264 SP/SI slices are not supported yet" << std::endl;
             }
             return false;
         }
@@ -535,15 +610,20 @@ namespace osgVerse
         }
         if (pps.redundantPicCnt) br.ue();  // redundant_pic_cnt
 
+        if (sh.sliceType == 1)  // B slice
+            sh.directSpatialMvPred = (br.u(1) != 0);
+
         sh.numRefL0 = pps.numRefL0Default + 1;
         sh.numRefL1 = pps.numRefL1Default + 1;
-        if (sh.sliceType == 0)  // P slice
+        if (sh.sliceType == 0 || sh.sliceType == 1)  // P or B slice
         {
             if (br.u(1))  // num_ref_idx_active_override_flag
             {
                 sh.numRefL0 = br.ue() + 1;
                 if (sh.sliceType == 1) sh.numRefL1 = br.ue() + 1;
             }
+            sh.numRefL0 = std::min(sh.numRefL0, 32);
+            sh.numRefL1 = std::min(sh.numRefL1, 32);
 
             if (br.u(1))  // ref_pic_list_modification_flag_l0
             {
@@ -558,9 +638,27 @@ namespace osgVerse
                 }
                 if (!sh.listModL0.empty()) _warnedModification = true;
             }
+            if (sh.sliceType == 1)
+            {
+                if (br.u(1))  // ref_pic_list_modification_flag_l1
+                {
+                    while (!br.error)
+                    {
+                        int idc = br.ue();
+                        if (idc == 3) break;
+                        Slice::Mod m; m.idc = idc; m.value = 0;
+                        if (idc == 0 || idc == 1 || idc == 2) m.value = br.ue();
+                        else { br.error = true; break; }
+                        sh.listModL1.push_back(m);
+                    }
+                    if (!sh.listModL1.empty()) _warnedModification = true;
+                }
+            }
         }
 
-        if (pps.weightedPred && sh.sliceType == 0)
+        bool weightedTable = (pps.weightedPred && sh.sliceType == 0) ||
+                             (pps.weightedBipred == 1 && sh.sliceType == 1);
+        if (weightedTable)
         {
             sh.weighted = true;
             sh.lumaLog2WeightDenom = br.ue();
@@ -584,6 +682,30 @@ namespace osgVerse
                     {
                         sh.chromaWeightL0[i][j] = br.se();
                         sh.chromaOffsetL0[i][j] = br.se();
+                    }
+                }
+            }
+            if (sh.sliceType == 1)
+            {
+                sh.lumaWeightFlagL1 = br.u(1);
+                if (sh.lumaWeightFlagL1)
+                {
+                    for (int i = 0; i < sh.numRefL1 && i < 32; ++i)
+                    {
+                        sh.lumaWeightL1[i] = br.se();
+                        sh.lumaOffsetL1[i] = br.se();
+                    }
+                }
+                sh.chromaWeightFlagL1 = br.u(1);
+                if (sh.chromaWeightFlagL1)
+                {
+                    for (int i = 0; i < sh.numRefL1 && i < 32; ++i)
+                    {
+                        for (int j = 0; j < 2; ++j)
+                        {
+                            sh.chromaWeightL1[i][j] = br.se();
+                            sh.chromaOffsetL1[i][j] = br.se();
+                        }
                     }
                 }
             }
@@ -702,7 +824,7 @@ namespace osgVerse
         pic.BottomFieldOrderCnt = ref.poc;
     }
 
-    int VaapiH264Decoder::buildRefList(const Slice& sh, const SPS& sps,
+    int VaapiH264Decoder::buildRefList(const Slice& sh, const SPS& sps, int curPoc, bool list1,
                                        VAPictureH264* list, int maxCount)
     {
         for (int i = 0; i < maxCount; ++i)
@@ -713,39 +835,70 @@ namespace osgVerse
         }
         if (sh.sliceType == 2 || sh.sliceType == 4) return 0;  // I / SI
 
-        // Implicit list: short-term refs by descending POC, then long-term refs
-        std::vector<const Ref*> ordered;
-        std::vector<const Ref*> shorts, longs;
+        // Implicit reference list (H.264 8.2.4.2)
+        std::vector<const Ref*> ordered, shorts, longs;
         for (size_t i = 0; i < _dpb.size(); ++i)
         {
             if (_dpb[i].longTerm) longs.push_back(&_dpb[i]);
             else shorts.push_back(&_dpb[i]);
         }
-        std::sort(shorts.begin(), shorts.end(),
-                  [](const Ref* a, const Ref* b) { return a->poc > b->poc; });
         std::sort(longs.begin(), longs.end(),
                   [](const Ref* a, const Ref* b) { return a->longTermIdx < b->longTermIdx; });
-        ordered.insert(ordered.end(), shorts.begin(), shorts.end());
+
+        if (sh.sliceType == 1)  // B slice
+        {
+            std::vector<const Ref*> below, above;
+            for (size_t i = 0; i < shorts.size(); ++i)
+            {
+                if (shorts[i]->poc < curPoc) below.push_back(shorts[i]);
+                else if (shorts[i]->poc > curPoc) above.push_back(shorts[i]);
+            }
+            std::sort(below.begin(), below.end(),
+                      [](const Ref* a, const Ref* b) { return a->poc > b->poc; });
+            std::sort(above.begin(), above.end(),
+                      [](const Ref* a, const Ref* b) { return a->poc < b->poc; });
+            // List0: past POCs (closest first), then future POCs (closest first)
+            // List1: future POCs (closest first), then past POCs (closest first)
+            if (!list1)
+            {
+                ordered.insert(ordered.end(), below.begin(), below.end());
+                ordered.insert(ordered.end(), above.begin(), above.end());
+            }
+            else
+            {
+                ordered.insert(ordered.end(), above.begin(), above.end());
+                ordered.insert(ordered.end(), below.begin(), below.end());
+            }
+        }
+        else
+        {
+            // P slice: short-term refs by descending POC, then long-term refs
+            std::sort(shorts.begin(), shorts.end(),
+                      [](const Ref* a, const Ref* b) { return a->poc > b->poc; });
+            ordered.insert(ordered.end(), shorts.begin(), shorts.end());
+        }
         ordered.insert(ordered.end(), longs.begin(), longs.end());
 
-        int need = std::max(1, sh.numRefL0);
+        int need = std::max(1, list1 ? sh.numRefL1 : sh.numRefL0);
         if (ordered.empty())
         {
             if (!_warnedUnsupported)
             {
                 _warnedUnsupported = true;
-                OSG_WARN << "[VaapiDecoder] P slice without reference pictures" << std::endl;
+                OSG_WARN << "[VaapiDecoder] " << (list1 ? "B" : "P")
+                         << " slice without reference pictures" << std::endl;
             }
             return 0;
         }
         while ((int)ordered.size() < need) ordered.push_back(ordered.back());
 
         // Apply ref_pic_list_modification (frame pictures)
+        const std::vector<Slice::Mod>& mods = list1 ? sh.listModL1 : sh.listModL0;
         int maxFrameNum = 1 << (sps.log2MaxFrameNumMinus4 + 4);
         int curIdx = 0;
-        for (size_t m = 0; m < sh.listModL0.size() && curIdx < need; ++m)
+        for (size_t m = 0; m < mods.size() && curIdx < need; ++m)
         {
-            const Slice::Mod& mod = sh.listModL0[m];
+            const Slice::Mod& mod = mods[m];
             int found = -1;
             if (mod.idc == 0 || mod.idc == 1)
             {
@@ -855,10 +1008,8 @@ namespace osgVerse
             Ref r; r.surface = cur; r.frameNum = frameNum; r.poc = poc;
             r.frameIdx = curLongTerm ? curLongTermIdx : frameNum;
             r.longTerm = curLongTerm; r.longTermIdx = curLongTermIdx;
-            _dpb.push_back(r);
+            _dpb.push_back(r); addOwner(cur);  // DPB adds a second owner to the surface
         }
-        else
-            _pendingFree = cur;  // released at the beginning of the next access unit
 
         _prevFrameNum = frameNum;
         _prevFrameNumOffset = frameNumOffset;
@@ -873,13 +1024,20 @@ namespace osgVerse
     {
         if (id == VA_INVALID_SURFACE) return;
         for (size_t i = 0; i < _pool.size(); ++i)
-            if (_pool[i] == id) { _used[i] = 0; return; }
+            if (_pool[i] == id) { if (_useCount[i] > 0) --_useCount[i]; return; }
+    }
+
+    void VaapiH264Decoder::addOwner(VASurfaceID id)
+    {
+        if (id == VA_INVALID_SURFACE) return;
+        for (size_t i = 0; i < _pool.size(); ++i)
+            if (_pool[i] == id) { ++_useCount[i]; return; }
     }
 
     VASurfaceID VaapiH264Decoder::allocSurface()
     {
         for (size_t i = 0; i < _pool.size(); ++i)
-            if (!_used[i]) { _used[i] = 1; return _pool[i]; }
+            if (_useCount[i] == 0) { _useCount[i] = 1; return _pool[i]; }
         return VA_INVALID_SURFACE;
     }
 
@@ -890,9 +1048,53 @@ namespace osgVerse
             for (size_t i = 0; i < _pool.size(); ++i)
                 vaDestroySurfaces(_d->_vaDisplay, &_pool[i], 1);
         }
-        _pool.clear(); _used.clear(); _dpb.clear();
-        _pendingFree = VA_INVALID_SURFACE;
+        _pool.clear(); _useCount.clear(); _dpb.clear();
+        _reorder.clear(); _display.clear();
+        _displayed = VA_INVALID_SURFACE;
         _decWidth = _decHeight = 0;
+    }
+
+    void VaapiH264Decoder::moveReorderToDisplay()
+    {
+        if (_reorder.empty()) return;
+        std::vector<DisplayFrame> frames(_reorder.begin(), _reorder.end());
+        std::sort(frames.begin(), frames.end(),
+                  [](const DisplayFrame& a, const DisplayFrame& b) { return a.poc < b.poc; });
+        for (size_t i = 0; i < frames.size(); ++i) _display.push_back(frames[i]);
+        _reorder.clear();
+    }
+
+    bool VaapiH264Decoder::presentNextFrame()
+    {
+        if (_display.empty()) return false;
+        DisplayFrame f = _display.front(); _display.pop_front();
+        _displayed = f.surface;
+        _d->_vaSurface = f.surface;
+        _d->_currentPTS = f.pts;
+        _d->_frameReady = true;
+        return true;
+    }
+
+    void VaapiH264Decoder::releaseDisplayed()
+    {
+        if (_displayed != VA_INVALID_SURFACE)
+        { releaseSurface(_displayed); _displayed = VA_INVALID_SURFACE; }
+    }
+
+    int VaapiH264Decoder::reorderDepth(const SPS& sps) const
+    {
+        int depth = (sps.maxNumReorderFrames >= 0) ? sps.maxNumReorderFrames
+                                                   : sps.maxNumRefFrames;
+        return std::max(0, std::min(depth, 16));
+    }
+
+    int VaapiH264Decoder::requiredSurfaceCount(const SPS& sps) const
+    {
+        int refs = std::max(0, std::min(sps.maxNumRefFrames, 16));
+        int depth = reorderDepth(sps);
+        int dpb = std::max(refs, std::min(sps.maxDecFrameBuffering, 16));
+        // DPB references + reorder window + display queue + current picture and a spare
+        return std::min(24, std::max(4, dpb + depth * 2 + 2));
     }
 
     bool VaapiH264Decoder::ensureResources(const SPS& sps)
@@ -902,9 +1104,9 @@ namespace osgVerse
 
         int w = (sps.picWidthInMbsMinus1 + 1) * 16;
         int h = (sps.picHeightInMapUnitsMinus1 + 1) * 16 * (sps.frameMbsOnly ? 1 : 2);
-        int refs = std::max(0, std::min(sps.maxNumRefFrames, 16));
+        int count = requiredSurfaceCount(sps);
         if (!_pool.empty() && d->_vaContext != VA_INVALID_ID &&
-            w == _decWidth && h == _decHeight && (int)_pool.size() >= refs + 2)
+            w == _decWidth && h == _decHeight && (int)_pool.size() >= count)
             return true;
 
         if (d->_vppContext != VA_INVALID_ID)
@@ -927,7 +1129,6 @@ namespace osgVerse
             return false;
         }
 
-        int count = std::min(16, std::max(2, refs + 2));
         std::vector<VASurfaceID> ids(count, VA_INVALID_SURFACE);
         VASurfaceAttrib attrib;
         memset(&attrib, 0, sizeof(attrib));
@@ -943,7 +1144,7 @@ namespace osgVerse
                      << vaErrorStr(status) << std::endl;
             return false;
         }
-        _pool = ids; _used.assign(count, 0);
+        _pool = ids; _useCount.assign(count, 0);
 
         if (d->_useVPP && d->_vppConfig != VA_INVALID_ID)
         {
@@ -985,10 +1186,6 @@ namespace osgVerse
 
     bool VaapiH264Decoder::submitAccessUnit(long long pts)
     {
-        // Free the previous non-reference surface (it is no longer needed after convert())
-        if (_pendingFree != VA_INVALID_SURFACE)
-        { releaseSurface(_pendingFree); _pendingFree = VA_INVALID_SURFACE; }
-
         std::vector<Slice> slices;
         for (size_t i = 0; i < _auNals.size(); ++i)
         {
@@ -1117,9 +1314,14 @@ namespace osgVerse
             slice.slice_data_bit_offset = (uint16_t)sh.bitOffset;
             slice.first_mb_in_slice = (uint16_t)sh.firstMb;
             slice.slice_type = (uint8_t)sh.sliceType;  // normalized 0..4 (VAAPI convention)
-            slice.num_ref_idx_l0_active_minus1 =
-                (uint8_t)std::max(0, buildRefList(sh, sps, slice.RefPicList0, 32) - 1);
-            // (buildRefList also fills List0; L1 stays empty because B slices are not decoded)
+            slice.direct_spatial_mv_pred_flag = sh.directSpatialMvPred ? 1 : 0;
+            int n0 = buildRefList(sh, sps, poc, false, slice.RefPicList0, 32);
+            slice.num_ref_idx_l0_active_minus1 = (uint8_t)std::max(0, n0 - 1);
+            if (sh.sliceType == 1)
+            {
+                int n1 = buildRefList(sh, sps, poc, true, slice.RefPicList1, 32);
+                slice.num_ref_idx_l1_active_minus1 = (uint8_t)std::max(0, n1 - 1);
+            }
             slice.cabac_init_idc = (uint8_t)sh.cabacInitIdc;
             slice.slice_qp_delta = (int8_t)sh.sliceQpDelta;
             slice.disable_deblocking_filter_idc = (uint8_t)sh.disableDeblocking;
@@ -1131,6 +1333,8 @@ namespace osgVerse
                 slice.chroma_log2_weight_denom = (uint8_t)sh.chromaLog2WeightDenom;
                 slice.luma_weight_l0_flag = sh.lumaWeightFlagL0 ? 1 : 0;
                 slice.chroma_weight_l0_flag = sh.chromaWeightFlagL0 ? 1 : 0;
+                slice.luma_weight_l1_flag = sh.lumaWeightFlagL1 ? 1 : 0;
+                slice.chroma_weight_l1_flag = sh.chromaWeightFlagL1 ? 1 : 0;
                 for (int j = 0; j < 32; ++j)
                 {
                     slice.luma_weight_l0[j] = (int16_t)sh.lumaWeightL0[j];
@@ -1139,6 +1343,12 @@ namespace osgVerse
                     slice.chroma_weight_l0[j][1] = (int16_t)sh.chromaWeightL0[j][1];
                     slice.chroma_offset_l0[j][0] = (int16_t)sh.chromaOffsetL0[j][0];
                     slice.chroma_offset_l0[j][1] = (int16_t)sh.chromaOffsetL0[j][1];
+                    slice.luma_weight_l1[j] = (int16_t)sh.lumaWeightL1[j];
+                    slice.luma_offset_l1[j] = (int16_t)sh.lumaOffsetL1[j];
+                    slice.chroma_weight_l1[j][0] = (int16_t)sh.chromaWeightL1[j][0];
+                    slice.chroma_weight_l1[j][1] = (int16_t)sh.chromaWeightL1[j][1];
+                    slice.chroma_offset_l1[j][0] = (int16_t)sh.chromaOffsetL1[j][0];
+                    slice.chroma_offset_l1[j][1] = (int16_t)sh.chromaOffsetL1[j][1];
                 }
             }
 
@@ -1198,13 +1408,22 @@ namespace osgVerse
         if (!ok) { releaseSurface(cur); return false; }
 
         updateDpb(first, sps, cur, first.frameNum, frameNumOffset, poc, pocMsb);
-        OSG_DEBUG << "[VaapiDecoder] Decoded H.264 frame " << _frameIdx << " ("
-                  << _decWidth << "x" << _decHeight << ", poc " << poc
-                  << ", type " << first.sliceType
-                  << (first.idr ? ", IDR" : "") << ")" << std::endl;
-        _d->_vaSurface = cur;
-        _d->_currentPTS = pts;
-        _d->_frameReady = true;
+
+        // Decoded pictures come out in decoding order, which differs from display order when
+        // B slices are present. Keep a sliding window of 'max_num_reorder_frames' pictures and
+        // release the one with the smallest POC; an IDR flushes all older pictures first.
+        if (first.idr) moveReorderToDisplay();
+        DisplayFrame f; f.surface = cur; f.poc = poc; f.pts = pts;
+        _reorder.push_back(f);
+        int depth = reorderDepth(sps);
+        while ((int)_reorder.size() > depth)
+        {
+            size_t best = 0;
+            for (size_t i = 1; i < _reorder.size(); ++i)
+                if (_reorder[i].poc < _reorder[best].poc) best = i;
+            _display.push_back(_reorder[best]);
+            _reorder.erase(_reorder.begin() + best);
+        }
         return true;
     }
 }
@@ -1338,6 +1557,13 @@ bool VaapiDecoder::decode(const uint8_t* data, int size, long long pts)
     if (!_initialized || !data || size <= 0 || !_h264) return false;
     std::lock_guard<std::mutex> lock(_mutex);
     return _h264->decode(data, size, pts);
+}
+
+bool VaapiDecoder::flush()
+{
+    if (!_initialized || !_h264) return false;
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _h264->flush();
 }
 
 bool VaapiDecoder::convert()

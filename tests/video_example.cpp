@@ -129,10 +129,13 @@ int main(int argc, char** argv)
     if (!sceneNode) sceneNode = osgDB::readNodeFile("axes.osgt");
     if (sceneNode.valid()) root->addChild(sceneNode.get());
 
+    float videoAspect = 16.0f / 9.0f;
     osgViewer::Viewer viewer;
     viewer.addEventHandler(new osgViewer::StatsHandler);
     viewer.addEventHandler(new osgViewer::WindowSizeHandler);
-    viewer.setCameraManipulator(new osgGA::TrackballManipulator);
+    osg::ref_ptr<osgGA::TrackballManipulator> manipulator = new osgGA::TrackballManipulator;
+    manipulator->setHomePosition(osg::Vec3(0.0f, 0.0f, 1.8f), osg::Vec3(), osg::Y_AXIS);
+    viewer.setCameraManipulator(manipulator.get());
     viewer.setSceneData(root.get());
     viewer.setUpViewOnSingleScreen(0);
 
@@ -219,6 +222,10 @@ int main(int argc, char** argv)
             OSG_WARN << "No demuxer found for video file: " << file << std::endl;
             return 0;
         }
+        if (videoReader->getDemuxer() &&
+            videoReader->getDemuxer()->getWidth() > 0 && videoReader->getDemuxer()->getHeight() > 0)
+            videoAspect = (float)videoReader->getDemuxer()->getWidth() /
+                          (float)videoReader->getDemuxer()->getHeight();
 
         // Create the texture
         videoTexture = new osgVerse::ExternalTexture2D;
@@ -232,11 +239,14 @@ int main(int argc, char** argv)
         container->getReader()->setAudioContainer(osgVerse::AudioPlayer::instance());
     }
 
-    // Set up scene graph
+    // Set up scene graph: center the video quad in the XY plane so it faces the default camera
     if (videoTexture.valid())
     {
+        float halfH = 0.45f, halfW = halfH * videoAspect;
+        if (halfW > 0.8f) { halfW = 0.8f; halfH = halfW / videoAspect; }
         osg::Geometry* quad = osg::createTexturedQuadGeometry(
-            osg::Vec3(), osg::X_AXIS * 1.6f, osg::Z_AXIS * 0.9f, 0.0f, 1.0f, 1.0f, 0.0f);
+            osg::Vec3(-halfW, -halfH, 0.0f), osg::X_AXIS * (halfW * 2.0f),
+            osg::Y_AXIS * (halfH * 2.0f), 0.0f, 1.0f, 1.0f, 0.0f);
         quad->getOrCreateStateSet()->setTextureAttributeAndModes(0, videoTexture.get());
 
         osg::ref_ptr<osg::Geode> geode = new osg::Geode;
@@ -246,6 +256,7 @@ int main(int argc, char** argv)
         root->getOrCreateStateSet()->addUniform(new osg::Uniform("baseTexture", (int)0));
 #endif
     }
+    viewer.home();
     int frameCount = 0;
     while (!viewer.done())
     {

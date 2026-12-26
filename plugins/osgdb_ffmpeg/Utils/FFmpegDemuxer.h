@@ -48,7 +48,7 @@ private:
     double frameRate = 0.0, timeBase = 0.0, audioTimeBase = 0.0;
     int iVideoStream = -1, iAudioStream = -1;
     int nWidth, nHeight, nBitDepth, nBPP, nChromaHeight;
-    int nSampleRate, nChannels, nAudioBitDepth, nAudioFrameSize;
+    int nSampleRate, nChannels, nAudioBitDepth, nAudioFrameSize, nAudioOutChannels = 2;
     unsigned int frameCount = 0;
     AVPixelFormat eChromaFormat;
     AVSampleFormat eSampleFormat;
@@ -296,16 +296,23 @@ public:
 
     int GetAudioFrame(std::vector<float>& interleaved_buffer, int& samples)
     {
-        if (!audioCodec || !audioConvert) return 0;
+        if (!audioCodec || !audioConvert || !audioFrame) return 0;
         if (avcodec_receive_frame(audioCodec, audioFrame) == 0)
         {
+            // The resampler always outputs interleaved stereo (see out_ch_layout below), which
+            // may differ from the source channel count (e.g. a mono AAC track): size and report
+            // the buffer with the output channel count, not audioCodec's input one.
             samples = swr_get_out_samples(audioConvert, audioFrame->nb_samples);
-            interleaved_buffer.resize(samples * audioCodec->ch_layout.nb_channels);
+            if (samples <= 0) return 0;
+            interleaved_buffer.resize((size_t)samples * nAudioOutChannels);
 
             uint8_t* out_data[1] = { (uint8_t*)interleaved_buffer.data() };
-            swr_convert(audioConvert, out_data, samples,
-                        (const uint8_t**)audioFrame->data, audioFrame->nb_samples);
-            return audioCodec->ch_layout.nb_channels;
+            int converted = swr_convert(audioConvert, out_data, samples,
+                                        (const uint8_t**)audioFrame->data, audioFrame->nb_samples);
+            if (converted <= 0) return 0;
+            samples = converted;
+            interleaved_buffer.resize((size_t)samples * nAudioOutChannels);
+            return nAudioOutChannels;
         }
         return 0;
     }

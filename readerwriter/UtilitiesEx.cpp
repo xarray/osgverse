@@ -866,6 +866,13 @@ struct AudioPlayingMixer
                 if (!queue) continue;  // not from file and not from queue, is it an invalid clip?
                 if (clip->state != AudioPlayer::Clip::PLAYING) continue;
 
+                if (clip->prebufferFloats > 0)
+                {   // PCM data is fed at the video decoding pace: wait for enough samples before
+                    // starting playback, otherwise short-term jitter causes audible underruns
+                    if (queue->queuedFloats() < clip->prebufferFloats) continue;
+                    clip->prebufferFloats = 0;
+                }
+
                 AudioPlayer::PcmFrame pcm;
                 if (!queue->pop(pcm, channels * frameCount)) continue;  // no more frames in queue
                 framesRead = pcm.data.size() / channels;
@@ -946,7 +953,11 @@ bool AudioPlayer::addQueue(const std::string& file, bool autoPlay, bool looping)
     else ma_mutex_lock(&_mixer->lock);
 
     osg::ref_ptr<Clip> clip = new Clip; clip->decoder = NULL; clip->decodeData = new PcmQueue;
-    if (autoPlay) clip->state = Clip::PLAYING; clip->looping = looping;
+    if (autoPlay)
+    {
+        clip->state = Clip::PLAYING; clip->looping = looping;
+        clip->prebufferFloats = (size_t)(defaultSampleRate() * 0.15) * 2;  // 150ms stereo
+    }
     _clips[file] = clip; ma_mutex_unlock(&_mixer->lock); return true;
 }
 

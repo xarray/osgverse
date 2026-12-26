@@ -19,6 +19,7 @@ namespace osgVerse
 
         bool initialize();
         bool decode(const uint8_t* data, int size, long long pts);
+        bool flush();
         bool convert();
         void releaseFrame();
 
