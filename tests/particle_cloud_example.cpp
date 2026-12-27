@@ -106,7 +106,8 @@ int main(int argc, char** argv)
 
     osg::ref_ptr<osg::Node> scene = osgDB::readNodeFiles(arguments);
     if (!scene) scene = osgDB::readNodeFile("cessna.osgt.1000,1000,1000.scale");
-    if (!scene) { OSG_WARN << "Failed to load scene model " << (argc < 2) ? "" : argv[1]; }
+    if (!scene) { OSG_WARN << "Failed to load scene model "
+                           << ((argc < 2) ? "cessna.osgt" : argv[1]) << std::endl; }
 
     osg::Vec3d pos = osgVerse::Coordinate::convertLLAtoECEF(
         osg::Vec3d(osg::inDegrees(-39.996486), osg::inDegrees(174.214090), 0.0));

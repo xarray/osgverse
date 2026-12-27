@@ -40,7 +40,8 @@ int main(int argc, char** argv)
 #else
     osg::ref_ptr<osg::Node> scene =
         (argc < 2) ? osgDB::readNodeFile("cessna.osg") : osgDB::readNodeFiles(arguments);
-    if (!scene) { OSG_WARN << "Failed to load " << (argc < 2) ? "" : argv[1]; return 1; }
+    if (!scene) { OSG_WARN << "Failed to load "
+                           << ((argc < 2) ? "cessna.osg" : argv[1]) << std::endl; return 1; }
 #endif
     root->addChild(scene.get());
 

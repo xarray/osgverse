@@ -236,6 +236,7 @@ int main(int argc, char** argv)
 {
     osg::ArgumentParser arguments = osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
     osg::setNotifyHandler(new osgVerse::ConsoleHandler);
+    osgVerse::AgentOptions agentOptions = osgVerse::parseAgentOptions(arguments);
 
     // Scene: the height field of the VulkanSceneGraph issue #1779 (see
     // createVsgAcneTestScene()) is the reference case for directional-shadow acne on steep
@@ -550,7 +551,7 @@ int main(int argc, char** argv)
     }
 
     // Optional automation for AI agent / scripted testing: set the view, capture and quit
-    osgVerse::configureViewerForAgent(arguments, viewer.get());
+    osgVerse::applyAgentOptions(viewer.get(), agentOptions);
 
     // Sun of the vsg issue: 30 deg elevation and 30 deg azimuth by default, while any other
     // scene keeps the near-vertical light this test has always used unless one of the angles is

@@ -157,11 +157,23 @@ int main(int argc, char** argv)
 
 #if true
     osg::ref_ptr<osg::Image> image = osgDB::readImageFile("Images/osg256.png");
+    if (!image.valid())  // OSG sample data is optional: use the bundled texture as fallback
+        image = osgDB::readImageFile(BASE_DIR + "/textures/uv.jpg");
+    if (!image.valid())
+    {
+        OSG_WARN << "Failed to load a test image (tried Images/osg256.png and textures/uv.jpg)\n";
+        return 1;
+    }
     //osgVerse::AudioPlayer::instance()->addFile("../voice.wav", true, false);
     //osgVerse::AudioPlayer::instance()->addFile("../sample.wav", true, true);
 
     osg::Timer_t t0 = osg::Timer::instance()->tick();
     osg::ref_ptr<osg::Image> dds = osgVerse::compressImage(*image);
+    if (!dds.valid())
+    {
+        OSG_WARN << "Failed to compress the test image (is the osgdb_dds plugin available?)\n";
+        return 1;
+    }
 
     osg::Timer_t t1 = osg::Timer::instance()->tick();
     osgVerse::resizeImage(*dds, 128, 128);

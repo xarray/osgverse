@@ -1,4 +1,4 @@
-﻿#version 330
+#version 330
 
 // P15: the wake. The foam field in the texture is (r = foam, g = aeration), produced by the ported
 // WakeSim.js generation / decay / break-up formulas. This shader turns it into white water lit like

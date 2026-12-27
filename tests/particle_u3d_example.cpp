@@ -36,7 +36,8 @@ int main(int argc, char** argv)
 
     osg::ref_ptr<osg::Node> scene = osgDB::readNodeFiles(arguments);
     if (!scene) scene = osgDB::readNodeFile("cessna.osgt.0,0,-10.trans");
-    if (!scene) { OSG_WARN << "Failed to load scene model " << (argc < 2) ? "" : argv[1]; }
+    if (!scene) { OSG_WARN << "Failed to load scene model "
+                           << ((argc < 2) ? "cessna.osgt" : argv[1]) << std::endl; }
 
     std::map<std::string, osgVerse::ParticleSystemU3D*> particleSystems;
     osg::ref_ptr<osg::Geode> particleNodeA = new osg::Geode;

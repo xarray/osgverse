@@ -344,6 +344,7 @@ int main(int argc, char** argv)
 {
     osg::ArgumentParser arguments = osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
     osg::setNotifyHandler(new osgVerse::ConsoleHandler);
+    osgVerse::AgentOptions agentOptions = osgVerse::parseAgentOptions(arguments);
 
     // The attenuation range is taken as a fraction of the scene size, so that the light pools stay
     // small compared to the scene (a range of the same order as the scene itself would light
@@ -499,8 +500,8 @@ int main(int argc, char** argv)
     }
 
     // Agent automation (optional): set the view, capture and quit. This is a no-op unless one of
-    // the --agent* options is given (see configureViewerForAgent in pipeline/Utilities.h)
-    osgVerse::configureViewerForAgent(arguments, viewer.get());
+    // the --agent* options is given (see applyAgentOptions in pipeline/Utilities.h)
+    osgVerse::applyAgentOptions(viewer.get(), agentOptions);
     std::cout << "Many-lights testing started (num=" << numLights << ", cluster="
               << (lightModule->getClusterEnabled() ? "on" : "off") << ")..." << std::endl;
 

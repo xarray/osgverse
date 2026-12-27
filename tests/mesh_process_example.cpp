@@ -170,9 +170,11 @@ static osg::MatrixTransform* addDemoNode(osg::Group* root, osg::Node* node,
 
 int main(int argc, char** argv)
 {
+    osgVerse::globalInitialize(argc, argv);
     osg::ref_ptr<osg::Node> scene =
         (argc < 2) ? osgDB::readNodeFile("cessna.osg") : osgDB::readNodeFile(argv[1]);
-    if (!scene) { OSG_WARN << "Failed to load " << (argc < 2) ? "" : argv[1]; return 1; }
+    if (!scene) { OSG_WARN << "Failed to load "
+                           << ((argc < 2) ? "cessna.osg" : argv[1]) << std::endl; return 1; }
 
     osgVerse::MeshTopologyVisitor mtv;
     mtv.setWeldingVertices(true); scene->accept(mtv);

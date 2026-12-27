@@ -422,7 +422,14 @@ void ParticleSystemU3D::linkTo(osg::Geode* geode, bool applyStates,
         program->setParameter(GL_GEOMETRY_VERTICES_OUT_EXT, 6);  // FIXME: only billboard?
         program->setParameter(GL_GEOMETRY_INPUT_TYPE_EXT, GL_POINTS);
         program->setParameter(GL_GEOMETRY_OUTPUT_TYPE_EXT, GL_TRIANGLES);
-        program->addShader(geom); Pipeline::createShaderDefinitions(geom, cxtVer, glslVer);
+        program->addShader(geom);
+        std::vector<std::string> geomDefs;
+        if (glslVer > 120)
+        {   // Core geometry shaders (GLSL 150+, GL3, GLES3) need explicit layout qualifiers
+            geomDefs.push_back("layout(points) in;");
+            geomDefs.push_back("layout(triangle_strip, max_vertices = 6) out;");
+        }
+        Pipeline::createShaderDefinitions(geom, cxtVer, glslVer, geomDefs);
     }
 
     osg::StateSet* ss = geode->getOrCreateStateSet();

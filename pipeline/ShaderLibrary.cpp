@@ -177,12 +177,14 @@ void ShaderLibrary::createShaderDefinitions(osg::Shader& shader, int glVer, int 
     std::string m_p = "gl_ProjectionMatrix", m_n = "gl_NormalMatrix";
     std::string tex1d = "texture", tex2d = "texture", tex2dArr = "texture", tex3d = "texture", texCube = "texture";
     std::string vin = "in", vout = "out", fin = "in", fout = "out", finalColor = "//";
+    bool legacyGLSL = false;
 #if defined(OSG_GLES3_AVAILABLE) || defined(OSG_GL3_AVAILABLE)
     if (false)
 #elif !defined(OSG_GLES2_AVAILABLE)
     if (glslVer <= 120)
 #endif
     {
+        legacyGLSL = true;
         tex1d = "texture1D"; tex2d = "texture2D"; tex2dArr = "texture2DArray";
         tex3d = "texture3D"; texCube = "textureCube";
         vin = "attribute"; vout = "varying"; fin = "varying"; fout = "";
@@ -202,11 +204,10 @@ void ShaderLibrary::createShaderDefinitions(osg::Shader& shader, int glVer, int 
     osg::Shader::Type shaderType = shader.getType();
     if (shaderType == osg::Shader::GEOMETRY)
     {
-#if defined(OSG_GLES3_AVAILABLE) || defined(OSG_GL3_AVAILABLE)
-        extraDefs.push_back("vec4 VERSE_GS_POS(int i) { return gl_in[i].gl_Position; }");
-#else
-        extraDefs.push_back("vec4 VERSE_GS_POS(int i) { return gl_PositionIn[i]; }");
-#endif
+        if (legacyGLSL)
+            extraDefs.push_back("#define VERSE_GS_POS(i) (gl_PositionIn[i])");
+        else
+            extraDefs.push_back("#define VERSE_GS_POS(i) (gl_in[i].gl_Position)");
     }
 
     if (shaderType == osg::Shader::VERTEX || shaderType == osg::Shader::GEOMETRY)
@@ -265,7 +266,9 @@ void ShaderLibrary::createShaderDefinitions(osg::Shader& shader, int glVer, int 
 
     if (shaderType == osg::Shader::GEOMETRY)
     {
-        extLines.push_back("#extension GL_EXT_geometry_shader4: enable");
+        // GL_EXT_geometry_shader4 only exists on GLSL <= 120; GLSL 150+/GL3/GLES3 use core
+        // geometry shaders with layout qualifiers supplied by the caller
+        if (legacyGLSL) extLines.push_back("#extension GL_EXT_geometry_shader4: enable");
     }
     else
     {
@@ -294,8 +297,14 @@ void ShaderLibrary::createShaderDefinitions(osg::Shader& shader, int glVer, int 
 #else
     if (glslVer > 120)
     {
-        if (glslVer < 300) ss << "#version " << glslVer << std::endl;
-        else ss << "#version " << glslVer << " compatibility" << std::endl;
+        // Geometry shaders only exist from GLSL 150 on (or 120 + GL_EXT_geometry_shader4);
+        // the compatibility build reports a 130 target, which cannot declare layout qualifiers
+        int shaderVer = glslVer;
+        if (shaderType == osg::Shader::GEOMETRY && shaderVer < 150) shaderVer = 150;
+        if (shaderVer < 300 && shaderType != osg::Shader::GEOMETRY)
+            ss << "#version " << shaderVer << std::endl;
+        else
+            ss << "#version " << shaderVer << " compatibility" << std::endl;
     }
 
     // Multiple render targets: explicit `layout(location = N) out` variables are available from

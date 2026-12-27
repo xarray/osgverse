@@ -621,7 +621,10 @@ static void testProjectLoad(Test::Context& ctx, const std::string& projectRoot)
 
 int main(int argc, char** argv)
 {
-    osg::ArgumentParser arguments = osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
+    // NoParameters: FixedFunctionRemoval in the default flags strips osg::Material on GL3/GLES
+    // builds, while this plugin test checks that the loader creates the materials
+    osg::ArgumentParser arguments = osgVerse::globalInitialize(
+        argc, argv, osgVerse::defaultInitParameters(osgVerse::NoParameters));
     osgVerse::Test::Context ctx("unity_plugin");
     ctx.parse(arguments);
     ctx.note("artifacts: " + ctx.outputDir());

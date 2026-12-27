@@ -212,7 +212,10 @@ namespace
             // Must be idempotent: OSG may trigger releaseGLObjects() on the camera
             // more than once (per-context teardown + manager shutdown), and a second
             // ImGui_ImplOpenGL3_Shutdown() dereferences a deleted backend (crash).
-            if (_released || !_started) return;
+            // The renderer backend is initialized lazily by newImGuiFrame(); releasing a
+            // camera before the first frame must not call Shutdown on an uninitialized backend.
+            if (_released || !_started || ImGui::GetCurrentContext() == NULL) return;
+            if (ImGui::GetIO().BackendRendererUserData == NULL) return;
             _released = true;
 #if defined(OSG_GLES1_AVAILABLE) || defined(OSG_GLES2_AVAILABLE) || defined(OSG_GLES3_AVAILABLE)
             ImGui_ImplOpenGL3_Shutdown();

@@ -161,6 +161,7 @@ int main(int argc, char** argv)
 {
     osg::ArgumentParser arguments = osgVerse::globalInitialize(argc, argv, osgVerse::defaultInitParameters());
     osg::setNotifyHandler(new osgVerse::ConsoleHandler);
+    osgVerse::AgentOptions agentOptions = osgVerse::parseAgentOptions(arguments);
 
     osg::ref_ptr<osg::Node> scene = osgDB::readNodeFiles(arguments); bool customScene = scene.valid();
     if (!scene) scene = osgDB::readNodeFile(BASE_DIR + "/models/Sponza/Sponza.gltf.125,125,125.scale");
@@ -332,6 +333,6 @@ int main(int argc, char** argv)
     viewer.setThreadingModel(osgViewer::Viewer::SingleThreaded);
 
     // Optional automation for AI agent / scripted testing: set the view, capture and quit
-    osgVerse::configureViewerForAgent(arguments, &viewer);
+    osgVerse::applyAgentOptions(&viewer, agentOptions);
     return viewer.run();
 }

@@ -4818,11 +4818,19 @@ int main(int argc, char** argv)
         else if (std::strncmp(argv[i], "-Res=", 5) == 0) cliRes = argv[i] + 5;
         else if (std::strncmp(argv[i], "--res=", 6) == 0) cliRes = argv[i] + 6;
     }
+    osg::ref_ptr<osg::GraphicsContext::Traits> traits = new osg::GraphicsContext::Traits;
+    traits->readDISPLAY();
     unsigned int screenW = 1280, screenH = 720;
     if (osg::GraphicsContext::WindowingSystemInterface* wsi =
             osg::GraphicsContext::getWindowingSystemInterface())
     {
-        wsi->getScreenResolution(osg::GraphicsContext::ScreenIdentifier(0), screenW, screenH);
+        // Use the DISPLAY-derived screen rather than ScreenIdentifier(0) (":0.0"), which fails
+        // when the process runs on a non-default X display (e.g. Xvfb :99)
+        osg::GraphicsContext::ScreenIdentifier si(traits->hostName, traits->displayNum,
+                                                  traits->screenNum);
+        si.setUndefinedScreenDetailsToDefaultScreen();
+        wsi->getScreenResolution(si, screenW, screenH);
+        if (screenW == 0 || screenH == 0) { screenW = 1280; screenH = 720; }
     }
     int kWinW = 1600, kWinH = 900, kWinX = 40, kWinY = 40;
     if (twInteractive)
@@ -4881,7 +4889,6 @@ int main(int argc, char** argv)
                << "  startFullscreen=" << (twStartFs ? 1 : 0)
                << "  interactivePerf=" << (g_twPerfInteractive ? 1 : 0) << std::endl;
 
-    osg::ref_ptr<osg::GraphicsContext::Traits> traits = new osg::GraphicsContext::Traits;
     traits->windowDecoration = false;
     traits->x = kWinX;
     traits->y = kWinY;

@@ -1,4 +1,4 @@
-﻿#version 330
+#version 330
 
 in vec3 vWorld;
 in vec3 vNormal;

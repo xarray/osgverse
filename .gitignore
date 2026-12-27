@@ -44,6 +44,7 @@ local.properties
 .qoder*/
 work/
 *pycache*/
+*cache*/
 build*/
 sdk*/
 .gitnexus
