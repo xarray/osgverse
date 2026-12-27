@@ -5,6 +5,6 @@ VERSE_VS_OUT vec3 vSkyDir;
 
 void main()
 {
-    vSkyDir = normalize(osg_Vertex);
+    vSkyDir = normalize(osg_Vertex.xyz);
     gl_Position = VERSE_MATRIX_MVP * osg_Vertex;
 }

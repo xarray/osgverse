@@ -1057,6 +1057,21 @@ namespace osgVerse
                        << "[Pipeline] Performance score: " << _glVersionData->score() << " / 100 (tier "
                        << _glVersionData->performanceTier() << ": "
                        << GLVersionData::performanceTierName(_glVersionData->performanceTier()) << ")" << std::endl;
+#if defined(OSG_GLES2_AVAILABLE) || defined(OSG_GLES3_AVAILABLE)
+            // Google ANGLE's GLES backend (D3D11 / Vulkan on Windows) crashes inside glDrawElements
+            // when the multi-output deferred lighting pass draws while samplerBuffer (texture buffer
+            // object) light tables are bound; the single-output forward shader path works. Disable
+            // TBOs before any stage/module/shader is created so LightModule and ShaderLibrary both
+            // take the Texture2D light table + cluster map fallback. Note this has to happen before
+            // the first shader definition is generated, which is why it lives in startStages().
+            if (!g_disableTextureBuffer &&
+                _glVersionData->renderer.find("ANGLE") != std::string::npos)
+            {
+                g_disableTextureBuffer = true;
+                OSG_NOTICE << "[Pipeline] ANGLE renderer detected; texture buffer objects disabled "
+                           << "(using Texture2D light table fallback)" << std::endl;
+            }
+#endif
         }
 
         if (gc)
@@ -1771,20 +1786,33 @@ namespace osgVerse
 #if defined(VERSE_EMBEDDED_GLES2)
             tex->setInternalFormat(GL_RGB);
             tex->setSourceType(GL_HALF_FLOAT_OES);
+#elif defined(OSG_GLES3_AVAILABLE) || defined(VERSE_EMBEDDED_GLES3)
+            // RGB16F/RGB32F are not color-renderable in OpenGL ES (EXT_color_buffer_float only
+            // covers the R/RG/RGBA float formats), so an FBO using them is incomplete and draws
+            // to it fail/crash on ANGLE; promote 3-channel float targets to RGBA16F
+            tex->setInternalFormat(GL_RGBA16F_ARB);
+            tex->setSourceFormat(GL_RGBA);
+            tex->setSourceType(GL_HALF_FLOAT);
 #else
             tex->setInternalFormat(GL_RGB16F_ARB);
+            tex->setSourceFormat(GL_RGB);
             tex->setSourceType(GL_HALF_FLOAT);
 #endif
-            tex->setSourceFormat(GL_RGB);
             break;
         case RGB_FLOAT32:
 #if defined(VERSE_EMBEDDED_GLES2)
             tex->setInternalFormat(GL_RGB);
-#else
-            tex->setInternalFormat(GL_RGB32F_ARB);
-#endif
             tex->setSourceFormat(GL_RGB);
             tex->setSourceType(GL_FLOAT);
+#elif defined(OSG_GLES3_AVAILABLE) || defined(VERSE_EMBEDDED_GLES3)
+            tex->setInternalFormat(GL_RGBA32F_ARB);
+            tex->setSourceFormat(GL_RGBA);
+            tex->setSourceType(GL_FLOAT);
+#else
+            tex->setInternalFormat(GL_RGB32F_ARB);
+            tex->setSourceFormat(GL_RGB);
+            tex->setSourceType(GL_FLOAT);
+#endif
             break;
         case SRGB_INT8:
             tex->setInternalFormat(GL_SRGB8);

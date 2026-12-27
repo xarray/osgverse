@@ -79,7 +79,7 @@ namespace
         "void main()\n"
         "{\n"
         "    vec2 uv = texCoord0.st;\n"
-        "    if (IsProjector > 0.5)\n"
+        "    if (IsProjector != 0)\n"
         "    {\n"
         "        // Reconstruct the visible scene point in camera-relative view space (keeps\n"
         "        // float precision at earth scale), then transform directly into projector\n"

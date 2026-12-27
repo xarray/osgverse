@@ -326,16 +326,17 @@ void ShaderLibrary::createShaderDefinitions(osg::Shader& shader, int glVer, int 
     ss << "//! osgVerse generated shader: " << glslVer << std::endl;
 
 #if defined(OSG_GLES3_AVAILABLE)
-    ss << "precision highp float;" << std::endl << "precision highp sampler2D;" << std::endl
-       << "precision mediump sampler3D;" << std::endl << "precision highp samplerCube;" << std::endl;
     // samplerBuffer (buffer textures) is core from GLSL ES 3.20 on and comes from
     // GL_EXT_texture_buffer on ES 3.10; declaring it on a 3.00 shader is a "reserved keyword"
-    // compile error (e.g. on MTT GLES3 drivers)
-    if (isTextureBufferSupported(glVer, glslVer))
-    {
-        if (glslVer < 320) ss << "#extension GL_EXT_texture_buffer : enable" << std::endl;
+    // compile error (e.g. on MTT GLES3 drivers). The extension directive has to precede any
+    // non-preprocessor token, so it must come before the precision statements below
+    const bool glesTextureBuffer = isTextureBufferSupported(glVer, glslVer);
+    if (glesTextureBuffer && glslVer < 320)
+        ss << "#extension GL_EXT_texture_buffer : enable" << std::endl;
+    ss << "precision highp float;" << std::endl << "precision highp sampler2D;" << std::endl
+       << "precision mediump sampler3D;" << std::endl << "precision highp samplerCube;" << std::endl;
+    if (glesTextureBuffer)
         ss << "precision highp samplerBuffer;" << std::endl;
-    }
 #elif defined(OSG_GLES2_AVAILABLE)
     ss << "precision highp float;" << std::endl;
 #endif

@@ -1,5 +1,6 @@
 #include PREPENDED_HEADER
 #include <osg/io_utils>
+#include <osg/Timer>
 #include <osg/Version>
 #include <osg/CullFace>
 #include <osg/Texture2D>
@@ -136,6 +137,8 @@ protected:
 // next frame and saves it as PNG (screen capture is unreliable in a
 // headless/detached session, so read the framebuffer directly); --auto-exit
 // quits automatically after the capture
+static std::atomic<bool> g_frameShotPending(false);
+
 class FrameShotCallback : public osg::Camera::DrawCallback
 {
 public:
@@ -156,7 +159,11 @@ public:
         // Writing the file must leave the GL thread: writeImageFile may trigger
         // plugin loading, and concurrent access to the Registry from the main
         // thread / DatabasePager would race and crash
-        std::thread([img, file = _file]() { osgDB::writeImageFile(*img, file); }).detach();
+        g_frameShotPending = true;
+        std::thread([img, file = _file]() {
+            osgDB::writeImageFile(*img, file);
+            g_frameShotPending = false;
+        }).detach();
         OSG_NOTICE << "[EarthExplorer] frame capture requested for " << _file << "\n";
     }
 
@@ -397,6 +404,11 @@ int main(int argc, char** argv)
 
     osg::ref_ptr<osg::Group> root = new osg::Group;
     int screenNo = 0; arguments.read("--screen", screenNo);
+    // The default automatic threading model lets the FRAME event counters run ahead of the
+    // draw thread on slow/high-DPI machines, so --auto-exit could quit before --shot reaches
+    // its target frame. Force single-threaded rendering for the deterministic headless path.
+    if (!shotFile.empty() || autoExit)
+        viewer.setThreadingModel(osgViewer::Viewer::SingleThreaded);
     viewer.setUpViewOnSingleScreen(screenNo);
     viewer.setSceneData(root.get());
     viewer.getCamera()->setClearColor(osg::Vec4(0.02f, 0.03f, 0.05f, 1.0f));
@@ -523,6 +535,16 @@ int main(int argc, char** argv)
     if (autoExit) viewer.addEventHandler(new AutoExitHandler(90));
 
     int result = viewer.run();
+
+    // The PNG is written on a detached worker thread so that plugin/Registry work stays off
+    // the GL thread; wait for it before tearing down the process, otherwise the file is lost
+    if (!shotFile.empty())
+    {
+        osg::Timer_t begin = osg::Timer::instance()->tick();
+        while (g_frameShotPending.load() &&
+               osg::Timer::instance()->delta_m(begin, osg::Timer::instance()->tick()) < 10000.0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 
     // ---- Explicit exit cleanup: wait for the render thread to really stop (the
     //      GL thread still runs ImGui's PRE/POST_DRAW callbacks, and racing the

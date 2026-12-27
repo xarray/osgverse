@@ -403,7 +403,7 @@ void GraphicsWindowSDL::initialize()
 #  else
         SDL_PropertiesID props = SDL_GetWindowProperties(_sdlWindow);
 #   if defined(SDL_PLATFORM_WINDOWS)
-        EGLNativeWindowType hWnd = (EGLNativeWindowType)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, 0);
+        EGLNativeWindowType hWnd = (EGLNativeWindowType)SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
 #   elif defined(SDL_PLATFORM_LINUX)
         EGLNativeWindowType hWnd = (EGLNativeWindowType)SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
 #   elif defined(SDL_PLATFORM_MACOS) || defined(SDL_PLATFORM_IOS)
