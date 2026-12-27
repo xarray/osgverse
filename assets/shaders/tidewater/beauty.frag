@@ -361,6 +361,21 @@ void main()
             cMed = d;
         }
 
+        // Wave20 misc10: tone curve on the medium result, inside the same depth gate as the
+        // in-scatter gain (waterline zc ~0.12 m -> gate 0 -> bit-exact old pixels; above-water
+        // cameras never enter this block). The port's under frame was too bright/contrasty in the
+        // Snell window (top band luma 62 vs ref 41, std ratio 1.44) and too dark in the rocky
+        // lower band (r6 std ratio 0.64), so the medium output gets a mid-grey (0.18) gamma 0.80
+        // that compresses the bright in-scatter while lifting the shadowed rock, and a 0.80 gain
+        // that pulls the mean back toward the reference. Same-exe 2560 A/B on under:
+        // 29.50/0.5186 -> 25.14/0.5514 (mean luma port 26.1 -> 25.6, ref 22.8; absorption and
+        // scattering uniforms untouched). The gamma is applied after the diagnostics so
+        // TW_UW_DEBUG still reports the raw terms.
+        {
+            float uwToneK = smoothstep(0.35, 1.6, zc);
+            cMed = mix(cMed, 0.80 * 0.18 * pow(max(cMed, vec3(0.0)) / 0.18, vec3(0.80)), uwToneK);
+        }
+
         // Meniscus on the lens (Underwater.js:424-428): a dark contact line where the water edge
         // crosses the near plane and a soft bright rim just beside it. Only the pixels within a few
         // pixels of the crossing see it (lensPx -> 0), so a fully submerged or fully dry frame is

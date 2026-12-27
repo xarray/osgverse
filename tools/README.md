@@ -17,7 +17,7 @@
 | `oracle/tools_gen_fish.mjs` | 参考侧鱼 bake 的可追踪 oracle 副本（读 `reference/src`，写 `build/ref/`） |
 | `opensource/package.ps1` | 把复刻部分（app 源码/着色器/tools/docs/README/媒体，不含 `reference/`、运行资产、引擎、二进制）打包到 `dist/tidewater-osg`，用于 GitHub 开源仓库 |
 | `ref_capture/` | 参考静帧抓取（headless Chrome + WebGPU）与 ref/port 对比工具；见其 [README](ref_capture/README.md) |
-| `../run_tidewater.ps1` | 旧的交互启动脚本（仍在，可能被执行策略挡；见下） |
+| `run_tidewater.ps1` | 交互启动脚本（位于 `tools/`；设置 PATH/OSG_LIBRARY_PATH/TW_ASSET_DIR/TW_RES；见下） |
 
 `applications/game_tidewater/tools/` 下另有 8 个 `*_check.cpp`（`gen/veg/cloud/reef/fish/canopy/boat/village` 的生成器回归工具），
 **没有 CMake target**，由手工 `cl` 编译（见下「生成器自检」）。
@@ -85,8 +85,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/shot.ps1 -Out tmp/m0/w
   `shot.ps1` 默认设 `TW_T0=0.26`，所以 **TW_SEQ 运动序列要么直接跑 exe（不设 `TW_T0`），要么用 `-NoT0`**（M0 后补；例：`tools/shot.ps1 -NoT0 -Out tmp/m0/seq -Res 960x540 -ExtraEnv "TW_SEQ=3;TW_SEQ_EVERY=30"`）。
 - 直接跑 exe 的示例（在 `build/bin` 下，`PATH` 含 `build/bin` 与 `build/sdk/bin`，设 `OSG_LIBRARY_PATH=build/sdk/bin/osgPlugins-3.6.5` 与 `TW_ASSET_DIR`）：
   `osgVerse_Game_TideWater.exe --shot "<abs path>\seq.bmp"`；`TW_SEQ=3;TW_SEQ_EVERY=30;TW_SEQ_START=120`。
-- 交互运行：`powershell -NoProfile -ExecutionPolicy Bypass -File run_tidewater.ps1 -Res 1600x900`（旧脚本；设置 `PATH`/`OSG_LIBRARY_PATH`/`TW_ASSET_DIR`/`TW_RES` 后启动 exe，`--shot` 可作额外参数传入）。
-  **执行策略**：未加 `-ExecutionPolicy Bypass` 时，受控机器可能拒绝运行 `.ps1`（`run_tidewater.ps1` / `tools/*.ps1` 同理）；用
+- 交互运行：`powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_tidewater.ps1 -Res 1600x900`（旧脚本；设置 `PATH`/`OSG_LIBRARY_PATH`/`TW_ASSET_DIR`/`TW_RES` 后启动 exe，`--shot` 可作额外参数传入）。
+  **执行策略**：未加 `-ExecutionPolicy Bypass` 时，受控机器可能拒绝运行 `.ps1`（`tools/run_tidewater.ps1` / `tools/*.ps1` 同理）；用
   `powershell -NoProfile -ExecutionPolicy Bypass -File …` 或 `pwsh -ExecutionPolicy Bypass -File …`，不要修改系统策略。
 - `TW_DBGVIEW` 只映射 28 个 `DebugViews`；`boatFish`/`boatHelm` 是 Bench 船载机位，不在表内（`-View boatFish` 会 warn 并保留 authored camera）。
 
@@ -180,7 +180,7 @@ cl /nologo /std:c++17 /O2 /EHsc /I.. fish_check.cpp /Fe:fish_check.exe
 
 | 症状 | 原因 / 处理 |
 |---|---|
-| `无法加载文件 … 因为在此系统上禁止运行脚本` / `running scripts is disabled` | PowerShell 执行策略。用 `powershell -NoProfile -ExecutionPolicy Bypass -File <script>`（或 `pwsh -ExecutionPolicy Bypass -File`）；不要改系统策略。`run_tidewater.ps1`、`tools/*.ps1` 都适用。 |
+| `无法加载文件 … 因为在此系统上禁止运行脚本` / `running scripts is disabled` | PowerShell 执行策略。用 `powershell -NoProfile -ExecutionPolicy Bypass -File <script>`（或 `pwsh -ExecutionPolicy Bypass -File`）；不要改系统策略。`tools/run_tidewater.ps1`、`tools/*.ps1` 都适用。 |
 | `timed out waiting for build lock` / 构建一直等 | `tmp/build.lock` 被另一个构建占用或上次异常中断残留。等并行构建结束；确认无构建进程后删除 `tmp/build.lock` 再试。不要同时手动跑 `cmake --build` 绕过锁。 |
 | `LNK1104 无法打开 osgVerse_Game_TideWater.exe` | 旧的 demo 进程仍占用 exe。等它退出/关闭窗口后重试；确认没有残留 `osgVerse_Game_TideWater.exe`。 |
 | 构建显示成功但画面没变 / `.inc` 改动没生效 | MSBuild 增量/并发问题（见 `../helpers/docs/fidelity/m0/props.md` §7）。核对 exe 时间戳；删 `build/bin/osgVerse_Game_TideWater.exe` 与 `tidewater_main.obj` 强制重编；确认 `build/shaders/tidewater/` 已同步。 |

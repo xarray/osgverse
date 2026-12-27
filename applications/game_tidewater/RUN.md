@@ -121,7 +121,7 @@
 | `TW_SNAPMAIN=1` | `--shot` 改抓主相机的 HDR 缓冲（区分"没画"和"合成错"） |
 | `TW_MSAA=0` | 关多重采样（诊断用） |
 | `tools/gen_check.exe` | 生成 vs 参考 bake 的逐像素比对（超差返回非 0） |
-| `run_tidewater.ps1` | 一键启动 |
+| `tools/run_tidewater.ps1` | 一键启动 |
 
 ## 4. 复现
 
@@ -133,7 +133,7 @@ cmake -S osgverse -B build/verse -G "Visual Studio 18 2026" -A x64 `
 cmake --build build/verse --config Release --target osgVerse_Game_TideWater
 
 # 跑（不需要地形资产，会自动生成）
-.\run_tidewater.ps1 -Res 1600x900 --shot D:\tmp\frame.bmp
+.\tools/run_tidewater.ps1 -Res 1600x900 --shot D:\tmp\frame.bmp
 
 # 生成结果与标准答案比对
 .\osgverse\applications\tidewater_demo\tools\gen_check.exe
@@ -302,7 +302,7 @@ cmake --build build/verse --config Release --target osgVerse_Game_TideWater
 ### 端到端
 
 空资产目录 + `TW_ASSET_DIR` 指向它，一次启动内生成 11 类资产并出图：1600x900 / 48.6 fps（build/final.png）。
-命令：".\run_tidewater.ps1 -Res 1600x900 --shot out.bmp"（脚本内已设好 PATH / OSG_LIBRARY_PATH / shaders）。
+命令：".\tools/run_tidewater.ps1 -Res 1600x900 --shot out.bmp"（脚本内已设好 PATH / OSG_LIBRARY_PATH / shaders）。
 ## 18. 第六轮：启动性能（6.06 s → 2.33 s）
 
 加了三件事：

@@ -75,7 +75,7 @@ void main()
         // 21 h) while the counter top drops to 9,6,4, so split the two instead of one night factor.
         float iceK = smoothstep(0.015, 0.07, rawAlb.b - rawAlb.r);
         if (vUv.z > 6.5 && vUv.z < 7.5)
-            albedo *= mix(mix(1.15, 0.015, stallNightK), mix(1.15, 1.25, stallNightK), iceK);
+            albedo *= mix(mix(1.15, 0.015, stallNightK), mix(1.15, 1.80, stallNightK), iceK);
         if (vUv.z > 7.5)
         {
             // Wave 16: the stall's front counter boards (mat 8). In the reference the counter front
@@ -192,6 +192,14 @@ void main()
     // (reference lighting.js: `acc.indirectDiffuse += hookBounce(P,N) * diffuseColor`).
     color += albedo * twGroundBounce(N) * twCloudShadow(vWorld) * mix(1.0, 0.14, occ);
     vec3 localL = twLocalLights(vWorld, N, V, albedo, 0.72);
+    {
+        float sdx0 = vWorld.x + 49.9, sdy0 = vWorld.y + 74.6;
+        float sLx0 = sdx0 * 0.1205 + sdy0 * 0.9927;
+        float sLy0 = -sdx0 * 0.9927 + sdy0 * 0.1205;
+        float sIn = (1.0 - smoothstep(1.30, 1.45, abs(sLx0))) * (1.0 - smoothstep(0.80, 0.95, abs(sLy0)));
+        if (vUv.z < 0.5 && N.z > 0.5 && sIn < 0.5)
+            localL *= mix(1.0, 0.72, smoothstep(0.15, 0.75, twNight));
+    }
     if (vUv.z > 5.5 && vUv.z < 6.5)
     {
         // The back wall's lantern-lit half: the reference's warm brown panel (88,57,32 at 21 h)
@@ -217,6 +225,26 @@ void main()
         color *= mix(0.56, 1.10, nk);
     }
     color += localL;
+    // village10: the stall's own world frame (twStall leaks to the beach/boardwalk groups drawn
+    // after the stall, so every new stall edit is gated on the stall's footprint instead).
+    float nkS = smoothstep(0.15, 0.75, twNight);
+    float sdx = vWorld.x + 49.9, sdy = vWorld.y + 74.6;
+    float sLx = sdx * 0.1205 + sdy * 0.9927;      // across (stall local x)
+    float sLy = -sdx * 0.9927 + sdy * 0.1205;     // depth (stall local y, + = counter side)
+    float sBox = (1.0 - smoothstep(1.30, 1.45, abs(sLx))) * (1.0 - smoothstep(0.80, 0.95, abs(sLy)));
+    // village10: stall roof (mat 2): the reference roof reads ~18,17,16 at night while the port's
+    // was 2..4 (near black) -- the shader's night ambient leaves it at the sRGB toe. Additive lift
+    // calibrated at the toe (linear 0.0058 ~ +15 sRGB there), stall + night only.
+    if (vUv.z > 1.5 && vUv.z < 2.5)
+        color += vec3(0.0280, 0.0300, 0.0330) * (nkS * sBox);
+    // village10: the stall interior behind the counter (mat 0, local depth < -0.35): the
+    // reference reads 30..50 warm there (the fishmonger figure, which the port does not model);
+    // the port's back wall was 2..6. Warm additive fill, stall box + back half only.
+    if (vUv.z < 0.5 && sLy < -0.55 && vWorld.z < 4.4)
+        color += vec3(0.1200, 0.0950, 0.0650) * (nkS * sBox);
+    // village10: counter front (mat 8) cool-down at night: ref 7,5,4 vs port 12.5,7.3,3.0.
+    if (vUv.z > 7.5)
+        color *= mix(vec3(1.0), vec3(0.48, 0.62, 1.15), nkS * sBox);
     if (vUv.z > 6.5 && vUv.z < 7.5 && twStall > 0.5)
     {
         // cool sky/moon glint on the crushed ice so it reads blue-grey rather than lantern-orange

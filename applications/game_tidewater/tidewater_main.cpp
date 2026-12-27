@@ -178,6 +178,11 @@ static osg::ref_ptr<osg::Uniform> g_time;
 // colour, ambient and fog from the atmosphere LUT. The camera height the sky-view LUT is built for
 // is quantised to 2 m like the reference; this is the value the last frame saw.
 static float g_atmoCameraY = 4.0f;
+// Wave20 misc10: true while the walker is in the boat deck camera (mode 2, which includes the
+// boatFish bench view; the boatHelm chase view keeps the 0.40 daylight deck cover). Written next
+// to twShadowSetBoatView() in the frame loop, read by twApplyAtmosphere() below for the
+// cloud-cover camera gate.
+static bool g_cloudBoatCam = false;
 #include "atmosphere.inc"
 
 // Wave 14 (perf4): runtime window mode (fullscreen / resolution presets, F11 / Alt+Enter).
@@ -1073,7 +1078,26 @@ static void twApplyAtmosphere()
         // 31.79/0.6698 at 0.49 vs 33.85/0.6864 at 0.40 -> blend back to the old 0.49 at night
         // (sunset has twNight ~0.11, below the 0.15 ramp, so it keeps the daylight 0.40).
         const float nk = smoothstepf(0.15f, 0.60f, night);
-        tw_tune::u_cloudCover->set(tw_tune::g_v.cloudCover + (0.49f - tw_tune::g_v.cloudCover) * nk);
+        // Wave20 misc10: camera gate for the daylight 0.40 calibration.
+        //  - the boat deck camera (mode 2, incl. the boatFish bench view): 0.49.
+        //    Same-exe A/B: boatFish 58.78/0.3738 at 0.40 -> 58.52/0.3706 at 0.49; the Fish/boat
+        //    near-water view was calibrated against the 0.49 reference deck. The boatHelm chase
+        //    view (mode 3) stays at 0.40: 28.34/0.5373 at 0.40 vs 28.36/0.5330 at 0.49.
+        //  - high aerial eyes (>60 m) in proper daylight: 0.49. aerial (eye 95 m, 15.0 h, sun
+        //    elev 0.685) 25.78/0.4460 at 0.40 -> 25.66/0.4459 at 0.49. The same eye height at
+        //    tLowSun (17.6 h, sun elev 0.137) is the low-sun look and stays at 0.40: 24.37/0.5706
+        //    at 0.40 vs 24.98/0.5642 at 0.49. The sun-elevation ramp is what separates the two;
+        //    height alone would regress tLowSun.
+        float gate = 0.0f;
+        if (tw_tune::g_v.cloudCoverGate > 0.5f)
+        {
+            const float boatK = g_cloudBoatCam ? 1.0f : 0.0f;
+            const float aerialK = smoothstepf(45.0f, 70.0f, g_atmoCameraY)
+                                * smoothstepf(0.25f, 0.40f, dir.z());
+            gate = std::max(boatK, aerialK);
+        }
+        const float ccK = std::max(nk, gate);
+        tw_tune::u_cloudCover->set(tw_tune::g_v.cloudCover + (0.49f - tw_tune::g_v.cloudCover) * ccK);
     }
     if (g_wetDim.valid())
         g_wetDim->set(1.0f - 0.55f * smoothstepf(17.6f, 18.0f, tw_tune::g_v.timeOfDay));
@@ -5644,7 +5668,13 @@ int main(int argc, char** argv)
             // forest8: the low-sun legacy shadow-bias gate is off on the boat cameras (deck mode 2 /
             // helm mode 3, which includes the boatHelm / boatFish bench views): boatHelm 28.36 /
             // boatFish 58.52 stay at the W17 reference bias, while land views keep the gate.
-            twShadowSetBoatView(twPlayer::g_s.mode == 2 || twPlayer::g_s.mode == 3);
+            const bool boatCamNow = (twPlayer::g_s.mode == 2 || twPlayer::g_s.mode == 3);
+            twShadowSetBoatView(boatCamNow);
+            // Wave20 misc10: the cloud-cover gate in twApplyAtmosphere() is deck mode only. Same-exe
+            // A/B: boatFish (deck) 58.78/0.3738 at 0.40 -> 58.52 at 0.49, but the boatHelm chase view
+            // (helm mode 3) regresses at 0.49 (28.34/0.5373 at 0.40 -> 28.36/0.5330), so it keeps
+            // the 0.40 daylight calibration.
+            g_cloudBoatCam = (twPlayer::g_s.mode == 2);
         }
         g_time->set(time);
         // TW_OCEAN_OFF: ocean-only clock. The FFT wave field + the ocean shader's SeaDetail/foam

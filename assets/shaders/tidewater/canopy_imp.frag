@@ -235,7 +235,9 @@ void main()
     // M2 N1: sunColor is the key light (moon after sunset); no (1 - nightK) zeroing.
     vec3 sunL = sunColor * sh;
     // Wave 15 (forest6): same low-sun direct gain as canopy.frag (ndl-weighted; shade stays dark).
-    float lowK = 1.0 - smoothstep(canopyLowSun.y, canopyLowSun.z, sunDir.z);
+    // Wave 20 (forest10): the low-sun direct gain is a SUN effect; keep it off the moon (night).
+    float lowK = (1.0 - smoothstep(canopyLowSun.y, canopyLowSun.z, sunDir.z))
+              * clamp(1.0 - twNight, 0.0, 1.0);
     vec3 sunLow = vec3(1.0) + lowK * canopyLowSun.x * vec3(1.03, 0.97, 1.03);
     // Wave 16 (forest7): warm grazing-sun fill for the low-sun hillside. Only the band of sun
     // elevations just above the horizon (tLowSun, sunDir.z ~ 0.14) gets it: below-horizon
