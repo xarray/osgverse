@@ -2592,6 +2592,43 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
 - 后续可选：GL 纹理/FBO 直接与 CUDA 互操作省去 PBO 回读、GPU 端缩放/奇数尺寸补齐、VAAPI 编码
   插件、更多编码参数（preset/GOP/码控模式）通过 Options 暴露。
 
+## ROS bag 归档插件（osgdb_verse_ros）
+
+- 目标：通过 `osgdb_verse_ros` 插件以 `osgDB::Archive` 方式读取 ROS1 `.bag`（v2.0）、ROS2 `.db3`
+  （SQLite）与 `.mcap` 内容，接口形式参考 `osgdb_zip`。
+- 文件：`plugins/osgdb_ros/RosBagInput.h/.cpp`（格式解析后端）、
+  `plugins/osgdb_ros/ReaderWriterROS.cpp`（`ROSArchive` / `ReaderWriterROS` 插件）。
+- 注册：`plugins/CMakeLists.txt` 加入子目录 `osgdb_ros`（工程名/目标仍为 `osgdb_verse_ros`）；`pipeline/Utilities.cpp` 预加载
+  `verse_ros` 并添加 `bag/rosbag/db3/mcap -> verse_ros` 扩展名别名；`pipeline/Utilities.h` 的静态插件
+  列表加入 `USE_OSGPLUGIN(verse_ros)`；`plugins/osgdb_verse/ReaderWriterVerse.cpp` 也预加载该插件。
+- 功能：
+  - `osgDB::openArchive("sample.bag", READ)` 返回 `ROSArchive`，`getFileNames()` 返回 topic 列表
+    （如 `/camera/image_raw`、`/chatter`），`fileExists`/`getFileType` 同步可用。
+  - `archive->readImage(topic)` 解码 `sensor_msgs/Image`（rgb8/bgr8/rgba8/bgra8/mono8）与
+    `sensor_msgs/CompressedImage`（按 format 或魔数分派 jpg/png/webp/bmp，交给 OSG 图像插件）；
+    `readNode(topic)` 把图像 topic 包成带纹理的四边形节点。
+  - `archive->readObject(topic)` 返回 `ROSMessageObject`，通过 UserValue 暴露 `Topic`、
+    `MessageType`、`Serialization`、`TimestampNs`/`TimestampSec`、`MessageIndex`/`MessageCount`、
+    `RawSize`、`RawData`（原始消息字节，ROS2 已去除 zstd 压缩）。
+  - option `MessageIndex=<n>` 选择 topic 内第 n 条消息（默认 0）；OSG 归档路径语法
+    `sample.bag/camera/image_raw`（或 `sample.db3/...`）在插件注册归档扩展名后可直接读取。
+  - ROS1 `.bag`：解析 header / connection / chunk_info 索引，按 chunk 懒加载并解析 message record；
+    chunk 压缩支持 `none`、`lz4`（内置 LZ4 frame + block 解码）、`bz2`（CMake 找到 BZip2 时启用
+    `VERSE_ROS_USE_BZ2`）、`zstd`（复用 3rdparty KTX 内嵌的 zstd 解码器）。
+  - ROS2 `.db3`：通过 `3rdparty/sqlite3` 只读打开，查询 `topics` 与 `messages` 表，按时间戳排序
+    `LIMIT 1 OFFSET ?` 精确取第 n 条消息；检测 zstd 魔数 `28 B5 2F FD` 后解压单条 message blob。
+  - `.mcap`：扫描顶层 record 收集 Schema/Channel/Statistics/Chunk 索引与顶层 Message；按需读取并
+    解压 chunk（`""/none`、`zstd`、`lz4`、`bz2`），解析内部 Message record；topic 类型取自 schema
+    name，序列化格式取自 channel `message_encoding`（`cdr` 用于 CDR 图像解码，`ros1` 标记为 `ros1`）。
+  - 消息解码假设：ROS1 使用无对齐的 packed 序列化；ROS2/CDR 严格按封装头（4 字节）后相对偏移
+    对齐（8 字节类型按 CDR 规则对齐），与 BAGEL 的 `@foxglove/rosmsg(2)-serialization` 行为一致。
+- 验证：用 Python 合成多 chunk/多 topic 的 `.bag`（none/lz4/bz2 压缩，含 ROS1 `sensor_msgs/Image`
+  与 `std_msgs/String`）、`.db3`（CDR Image/CompressedImage、zstd 压缩 message blob），通过
+  `osgDB::openArchive` 列出条目并逐个 `readObject`/`readImage`/`readNode` 验证；同时验证了
+  `readImageFile("sample.bag/camera/image_raw")` 的归档路径语法与 `MessageIndex` 选项；并用 BAGEL
+  仓库的 `tests/fixtures/golden/lz4-chunks.mcap`（真实 lz4 chunk）与 `public/sample-bags/tour.mcap`
+  （17MB zstd chunk，20 topics，`/camera/image_raw` 解码为 480x360）验证 MCAP 路径。
+
 ## Contributing
 
 When contributing:

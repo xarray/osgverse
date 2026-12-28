@@ -348,6 +348,7 @@ namespace osgVerse
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_ktx"));
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_mbtiles"));
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_lottie"));
+        regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_ros"));
         regObject->loadLibrary(regObject->createLibraryNameForExtension("colmap"));
 #endif
         regObject->addFileExtensionAlias("ept", "verse_ept");
@@ -449,6 +450,10 @@ namespace osgVerse
         regObject->addFileExtensionAlias("bimx", "verse_bim");
         regObject->addFileExtensionAlias("frag", "verse_bim");
         regObject->addFileExtensionAlias("skp", "verse_bim");
+        regObject->addFileExtensionAlias("bag", "verse_ros");
+        regObject->addFileExtensionAlias("rosbag", "verse_ros");
+        regObject->addFileExtensionAlias("db3", "verse_ros");
+        regObject->addFileExtensionAlias("mcap", "verse_ros");
 #if defined(VERSE_WASM) || defined(VERSE_ANDROID) || defined(VERSE_IOS)
         regObject->addFileExtensionAlias("png", "verse_image");
         regObject->addFileExtensionAlias("psd", "verse_image");

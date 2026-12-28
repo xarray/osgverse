@@ -840,6 +840,7 @@ namespace osgVerse
     USE_OSGPLUGIN(verse_exr) \
     USE_OSGPLUGIN(verse_video) \
     USE_OSGPLUGIN(verse_web) \
+    USE_OSGPLUGIN(verse_ros) \
     USE_OSGPLUGIN(pbrlayout)
 // Note: plugins depending on external libraries should be called manually
 //  USE_OSGPLUGIN(verse_webp)
