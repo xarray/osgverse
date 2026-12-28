@@ -4,21 +4,17 @@ SET(LIBRARY_INCLUDE_FILES
     TextureSizeAdvisor.h TileCallback.h EarthManipulator.h OrbitObjectManipulator.h
     VisionDevice.h MaterialGraph.h NamedObjectFinder.h FeatureDefinition.h SolarPosition.h
     MeshInternalOptimizer.h TextureReprojector.h OsgbTileCreator.h GaussianTileCreator.h
-    VectorTileCreator.h SaveScene3dtiles.h TileTopGrid.h GeoRaster.h Export.h
+    VectorTileCreator.h SaveScene3dtiles.h TileTopGrid.h GeoRaster.h Export.h IotPoint.h
 )
 SET(LIBRARY_FILES ${LIBRARY_INCLUDE_FILES}
     LoadSceneFBX.cpp LoadSceneFBX.h SaveSceneFBX.cpp SaveSceneFBX.h
     LoadSceneGLTF.cpp LoadSceneGLTFv1.cpp LoadSceneGLTF.h SaveSceneGLTF.cpp SaveSceneGLTF.h
-    LoadTextureKTX.cpp LoadTextureKTX.h SafeGltfInput.cpp SafeGltfInput.h
+    LoadTextureKTX.cpp LoadTextureKTX.h SafeGltfInput.cpp SafeGltfInput.h GeoRaster.cpp
     DracoProcessor.cpp FileCache.cpp DatabasePager.cpp OsgbTileOptimizer.cpp FeatureDefinition.cpp
-    GeoRaster.cpp
     TextureSizeAdvisor.cpp TileCallback.cpp EarthManipulator.cpp VisionDevice.cpp MaterialGraph.cpp
     OrbitObjectManipulator.cpp MeshInternalOptimizer.cpp TextureReprojector.cpp
-    OsgbTileCreator.cpp GaussianTileCreator.cpp VectorTileCreator.cpp
-    SaveScene3dtiles.cpp
-    MimeTypes.cpp GLEnums.cpp Utilities.cpp UtilitiesEx.cpp XzDecode.cpp
-    # LZMA SDK decoder (public domain) used by decompressXz() for .xz containers
-    ../3rdparty/lzma/LzmaDec.c ../3rdparty/lzma/Lzma2Dec.c
+    OsgbTileCreator.cpp GaussianTileCreator.cpp VectorTileCreator.cpp SaveScene3dtiles.cpp
+    MimeTypes.cpp GLEnums.cpp Utilities.cpp UtilitiesEx.cpp XzDecode.cpp IotPoint.cpp
 )
 
 IF(VERSE_USE_OHOS)

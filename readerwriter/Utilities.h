@@ -346,6 +346,49 @@ namespace osgVerse
         /** Set a TCP/UDP/WS socket or websocket server for sending out messages */
         static int socketWriter(osg::Referenced* socketListenerOrWsServer, const std::string& target,
                                 const std::vector<unsigned char>& data);
+
+        /* MQTT related enum and typedefs */
+        enum MqttState { MQTT_UNCONNECTED = 0, MQTT_CONNECTED, MQTT_RECEIVED };
+
+        struct MqttMessage
+        {
+            std::string topic, payload;
+            int qos; bool retain;
+            MqttMessage() : qos(0), retain(false) {}
+        };
+
+        struct MqttOptions
+        {
+            std::string clientId, username, password;
+            std::string caFile, certFile, keyFile;      // TLS: CA / client cert / client key
+            std::string willTopic, willPayload;
+            bool useSsl, verifyPeer, cleanSession, willRetain;
+            int willQos, keepalive, connectTimeout;     // keepalive in seconds, timeouts in ms
+            int reconnectMinDelay, reconnectMaxDelay;   // ms
+            MqttOptions();
+        };
+
+        /** Callback invoked on the MQTT I/O thread. For connection state changes the topic
+            is empty; for MQTT_RECEIVED the message carries topic, payload, qos and retain. */
+        typedef std::function<void (const std::string& /*topic*/, MqttState /*state*/,
+                                    const MqttMessage&)> MqttCallback;
+
+        /** Create an MQTT client, connect to host:port and run its event loop in a background
+            thread. Active subscriptions are restored automatically after reconnecting. */
+        static osg::Referenced* mqttClient(const std::string& host, int port, const MqttOptions& options,
+                                           MqttCallback cb);
+
+        /** Publish a message; returns packet id (>= 0) or negative error code */
+        static int mqttPublish(osg::Referenced* client, const std::string& topic, const std::string& payload,
+                               int qos = 0, bool retain = false);
+
+        /** Subscribe or unsubscribe a topic; returns packet id (>= 0) or negative error code.
+            Subscriptions are remembered and replayed after a reconnect. */
+        static int mqttSubscribe(osg::Referenced* client, const std::string& topic, int qos = 0);
+        static int mqttUnsubscribe(osg::Referenced* client, const std::string& topic);
+
+        /** True when the MQTT connection is ready */
+        static bool mqttConnected(osg::Referenced* client);
     };
 
     /** Process and filesystem helper functions */

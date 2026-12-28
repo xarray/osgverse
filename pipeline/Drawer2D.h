@@ -5,6 +5,7 @@
 #include <osg/Image>
 #include <osg/Texture2D>
 #include <functional>
+#include <istream>
 #include <map>
 #include <string>
 #include <vector>
@@ -60,8 +61,40 @@ namespace osgVerse
         /** Finish drawing work and copy back to the image itself */
         bool finish();
 
+        /**
+         * Font management:
+         * - loadFont()/loadFontData() register an SFNT font in this drawer; the first
+         *   loaded font becomes the default unless setDefaultFont() is called.
+         * - Fallback fonts are tried per UTF-8 codepoint when the primary font has no
+         *   glyph for it. Missing glyphs in the primary font are kept as-is when no
+         *   fallback declares coverage. Fallback runs are positioned by cached glyph
+         *   advances, so kerning/shaping across a font switch is approximate.
+         * - ThorVG caches fonts process-wide by name, so loading the same name again
+         *   reuses the existing font data instead of duplicating it; fonts are not
+         *   unloaded individually (ThorVG releases them at process shutdown).
+         */
         bool loadFont(const std::string& name, const std::string& file);
         bool loadFont(const std::string& name, std::istream& fin);
+        bool loadFontData(const std::string& name, const char* data, size_t size,
+                          const std::string& mimeType = "ttf");
+        bool hasFont(const std::string& name) const;
+        std::vector<std::string> getFontNames() const;
+        bool setDefaultFont(const std::string& name);
+        std::string getDefaultFont() const;
+        void setFontFallbacks(const std::vector<std::string>& names);
+        void addFontFallback(const std::string& name);
+        std::vector<std::string> getFontFallbacks() const;
+
+        struct TextMetrics
+        {
+            TextMetrics() : ascent(0.0f), descent(0.0f), lineGap(0.0f), lineAdvance(0.0f) {}
+            float ascent, descent, lineGap, lineAdvance;
+        };
+        bool getUtf8TextMetrics(const std::string& text, float size,
+                                const std::string& font = std::string(),
+                                TextMetrics* metrics = NULL);
+        float getUtf8TextAdvance(const std::string& text, float size,
+                                 const std::string& font = std::string());
 
         void drawText(const osg::Vec2f pos, float size, const std::wstring& text,
                       const std::string& font = std::string(), const StyleData& sd = StyleData());
@@ -93,6 +126,21 @@ namespace osgVerse
             bool isMoving, isCubic;
         };
         void drawPath(const std::vector<PathData>& path, const StyleData& sd = StyleData());
+
+        /** Clip stack in current user space; each push starts a clipped sub-scene. */
+        bool pushClipRect(const osg::Vec4f& rect);
+        bool pushClipPath(const std::vector<PathData>& path, bool evenOdd = false);
+        void popClip();
+        int getClipDepth() const;
+
+        /** Draw an osg::Image or an in-memory SVG into rect (x, y, w, h).
+         *  uvRect = (u0, v0, u1, v1) in normalized top-left image coordinates.
+         *  SVG external resources are not resolved by default. */
+        bool drawImage(const osg::Image* image, const osg::Vec4f& rect,
+                       const osg::Vec4f& uvRect = osg::Vec4f(0.0f, 0.0f, 1.0f, 1.0f),
+                       float opacity = 1.0f);
+        bool drawSvg(const std::string& svgData, const osg::Vec4f& rect,
+                     float opacity = 1.0f);
 
         enum StrokeOption
         {

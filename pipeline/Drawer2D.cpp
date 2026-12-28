@@ -3,6 +3,7 @@
 #include <osg/io_utils>
 #include <osg/ImageUtils>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -237,20 +238,66 @@ namespace
         OSG_WARN << "[Drawer2D] Unsupported image pixel format: " << image->getPixelFormat() << std::endl;
         return NULL;
     }
+
+    static bool getImageRGBATopDown(const osg::Image* image, const osg::Vec4f& uvRect,
+                                    std::vector<uint32_t>& pixels, int& cw, int& ch)
+    {
+        cw = ch = 0;
+        uint32_t w = 0, h = 0; std::vector<uint32_t> storage;
+        const uint8_t* rgba = getImageRGBA(image, w, h, storage);
+        if (!rgba) return false;
+
+        float u0 = std::max(0.0f, std::min(1.0f, uvRect[0]));
+        float v0 = std::max(0.0f, std::min(1.0f, uvRect[1]));
+        float u1 = std::max(0.0f, std::min(1.0f, uvRect[2]));
+        float v1 = std::max(0.0f, std::min(1.0f, uvRect[3]));
+        if (u1 <= u0 || v1 <= v0) return false;
+
+        int x0 = std::max(0, (int)std::floor(u0 * w));
+        int y0 = std::max(0, (int)std::floor(v0 * h));
+        int x1 = std::min((int)w, (int)std::ceil(u1 * w));
+        int y1 = std::min((int)h, (int)std::ceil(v1 * h));
+        cw = x1 - x0; ch = y1 - y0;
+        if (cw <= 0 || ch <= 0) { cw = ch = 0; return false; }
+
+        pixels.resize((size_t)cw * (size_t)ch);
+        bool topLeft = (image->getOrigin() == osg::Image::TOP_LEFT);
+        for (int y = 0; y < ch; ++y)
+        {
+            int displayY = y0 + y;
+            int srcY = topLeft ? displayY : ((int)h - 1 - displayY);
+            const uint8_t* src = rgba + ((size_t)srcY * w + (size_t)x0) * 4;
+            uint8_t* dst = (uint8_t*)&pixels[(size_t)y * (size_t)cw];
+            memcpy(dst, src, (size_t)cw * 4);
+        }
+        return true;
+    }
 }
+
+struct GlyphInfo
+{
+    GlyphInfo() : supported(false), advance(0.0f) {}
+    bool supported; float advance;  // advance at reference size 16px
+};
 
 struct TvgCore : public osg::Referenced
 {
     TvgCore() : canvas(NULL), strokeWidth(1.0), startCap(0), endCap(0), join(0),
                 dashOffset(0.0), miterLimit(4.0), blend(Drawer2D::SourceOver),
-                width(0), height(0), usingImageData(false)
+                width(0), height(0), usingImageData(false), glyphCacheSize(0)
     { transform.makeIdentity(); }
 
-    ~TvgCore() { delete canvas; }
+    ~TvgCore() { clipStack.clear(); delete canvas; }
 
     tvg::SwCanvas* canvas;
     std::vector<uint32_t> buffer;
     std::map<std::string, bool> fonts;
+    std::vector<std::string> fontOrder;
+    std::string defaultFont;
+    std::vector<std::string> fallbackFonts;
+    std::map<std::string, std::map<uint32_t, GlyphInfo> > glyphCache;
+    size_t glyphCacheSize;
+    std::vector<tvg::Scene*> clipStack;
 
     osg::Matrix3 transform;
     double strokeWidth, dashOffset, miterLimit;
@@ -299,15 +346,24 @@ namespace
         });
     }
 
+    static bool addPaintToTarget(TvgCore* core, tvg::Paint* paint)
+    {
+        if (!core || !core->canvas || !paint) return false;
+        tvg::Result result = (!core->clipStack.empty())
+                           ? core->clipStack.back()->add(paint) : core->canvas->add(paint);
+        if (result != tvg::Result::Success)
+        {
+            OSG_WARN << "[Drawer2D] Failed to add paint to canvas" << std::endl;
+            return false;
+        }
+        return true;
+    }
+
     static void addPaint(TvgCore* core, tvg::Paint* paint)
     {
         if (!core || !core->canvas || !paint) return;
         paint->blend(toTvgBlend(core->blend));
-        if (core->canvas->add(paint) != tvg::Result::Success)
-        {
-            OSG_WARN << "[Drawer2D] Failed to add paint to canvas" << std::endl;
-            paint->unref();
-        }
+        if (!addPaintToTarget(core, paint)) paint->unref();
     }
 
     static tvg::Shape* clonePath(tvg::Shape* src)
@@ -318,6 +374,22 @@ namespace
 
         tvg::Shape* shape = tvg::Shape::gen();
         shape->appendPath(cmds, cmdsCnt, pts, ptsCnt);
+        return shape;
+    }
+
+    static tvg::Shape* buildPathShape(const std::vector<Drawer2D::PathData>& path)
+    {
+        tvg::Shape* shape = tvg::Shape::gen();
+        if (!shape) return NULL;
+        for (size_t i = 0; i < path.size(); ++i)
+        {
+            const Drawer2D::PathData& pd = path[i];
+            if (pd.isCubic)
+                shape->cubicTo(pd.control0[0], pd.control0[1], pd.control1[0], pd.control1[1],
+                               pd.pos[0], pd.pos[1]);
+            else if (pd.isMoving) shape->moveTo(pd.pos[0], pd.pos[1]);
+            else shape->lineTo(pd.pos[0], pd.pos[1]);
+        }
         return shape;
     }
 
@@ -347,9 +419,12 @@ namespace
         }
 
         picture->size((float)iw, (float)ih);
-        // osg::Image pixels are stored bottom-up, so flip Y while placing the picture
-        osg::Matrix3 local = multiply3(scale3(w / (float)iw, -h / (float)ih),
-                                       translate3(x, y + h));
+        // osg::Image pixels are usually bottom-up, so flip Y while placing the picture;
+        // images explicitly marked TOP_LEFT keep their row order.
+        bool topLeft = (sd.image.valid() && sd.image->getOrigin() == osg::Image::TOP_LEFT);
+        osg::Matrix3 local = topLeft
+            ? multiply3(scale3(w / (float)iw, h / (float)ih), translate3(x, y))
+            : multiply3(scale3(w / (float)iw, -h / (float)ih), translate3(x, y + h));
         osg::Matrix3 matrix = multiply3(multiply3(local, sd.transform), core->transform);
         picture->transform(toTvgMatrix(matrix));
 
@@ -452,15 +527,176 @@ namespace
         return out;
     }
 
+    static int encodeUtf8(uint32_t cp, char out[5])
+    {
+        int len = 0;
+        if (cp <= 0x7F) out[len++] = (char)cp;
+        else if (cp <= 0x7FF)
+        {
+            out[len++] = (char)(0xC0 | (cp >> 6));
+            out[len++] = (char)(0x80 | (cp & 0x3F));
+        }
+        else if (cp <= 0xFFFF)
+        {
+            out[len++] = (char)(0xE0 | (cp >> 12));
+            out[len++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[len++] = (char)(0x80 | (cp & 0x3F));
+        }
+        else
+        {
+            out[len++] = (char)(0xF0 | (cp >> 18));
+            out[len++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            out[len++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[len++] = (char)(0x80 | (cp & 0x3F));
+        }
+        out[len] = '\0'; return len;
+    }
+
+    static bool decodeUtf8(const std::string& text, size_t pos, uint32_t& cp, size_t& next)
+    {
+        if (pos >= text.size()) return false;
+        unsigned char c = (unsigned char)text[pos];
+        if (c < 0x80) { cp = c; next = pos + 1; return true; }
+
+        int extra = 0; uint32_t value = 0;
+        if ((c & 0xE0) == 0xC0) { extra = 1; value = c & 0x1F; }
+        else if ((c & 0xF0) == 0xE0) { extra = 2; value = c & 0x0F; }
+        else if ((c & 0xF8) == 0xF0) { extra = 3; value = c & 0x07; }
+        else { cp = 0xFFFD; next = pos + 1; return false; }
+        if (pos + (size_t)extra >= text.size()) { cp = 0xFFFD; next = text.size(); return false; }
+
+        for (int i = 1; i <= extra; ++i)
+        {
+            unsigned char cc = (unsigned char)text[pos + (size_t)i];
+            if ((cc & 0xC0) != 0x80) { cp = 0xFFFD; next = pos + 1; return false; }
+            value = (value << 6) | (uint32_t)(cc & 0x3F);
+        }
+        cp = value; next = pos + 1 + (size_t)extra; return true;
+    }
+
+    static std::string resolveFontName(TvgCore* core, const std::string& requested)
+    {
+        if (!core || core->fonts.empty()) return std::string();
+        if (!requested.empty() && core->fonts.find(requested) != core->fonts.end())
+            return requested;
+        if (!core->defaultFont.empty() && core->fonts.find(core->defaultFont) != core->fonts.end())
+            return core->defaultFont;
+        if (!core->fontOrder.empty() && core->fonts.find(core->fontOrder.front()) != core->fonts.end())
+            return core->fontOrder.front();
+        return core->fonts.begin()->first;
+    }
+
+    static std::vector<std::string> getFontCandidates(TvgCore* core, const std::string& requested)
+    {
+        std::vector<std::string> result;
+        std::string primary = resolveFontName(core, requested);
+        if (!primary.empty()) result.push_back(primary);
+        if (!core) return result;
+
+        for (size_t i = 0; i < core->fallbackFonts.size(); ++i)
+        {
+            const std::string& name = core->fallbackFonts[i];
+            if (name.empty() || name == primary) continue;
+            if (core->fonts.find(name) == core->fonts.end()) continue;
+            if (std::find(result.begin(), result.end(), name) == result.end())
+                result.push_back(name);
+        }
+        return result;
+    }
+
+    static bool getGlyphInfo(TvgCore* core, const std::string& font, uint32_t cp, GlyphInfo& info)
+    {
+        info = GlyphInfo();
+        if (!core || font.empty()) return false;
+        if (cp == '\n' || cp == '\r' || cp == '\t')
+        { info.supported = true; return true; }
+
+        if (core->glyphCacheSize > 65536)
+        { core->glyphCache.clear(); core->glyphCacheSize = 0; }
+        std::map<uint32_t, GlyphInfo>& fontCache = core->glyphCache[font];
+        std::map<uint32_t, GlyphInfo>::const_iterator itr = fontCache.find(cp);
+        if (itr != fontCache.end()) { info = itr->second; return info.supported; }
+
+        tvg::Text* text = tvg::Text::gen();
+        if (text)
+        {
+            if (text->font(font.c_str()) == tvg::Result::Success)
+            {
+                text->size(16.0f * 72.0f / 96.0f);
+                char utf8[5]; encodeUtf8(cp, utf8);
+                tvg::GlyphMetrics gm;
+                if (text->metrics(utf8, gm, NULL) == tvg::Result::Success)
+                { info.supported = true; info.advance = gm.advance; }
+            }
+            text->unref();
+        }
+        fontCache[cp] = info; ++core->glyphCacheSize;
+        return info.supported;
+    }
+
+    static std::string selectGlyphFont(TvgCore* core, const std::vector<std::string>& candidates,
+                                       uint32_t cp)
+    {
+        if (candidates.empty()) return std::string();
+        if (cp == '\n' || cp == '\r' || cp == '\t') return candidates[0];
+
+        for (size_t i = 0; i < candidates.size(); ++i)
+        {
+            GlyphInfo info;
+            if (getGlyphInfo(core, candidates[i], cp, info) && info.supported)
+                return candidates[i];
+        }
+        return candidates[0];
+    }
+
+    static float glyphAdvance(TvgCore* core, const std::string& font, uint32_t cp, float size)
+    {
+        if (cp == '\n' || cp == '\r') return 0.0f;
+        if (cp == '\t')
+        {
+            GlyphInfo space;
+            if (getGlyphInfo(core, font, ' ', space))
+                return space.advance * 4.0f * (size / 16.0f);
+            return 0.0f;
+        }
+        GlyphInfo info;
+        if (getGlyphInfo(core, font, cp, info) && info.supported)
+            return info.advance * (size / 16.0f);
+        return 0.0f;
+    }
+
+    static float computeTextAdvance(TvgCore* core, const std::string& utf8, float size,
+                                    const std::string& fontName)
+    {
+        if (!core || core->fonts.empty() || utf8.empty() || size <= 0.0f) return 0.0f;
+        std::vector<std::string> candidates = getFontCandidates(core, fontName);
+        if (candidates.empty()) return 0.0f;
+
+        float lineWidth = 0.0f, maxWidth = 0.0f;
+        size_t pos = 0;
+        while (pos < utf8.size())
+        {
+            uint32_t cp = 0; size_t next = pos + 1;
+            decodeUtf8(utf8, pos, cp, next);
+            if (next <= pos) next = pos + 1;
+            if (cp == '\n' || cp == '\r')
+            { maxWidth = std::max(maxWidth, lineWidth); lineWidth = 0.0f; }
+            else
+            {
+                std::string font = selectGlyphFont(core, candidates, cp);
+                lineWidth += glyphAdvance(core, font, cp, size);
+            }
+            pos = next;
+        }
+        return std::max(maxWidth, lineWidth);
+    }
+
     static bool setupText(tvg::Text* text, TvgCore* core, float size,
                           const std::string& utf8, const std::string& fontName)
     {
-        if (!text || core->fonts.empty()) return false;
-        std::string name = fontName;
-        if (name.empty() || core->fonts.find(name) == core->fonts.end())
-            name = core->fonts.begin()->first;
-
-        if (text->font(name.c_str()) != tvg::Result::Success)
+        if (!text || !core || core->fonts.empty()) return false;
+        std::string name = resolveFontName(core, fontName);
+        if (name.empty() || text->font(name.c_str()) != tvg::Result::Success)
         {
             OSG_WARN << "[Drawer2D] Unable to use font: " << name << std::endl; return false;
         }
@@ -506,6 +742,53 @@ namespace
         osg::Matrix3 local = translate3(pos[0], pos[1] - ascent);
         text->transform(toTvgMatrix(multiply3(local, core->transform)));
         addPaint(core, text);
+    }
+
+    static void addTextPaintFallback(TvgCore* core, const osg::Vec2f& pos, float size,
+                                     const std::string& utf8, const std::string& fontName,
+                                     const DrawerStyleData& sd)
+    {
+        if (!core || core->fonts.empty() || utf8.empty()) return;
+        std::vector<std::string> candidates = getFontCandidates(core, fontName);
+        if (candidates.empty()) return;
+        const std::string primary = candidates[0];
+
+        // Keep the original single-paint path when no usable fallback exists or when the
+        // text contains explicit line breaks (ThorVG handles those inside one Text node).
+        if (candidates.size() <= 1 || utf8.find('\n') != std::string::npos ||
+            utf8.find('\r') != std::string::npos)
+        {
+            addTextPaint(core, pos, size, utf8, primary, sd); return;
+        }
+
+        float cursorX = pos[0];
+        std::string runFont; size_t runStart = 0; float runAdvance = 0.0f;
+        size_t index = 0;
+        while (index < utf8.size())
+        {
+            uint32_t cp = 0; size_t next = index + 1;
+            decodeUtf8(utf8, index, cp, next);
+            if (next <= index) next = index + 1;
+
+            std::string font = selectGlyphFont(core, candidates, cp);
+            if (font != runFont)
+            {
+                if (!runFont.empty())
+                {
+                    addTextPaint(core, osg::Vec2f(cursorX, pos[1]), size,
+                                 utf8.substr(runStart, index - runStart), runFont, sd);
+                    cursorX += runAdvance;
+                }
+                runFont = font; runStart = index; runAdvance = 0.0f;
+            }
+            runAdvance += glyphAdvance(core, runFont, cp, size);
+            index = next;
+        }
+        if (!runFont.empty() && runStart < utf8.size())
+        {
+            addTextPaint(core, osg::Vec2f(cursorX, pos[1]), size,
+                         utf8.substr(runStart), runFont, sd);
+        }
     }
 
     static osg::Vec4 computeTextBBox(TvgCore* core, const std::string& utf8, float size,
@@ -589,6 +872,7 @@ bool Drawer2D::start(bool useCurrentPixels, int threads)
 
     core->width = w; core->height = h;
     core->buffer.clear(); core->usingImageData = false;
+    core->clipStack.clear();
 
     bool useImage = useCurrentPixels && getDataType() == GL_UNSIGNED_BYTE &&
                     getPixelFormat() == GL_RGBA && data() != NULL;
@@ -696,6 +980,7 @@ bool Drawer2D::finish()
             dirty(); rendered = true;
         }
 
+        core->clipStack.clear();
         delete core->canvas; core->canvas = NULL;
     }
     return rendered;
@@ -706,26 +991,142 @@ bool Drawer2D::loadFont(const std::string& name, const std::string& file)
     std::ifstream fin(file.c_str(), std::ios::in | std::ios::binary);
     if (!fin)
     { OSG_WARN << "[Drawer2D] Unable to read font file: " << file << std::endl; return false; }
-    return loadFont(name, fin);
-}
 
-bool Drawer2D::loadFont(const std::string& name, std::istream& fin)
-{
-    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
-    if (!core) return false;
+    std::string mime = "ttf";
+    std::string ext;
+    size_t dot = file.find_last_of('.');
+    if (dot != std::string::npos)
+    {
+        ext = file.substr(dot + 1);
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c) { return (char)std::tolower(c); });
+        if (ext == "otf") mime = "otf";
+    }
 
     std::string buffer((std::istreambuf_iterator<char>(fin)),
                        std::istreambuf_iterator<char>());
     if (buffer.empty())
-    { OSG_WARN << "[Drawer2D] Unable to read font stream: " << name << std::endl; return false; }
+    { OSG_WARN << "[Drawer2D] Unable to read font file: " << file << std::endl; return false; }
+    return loadFontData(name, buffer.data(), buffer.size(), mime);
+}
 
-    tvg::Result r = tvg::Text::load(name.c_str(), buffer.data(), (uint32_t)buffer.size(), "ttf", true);
+bool Drawer2D::loadFont(const std::string& name, std::istream& fin)
+{
+    std::string buffer((std::istreambuf_iterator<char>(fin)),
+                       std::istreambuf_iterator<char>());
+    if (buffer.empty())
+    { OSG_WARN << "[Drawer2D] Unable to read font stream: " << name << std::endl; return false; }
+    return loadFontData(name, buffer.data(), buffer.size(), "ttf");
+}
+
+bool Drawer2D::loadFontData(const std::string& name, const char* data, size_t size,
+                            const std::string& mimeType)
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    if (!core || name.empty() || !data || size == 0 || size > 0xFFFFFFFFu) return false;
+
+    std::string mime = mimeType.empty() ? "ttf" : mimeType;
+    tvg::Result r = tvg::Text::load(name.c_str(), data, (uint32_t)size, mime.c_str(), true);
     if (r != tvg::Result::Success)
     {
         OSG_WARN << "[Drawer2D] Unable to load font: " << name << " (result: " << (int)r << ")" << std::endl;
         return false;
     }
-    core->fonts[name] = true; return true;
+
+    bool isNew = (core->fonts.find(name) == core->fonts.end());
+    core->fonts[name] = true;
+    if (isNew) core->fontOrder.push_back(name);
+    if (core->defaultFont.empty()) core->defaultFont = name;
+    return true;
+}
+
+bool Drawer2D::hasFont(const std::string& name) const
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    return core && core->fonts.find(name) != core->fonts.end();
+}
+
+std::vector<std::string> Drawer2D::getFontNames() const
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    if (!core) return std::vector<std::string>();
+    return core->fontOrder;
+}
+
+bool Drawer2D::setDefaultFont(const std::string& name)
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    if (!core) return false;
+    if (name.empty()) { core->defaultFont.clear(); return true; }
+    if (core->fonts.find(name) == core->fonts.end()) return false;
+    core->defaultFont = name; return true;
+}
+
+std::string Drawer2D::getDefaultFont() const
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    return core ? core->defaultFont : std::string();
+}
+
+void Drawer2D::setFontFallbacks(const std::vector<std::string>& names)
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    if (!core) return;
+    core->fallbackFonts.clear();
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        const std::string& name = names[i];
+        if (name.empty()) continue;
+        if (std::find(core->fallbackFonts.begin(), core->fallbackFonts.end(), name)
+            == core->fallbackFonts.end())
+            core->fallbackFonts.push_back(name);
+    }
+}
+
+void Drawer2D::addFontFallback(const std::string& name)
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    if (!core || name.empty()) return;
+    if (std::find(core->fallbackFonts.begin(), core->fallbackFonts.end(), name)
+        == core->fallbackFonts.end())
+        core->fallbackFonts.push_back(name);
+}
+
+std::vector<std::string> Drawer2D::getFontFallbacks() const
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    return core ? core->fallbackFonts : std::vector<std::string>();
+}
+
+bool Drawer2D::getUtf8TextMetrics(const std::string& text, float size,
+                                  const std::string& font, TextMetrics* metrics)
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    if (!core || core->fonts.empty() || size <= 0.0f) return false;
+    std::string name = resolveFontName(core, font);
+    if (name.empty()) return false;
+
+    tvg::Text* t = tvg::Text::gen();
+    if (!t) return false;
+    if (!setupText(t, core, size, text, name)) { t->unref(); return false; }
+    tvg::TextMetrics tm;
+    bool ok = (t->metrics(tm) == tvg::Result::Success);
+    t->unref();
+    if (!ok) return false;
+    if (metrics)
+    {
+        metrics->ascent = tm.ascent; metrics->descent = tm.descent;
+        metrics->lineGap = tm.linegap; metrics->lineAdvance = tm.advance;
+    }
+    return true;
+}
+
+float Drawer2D::getUtf8TextAdvance(const std::string& text, float size,
+                                   const std::string& font)
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    if (!core || core->fonts.empty() || size <= 0.0f) return 0.0f;
+    return computeTextAdvance(core, text, size, font);
 }
 
 void Drawer2D::drawText(const osg::Vec2f pos, float size, const std::wstring& text,
@@ -735,7 +1136,7 @@ void Drawer2D::drawText(const osg::Vec2f pos, float size, const std::wstring& te
     if (!core || !core->canvas || !_drawing) return;
     if (core->fonts.empty())
     { OSG_WARN << "[Drawer2D] Unable to draw text without any font" << std::endl; return; }
-    addTextPaint(core, pos, size, wideToUtf8(text), fontName, sd);
+    addTextPaintFallback(core, pos, size, wideToUtf8(text), fontName, sd);
 }
 
 void Drawer2D::drawUtf8Text(const osg::Vec2f pos, float size, const std::string& text,
@@ -745,7 +1146,7 @@ void Drawer2D::drawUtf8Text(const osg::Vec2f pos, float size, const std::string&
     if (!core || !core->canvas || !_drawing) return;
     if (core->fonts.empty())
     { OSG_WARN << "[Drawer2D] Unable to draw text without any font" << std::endl; return; }
-    addTextPaint(core, pos, size, text, fontName, sd);
+    addTextPaintFallback(core, pos, size, text, fontName, sd);
 }
 
 osg::Vec4 Drawer2D::getTextBoundingBox(const std::wstring& text, float size, const std::string& fontName)
@@ -867,17 +1268,140 @@ void Drawer2D::drawPath(const std::vector<PathData>& path, const StyleData& sd)
     if (path.size() < 2)
     { OSG_WARN << "[Drawer2D] Too few points for drawing path" << std::endl; return; }
 
-    tvg::Shape* shape = tvg::Shape::gen();
-    for (size_t i = 0; i < path.size(); ++i)
-    {
-        const PathData& pd = path[i];
-        if (pd.isCubic)
-            shape->cubicTo(pd.control0[0], pd.control0[1], pd.control1[0], pd.control1[1],
-                           pd.pos[0], pd.pos[1]);
-        else if (pd.isMoving) shape->moveTo(pd.pos[0], pd.pos[1]);
-        else shape->lineTo(pd.pos[0], pd.pos[1]);
-    }
+    tvg::Shape* shape = buildPathShape(path);
+    if (!shape)
+    { OSG_WARN << "[Drawer2D] Failed to build path shape" << std::endl; return; }
     finishShape(core, shape, sd, sd.filled);
+}
+
+bool Drawer2D::pushClipRect(const osg::Vec4f& rect)
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    if (!core || !core->canvas || !_drawing) return false;
+    if (core->clipStack.size() >= 64)
+    { OSG_WARN << "[Drawer2D] Too many nested clips" << std::endl; return false; }
+    if (rect[2] <= 0.0f || rect[3] <= 0.0f)
+    { OSG_WARN << "[Drawer2D] Invalid clip rectangle" << std::endl; return false; }
+
+    tvg::Shape* clipper = tvg::Shape::gen();
+    if (!clipper) return false;
+    clipper->appendRect(rect[0], rect[1], rect[2], rect[3]);
+    clipper->transform(toTvgMatrix(core->transform));
+
+    tvg::Scene* scene = tvg::Scene::gen();
+    if (!scene || scene->clip(clipper) != tvg::Result::Success)
+    {
+        OSG_WARN << "[Drawer2D] Failed to create clip scene" << std::endl;
+        if (scene) scene->unref();
+        clipper->unref(); return false;
+    }
+    scene->blend(tvg::BlendMethod::Normal);
+    if (!addPaintToTarget(core, scene))
+    { scene->unref(); return false; }
+    core->clipStack.push_back(scene);
+    return true;
+}
+
+bool Drawer2D::pushClipPath(const std::vector<PathData>& path, bool evenOdd)
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    if (!core || !core->canvas || !_drawing) return false;
+    if (core->clipStack.size() >= 64)
+    { OSG_WARN << "[Drawer2D] Too many nested clips" << std::endl; return false; }
+    if (path.size() < 2) return false;
+
+    tvg::Shape* clipper = buildPathShape(path);
+    if (!clipper) return false;
+    clipper->fillRule(evenOdd ? tvg::FillRule::EvenOdd : tvg::FillRule::NonZero);
+    clipper->transform(toTvgMatrix(core->transform));
+
+    tvg::Scene* scene = tvg::Scene::gen();
+    if (!scene || scene->clip(clipper) != tvg::Result::Success)
+    {
+        OSG_WARN << "[Drawer2D] Failed to create clip scene" << std::endl;
+        if (scene) scene->unref();
+        clipper->unref(); return false;
+    }
+    scene->blend(tvg::BlendMethod::Normal);
+    if (!addPaintToTarget(core, scene))
+    { scene->unref(); return false; }
+    core->clipStack.push_back(scene);
+    return true;
+}
+
+void Drawer2D::popClip()
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    if (!core || !core->canvas || !_drawing) return;
+    if (core->clipStack.empty())
+    { OSG_WARN << "[Drawer2D] Pop clip without matching push" << std::endl; return; }
+    core->clipStack.pop_back();
+}
+
+int Drawer2D::getClipDepth() const
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    return core ? (int)core->clipStack.size() : 0;
+}
+
+bool Drawer2D::drawImage(const osg::Image* image, const osg::Vec4f& rect,
+                         const osg::Vec4f& uvRect, float opacity)
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    if (!core || !core->canvas || !_drawing) return false;
+    if (!image || rect[2] <= 0.0f || rect[3] <= 0.0f || opacity <= 0.0f) return false;
+
+    std::vector<uint32_t> pixels; int cw = 0, ch = 0;
+    if (!getImageRGBATopDown(image, uvRect, pixels, cw, ch)) return false;
+
+    tvg::Picture* picture = tvg::Picture::gen();
+    if (!picture) return false;
+    if (picture->load(&pixels[0], (uint32_t)cw, (uint32_t)ch,
+                      tvg::ColorSpace::ABGR8888S, true) != tvg::Result::Success)
+    {
+        OSG_WARN << "[Drawer2D] Failed to create picture for drawImage" << std::endl;
+        picture->unref(); return false;
+    }
+
+    picture->size((float)cw, (float)ch);
+    osg::Matrix3 local = multiply3(scale3(rect[2] / (float)cw, rect[3] / (float)ch),
+                                   translate3(rect[0], rect[1]));
+    picture->transform(toTvgMatrix(multiply3(local, core->transform)));
+    if (opacity < 1.0f) picture->opacity(colorByte(opacity));
+    addPaint(core, picture);
+    return true;
+}
+
+bool Drawer2D::drawSvg(const std::string& svgData, const osg::Vec4f& rect, float opacity)
+{
+    TvgCore* core = static_cast<TvgCore*>(_tvgData.get());
+    if (!core || !core->canvas || !_drawing) return false;
+    if (svgData.empty() || opacity <= 0.0f || svgData.size() > 0xFFFFFFFFu) return false;
+
+    tvg::Picture* picture = tvg::Picture::gen();
+    if (!picture) return false;
+    if (picture->load(svgData.data(), (uint32_t)svgData.size(), "svg", NULL, true)
+        != tvg::Result::Success)
+    {
+        OSG_WARN << "[Drawer2D] Failed to load SVG data" << std::endl;
+        picture->unref(); return false;
+    }
+
+    float iw = 0.0f, ih = 0.0f;
+    if (picture->size(&iw, &ih) != tvg::Result::Success || iw <= 0.0f || ih <= 0.0f)
+    {
+        OSG_WARN << "[Drawer2D] Invalid SVG intrinsic size" << std::endl;
+        picture->unref(); return false;
+    }
+    float dw = rect[2] > 0.0f ? rect[2] : iw;
+    float dh = rect[3] > 0.0f ? rect[3] : ih;
+    if (dw <= 0.0f || dh <= 0.0f) { picture->unref(); return false; }
+
+    osg::Matrix3 local = multiply3(scale3(dw / iw, dh / ih), translate3(rect[0], rect[1]));
+    picture->transform(toTvgMatrix(multiply3(local, core->transform)));
+    if (opacity < 1.0f) picture->opacity(colorByte(opacity));
+    addPaint(core, picture);
+    return true;
 }
 
 void Drawer2D::setStrokeOption(StrokeOption opt, double v)
@@ -964,6 +1488,7 @@ void Drawer2D::clear(const osg::Vec4f& r)
     if (!core || !core->canvas || !_drawing) return;
 
     // The previous backend's clear erased what was already drawn; drop the pending ThorVG paints.
+    core->clipStack.clear();
     core->canvas->remove();
     uint32_t* target = core->usingImageData ? reinterpret_cast<uint32_t*>(data())
                                             : core->buffer.data();

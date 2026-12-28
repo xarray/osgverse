@@ -36,6 +36,7 @@ public:
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_mbtiles"));
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_pmtiles"));
         regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_ros"));
+        regObject->loadLibrary(regObject->createLibraryNameForExtension("verse_iot"));
 #endif
         osgVerse::updateOsgBinaryWrappers();
     }

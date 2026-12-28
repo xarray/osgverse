@@ -2629,6 +2629,84 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
   仓库的 `tests/fixtures/golden/lz4-chunks.mcap`（真实 lz4 chunk）与 `public/sample-bags/tour.mcap`
   （17MB zstd chunk，20 topics，`/camera/image_raw` 解码为 480x360）验证 MCAP 路径。
 
+## Drawer2D 最小接口与字体管理（2026-12-28）
+
+- 为后续文档/PDF/DOCX 渲染补齐 `pipeline/Drawer2D.h/.cpp` 基础能力，其他文档插件工作暂缓：
+  - 裁剪栈：`pushClipRect` / `pushClipPath(path, evenOdd)` / `popClip` / `getClipDepth`。
+    实现上每次 push 创建一个带 ThorVG `Shape` clipper 的 `Scene`，后续 paint 自动加入当前
+    clip scene 形成嵌套；clipper 在 push 时记录当前 `transform`；`start`/`finish`/`clear`
+    都会清空裁剪栈，最多嵌套 64 层。
+  - 显式图片与 SVG：`drawImage(image, rect, uvRect, opacity)`、
+    `drawSvg(svgData, rect, opacity)`。`drawImage` 支持归一化左上角 `uvRect` 裁剪，并按
+    `osg::Image::getOrigin()`（`TOP_LEFT`/`BOTTOM_LEFT`）处理行序，内部转为 RGBA 顶行序后
+    交给 ThorVG raw loader；`drawSvg` 使用已内嵌的 ThorVG SVG loader，默认不解析外部资源。
+    同时修正 `StyleData` 图片填充在 `TOP_LEFT` 图像上的 Y 翻转。
+  - 字体管理：新增 `loadFontData`、`hasFont`、`getFontNames`、`setDefaultFont`/
+    `getDefaultFont`、`setFontFallbacks`/`addFontFallback`/`getFontFallbacks`、
+    `getUtf8TextMetrics`、`getUtf8TextAdvance`。策略为：首个加载字体成为默认字体（可覆盖），
+    请求字体不存在时回退到默认/首个字体；配置 fallback 列表后，绘制时按 UTF-8 codepoint
+    检测主字体 glyph 覆盖（ThorVG `Text::metrics`，按字体+codepoint 缓存于 `TvgCore`），
+    对缺失字符切分字体 run，用缓存 glyph advance 推进光标分 run 绘制；无换行且仅主字体
+    可覆盖时仍走原有单 Text paint 路径。注意跨字体切换不做复杂 shaping/kerning，含显式
+    换行的文本也沿用单 paint 路径；ThorVG 字体全局按名称缓存，暂不提供单独卸载。
+  - `getUtf8TextMetrics` / `getUtf8TextAdvance` 不要求处于 `start()/finish()` 绘制期间，
+    仅要求目标字体已在本 Drawer2D 中加载，便于后续排版阶段预先量测。
+- 验证：临时 C++ 测试验证了矩形/路径嵌套裁剪、变换后裁剪、`clear` 重置裁剪栈、SVG 绘制、
+  `TOP_LEFT`/`BOTTOM_LEFT` 图像及 `uvRect` 裁剪绘制，以及 DejaVuSans + LXGWFasmartGothic
+  的主字体/默认字体/fallback 查询、metrics、advance 和混合文本绘制；重新编译
+  `osgVersePipeline` 通过。
+
+## WebAuxiliary MQTT 封装（2026-12-28）
+
+- 在 `readerwriter/Utilities.h/.cpp` 的 `WebAuxiliary` 中基于 libhv 已编入的
+  `mqtt_client.c`/`mqtt_protocol.c` 增加 MQTT 3.1.1 客户端封装（不新增库/目标）：
+  - `MqttOptions`（clientId、username/password、TLS 的 `caFile/certFile/keyFile` 与
+    `useSsl/verifyPeer`、keepalive、connectTimeout、重连 min/max delay、cleanSession、
+    will topic/payload/qos/retain）与 `MqttMessage`（topic、payload、qos、retain）。
+  - `mqttClient(host, port, options, cb)`：自建 `hloop_t`（`hloop_new(0)`，不自动释放）并在后台
+    线程运行 `mqtt_client_run`，返回 `osg::Referenced*`；回调在 MQTT I/O 线程触发，
+    `MQTT_CONNECTED` / `MQTT_UNCONNECTED` / `MQTT_RECEIVED` 对应连接状态与消息。
+  - `mqttPublish` / `mqttSubscribe` / `mqttUnsubscribe` / `mqttConnected`。订阅记录在客户端
+    实例中，`CONNACK` 时自动重放（重连后无需手动重新订阅）；未连接时调用 `mqttSubscribe`
+    返回负值但订阅仍会被记录并在连上后生效。
+  - 析构时向 loop post 一个调用 `hloop_stop` 的事件再 join 线程、释放 client 和 loop，
+    保证 loop 尚未开始运行或已运行时都能退出。
+- 验证：临时 Python MQTT broker + C++ 测试验证了连接、订阅、QoS 1 发布与回显、broker 断开后
+  自动重连并恢复订阅、取消订阅后不再收到消息，以及客户端销毁在毫秒级返回；重新编译
+  `osgVerseReaderWriter` 通过。
+
+## IoT Point 抽象与 Modbus 插件（osgdb_iot，2026-12-28）
+
+- 核心 Point 抽象位于 `readerwriter/IotPoint.h/.cpp`（编入 `osgVerseReaderWriter`）：
+  - `IotPointValue`（bool/int16..uint64/float/double/string + quality/timestamp，含类型解析与转换）；
+  - `IotPointDescriptor`（id/name/address/type/scale/offset/access/attributes）；
+  - `parseIotPointUrl`（scheme/host/port/path/query，如 `modbus-tcp://host:502?unit=1`）；
+  - `IotPointConfig` + `loadIotPointConfig`/`loadIotPointConfigString`（`.iot` JSON）与
+    `IotPointConfigObject`（osg::Object 包装，供 osgDB 返回）；
+  - `IotPointDataSource` 抽象（connect/disconnect/isConnected/readPoint/writePoint + 批量默认实现）；
+  - `IotPointDriverRegistry` 全局驱动注册表（scheme → factory；URL query 与显式 options 合并，显式优先）。
+- 新插件 `plugins/osgdb_iot`（目标 `osgdb_verse_iot`，文件 `ModbusDataSource.h/.cpp`、
+  `ReaderWriterIOT.cpp`）：
+  - 加载插件时向 registry 注册 `modbus-tcp` 与 `modbus-rtu`；
+  - Modbus TCP（libhv `ConnectTimeout` 同步 socket + MBAP）与 Modbus RTU（POSIX termios 串口 +
+    CRC16；Windows 本版返回不支持）；
+  - 地址写法 `coil:12`/`discrete:12`/`input:12`/`holding:12`（别名 co/di/ir/hr 或 0/1/3/4，
+    或纯数字配合 `attributes.area`）；
+  - 类型：bool（线圈/离散位或保持/输入寄存器非零）、int16/uint16（1 寄存器）、
+    int32/uint32/float（2）、int64/uint64/double（4）、string（`attributes.count` 个寄存器）；
+  - `byteOrder`（ABCD/BADC/CDAB/DCBA）、`scale/offset`、点属性 `unit` 可覆盖连接 unit；
+    写支持 FC5/FC6/FC16，只读区与异常响应返回错误（exception + code），失败自动重连并按
+    `retries` 重试；
+  - `osgDB::readObjectFile("site.iot")` 返回 `IotPointConfigObject`（JSON 含 url/options/points，
+    points 顶层 `byteOrder`/`unit`/`count`/`area` 键也写入 attributes）；
+  - 接线：`plugins/CMakeLists.txt` 加 `osgdb_iot`；`pipeline/Utilities.cpp` 预加载 `verse_iot`
+    并加 `iot -> verse_iot` 扩展别名；`pipeline/Utilities.h` 静态插件列表加入
+    `USE_OSGPLUGIN(verse_iot)`；`plugins/osgdb_verse/ReaderWriterVerse.cpp` 预加载 `verse_iot`。
+- 验证：临时 Python 服务（Modbus TCP server + PTY 虚拟串口 RTU slave）与 C++ 测试验证了
+  URL/类型/配置解析、插件加载与驱动注册、osgDB 读取 `.iot`、TCP/RTU 的 FC1/2/3/4/5/6/16
+  读写、字节序（CDAB/BADC/DCBA）、缩放、字符串、异常响应、只读区写拒绝、未知 scheme 拒绝；
+  `osgVerseReaderWriter`、`osgdb_verse_iot`、`osgdb_verse`、`osgVersePipeline` 编译通过。
+
 ## Contributing
 
 When contributing:

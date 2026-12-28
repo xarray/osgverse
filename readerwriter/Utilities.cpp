@@ -7,6 +7,7 @@
 #include "3rdparty/libhv/all/UdpClient.h"
 #include "3rdparty/libhv/all/UdpServer.h"
 #include "3rdparty/libhv/all/hasync.h"
+#include "3rdparty/libhv/all/mqtt_client.h"
 #include "3rdparty/mio.hpp"
 
 #include <osg/io_utils>
@@ -31,7 +32,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <mutex>
+#include <thread>
+#include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -766,6 +770,80 @@ namespace
             }
         }
     };
+
+    static void mqttStopLoopEvent(hevent_t* ev)
+    {
+        if (ev->loop) hloop_stop(ev->loop);
+    }
+
+    struct MqttClientInstance : public osg::Referenced
+    {
+        mqtt_client_t* client;
+        hloop_t* loop;
+        WebAuxiliary::MqttCallback callback;
+        std::map<std::string, int> subscriptions;
+        std::mutex subscriptionMutex;
+        std::string willTopic, willPayload;  // must outlive mqtt_client_t::will pointers
+        std::thread loopThread;
+
+        MqttClientInstance() : client(NULL), loop(NULL) {}
+        virtual ~MqttClientInstance()
+        {
+            if (client)
+            {
+                // Posting an event works whether the loop is already running or not yet started
+                if (loop)
+                {
+                    hevent_t ev; memset(&ev, 0, sizeof(ev));
+                    ev.cb = mqttStopLoopEvent;
+                    hloop_post_event(loop, &ev);
+                }
+                if (loopThread.joinable()) loopThread.join();
+                mqtt_client_free(client);
+                client = NULL;
+            }
+            if (loop) { hloop_free(&loop); loop = NULL; }
+        }
+    };
+
+    static void mqttClientCallback(mqtt_client_t* cli, int type)
+    {
+        MqttClientInstance* instance = (MqttClientInstance*)mqtt_client_get_userdata(cli);
+        if (!instance) return;
+
+        WebAuxiliary::MqttMessage message;
+        WebAuxiliary::MqttState state = WebAuxiliary::MQTT_UNCONNECTED;
+        if (type == MQTT_TYPE_CONNACK)
+        {
+            std::vector<std::pair<std::string, int> > subs;
+            {
+                std::lock_guard<std::mutex> lock(instance->subscriptionMutex);
+                for (std::map<std::string, int>::const_iterator it = instance->subscriptions.begin();
+                     it != instance->subscriptions.end(); ++it)
+                    subs.push_back(*it);
+            }
+            for (size_t i = 0; i < subs.size(); ++i)
+                mqtt_client_subscribe(cli, subs[i].first.c_str(), subs[i].second);
+            state = WebAuxiliary::MQTT_CONNECTED;
+        }
+        else if (type == MQTT_TYPE_PUBLISH)
+        {
+            if (cli->message.topic && cli->message.topic_len > 0)
+                message.topic.assign(cli->message.topic, cli->message.topic_len);
+            if (cli->message.payload && cli->message.payload_len > 0)
+                message.payload.assign(cli->message.payload, cli->message.payload_len);
+            message.qos = (int)cli->message.qos;
+            message.retain = (cli->head.retain != 0);
+            state = WebAuxiliary::MQTT_RECEIVED;
+        }
+        else if (type == MQTT_TYPE_DISCONNECT)
+            state = WebAuxiliary::MQTT_UNCONNECTED;
+        else
+            return;
+
+        if (instance->callback != NULL)
+            instance->callback(message.topic, state, message);
+    }
 }
 
 std::string WebAuxiliary::encodeBase64(const std::vector<unsigned char>& buffer)
@@ -1299,6 +1377,118 @@ int WebAuxiliary::socketWriter(osg::Referenced* socket, const std::string& targe
         return instance->wsClient.send((char*)data.data(), data.size(), WS_OPCODE_BINARY);
     }
     return -1;
+}
+
+WebAuxiliary::MqttOptions::MqttOptions()
+{
+    useSsl = false; verifyPeer = false; cleanSession = true; willRetain = false;
+    willQos = 0; keepalive = 60; connectTimeout = 5000;
+    reconnectMinDelay = 1000; reconnectMaxDelay = 30000;
+}
+
+osg::Referenced* WebAuxiliary::mqttClient(const std::string& host, int port, const MqttOptions& options,
+                                          MqttCallback cb)
+{
+    osg::ref_ptr<MqttClientInstance> instance = new MqttClientInstance();
+    instance->callback = cb;
+    instance->willTopic = options.willTopic;
+    instance->willPayload = options.willPayload;
+
+    instance->loop = hloop_new(0);
+    if (!instance->loop) { OSG_WARN << "[WebAuxiliary] Failed to create MQTT loop\n"; return NULL; }
+    instance->client = mqtt_client_new(instance->loop);
+    if (!instance->client) { OSG_WARN << "[WebAuxiliary] Failed to create MQTT client\n"; return NULL; }
+
+    mqtt_client_t* cli = instance->client;
+    mqtt_client_set_userdata(cli, instance.get());
+    mqtt_client_set_callback(cli, mqttClientCallback);
+    if (!options.clientId.empty()) mqtt_client_set_id(cli, options.clientId.c_str());
+    if (!options.username.empty() || !options.password.empty())
+        mqtt_client_set_auth(cli, options.username.c_str(), options.password.c_str());
+    if (!instance->willTopic.empty())
+    {
+        mqtt_message_t will; memset(&will, 0, sizeof(will));
+        will.topic = instance->willTopic.c_str(); will.topic_len = instance->willTopic.size();
+        will.payload = instance->willPayload.c_str(); will.payload_len = instance->willPayload.size();
+        will.qos = (unsigned char)(options.willQos & 3);
+        will.retain = options.willRetain ? 1 : 0;
+        mqtt_client_set_will(cli, &will);
+    }
+
+    cli->keepalive = (unsigned short)(options.keepalive > 0 ? options.keepalive : 60);
+    cli->protocol_version = MQTT_PROTOCOL_V311;
+    cli->clean_session = options.cleanSession ? 1 : 0;
+    mqtt_client_set_connect_timeout(cli, options.connectTimeout > 0 ? options.connectTimeout : 5000);
+
+    reconn_setting_t reconn; reconn_setting_init(&reconn);
+    reconn.min_delay = options.reconnectMinDelay > 0 ? options.reconnectMinDelay : 1000;
+    reconn.max_delay = options.reconnectMaxDelay > 0 ? options.reconnectMaxDelay : 30000;
+    reconn.delay_policy = 2;
+    mqtt_client_set_reconnect(cli, &reconn);
+
+    if (options.useSsl)
+    {
+        hssl_ctx_opt_t sslOpt; memset(&sslOpt, 0, sizeof(sslOpt));
+        sslOpt.crt_file = options.certFile.empty() ? NULL : options.certFile.c_str();
+        sslOpt.key_file = options.keyFile.empty() ? NULL : options.keyFile.c_str();
+        sslOpt.ca_file = options.caFile.empty() ? NULL : options.caFile.c_str();
+        sslOpt.verify_peer = options.verifyPeer ? 1 : 0;
+        if (mqtt_client_new_ssl_ctx(cli, &sslOpt) != 0)
+            OSG_WARN << "[WebAuxiliary] Failed to initialize MQTT SSL context\n";
+    }
+
+    if (mqtt_client_connect(cli, host.c_str(), port, options.useSsl ? 1 : 0) != 0)
+    {
+        OSG_WARN << "[WebAuxiliary] Failed to connect MQTT broker: " << host << ":" << port << "\n";
+        return NULL;
+    }
+
+    MqttClientInstance* ptr = instance.get();
+    ptr->loopThread = std::thread([ptr]() { mqtt_client_run(ptr->client); });
+    for (int i = 0; i < 1000 && hloop_status(ptr->loop) != HLOOP_STATUS_RUNNING; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return instance.release();
+}
+
+int WebAuxiliary::mqttPublish(osg::Referenced* client, const std::string& topic, const std::string& payload,
+                              int qos, bool retain)
+{
+    MqttClientInstance* instance = dynamic_cast<MqttClientInstance*>(client);
+    if (!instance || !instance->client || topic.empty()) return -1;
+    mqtt_message_t msg; memset(&msg, 0, sizeof(msg));
+    msg.topic = topic.c_str(); msg.topic_len = topic.size();
+    msg.payload = payload.c_str(); msg.payload_len = payload.size();
+    msg.qos = (unsigned char)(qos & 3);
+    msg.retain = retain ? 1 : 0;
+    return mqtt_client_publish(instance->client, &msg);
+}
+
+int WebAuxiliary::mqttSubscribe(osg::Referenced* client, const std::string& topic, int qos)
+{
+    MqttClientInstance* instance = dynamic_cast<MqttClientInstance*>(client);
+    if (!instance || !instance->client || topic.empty()) return -1;
+    {
+        std::lock_guard<std::mutex> lock(instance->subscriptionMutex);
+        instance->subscriptions[topic] = qos;
+    }
+    return mqtt_client_subscribe(instance->client, topic.c_str(), qos);
+}
+
+int WebAuxiliary::mqttUnsubscribe(osg::Referenced* client, const std::string& topic)
+{
+    MqttClientInstance* instance = dynamic_cast<MqttClientInstance*>(client);
+    if (!instance || !instance->client || topic.empty()) return -1;
+    {
+        std::lock_guard<std::mutex> lock(instance->subscriptionMutex);
+        instance->subscriptions.erase(topic);
+    }
+    return mqtt_client_unsubscribe(instance->client, topic.c_str());
+}
+
+bool WebAuxiliary::mqttConnected(osg::Referenced* client)
+{
+    MqttClientInstance* instance = dynamic_cast<MqttClientInstance*>(client);
+    return instance && instance->client && mqtt_client_is_connected(instance->client);
 }
 
 /// MultiModelClient ///
