@@ -18,11 +18,11 @@ osgVerse, a complete 3D engine solution based on OpenSceneGraph.
 | NeoKylin v7      | GCC 8.5 (built manually)     | :heavy_check_mark: | Must disable VERSE_USE_GLIBCXX11_ABI |
 | UOS v20          | GCC 8.3 (or later)           | :heavy_check_mark: |       |
 | Mac OS X >14.4   | XCode                        | :heavy_check_mark: | Use Googla Angle to switch to Metal |
-| Android          | Android SDK 32 & NDK 27d     | :heavy_check_mark: | (TODO) Need to compile an example app |
+| Android          | Android SDK 32 & NDK 27d     | :heavy_check_mark: | APK demo in `android/` folder |
 | OpenHarmony      | HarmonyCmd-26.0 (or later)   | :heavy_check_mark: | HAP demo in `harmony/`, see HarmonyOS section below |
-| IOS              |                              | :soon:             |       |
+| IOS              |                              | :heavy_check_mark: | (TODO) Need a demo |
 | WebAssmebly      | Emscripten 3.1.64 (or later) | :heavy_check_mark: | Supports GLES2 (WebGL1) and GLES3 (WebGL2) |
-| WebGPU           | Emscripten 5.0.0 (or later) | :heavy_check_mark: | Supports GLES3 (need gles-on-webgpu) |
+| WebGPU           | Emscripten 5.0.0 (or later) | :heavy_check_mark: | Supports GLES3 (with gles-on-webgpu) |
 
 #### Main Features (ongoing to v1.0)
 - [x] Supports from OSG 3.1.1 to the latest version, and GLSL 1.2 to 4.6, so to work with most hardware in the world.
@@ -66,7 +66,7 @@ osgVerse, a complete 3D engine solution based on OpenSceneGraph.
 
 #### Dependencies
 1. Please use CMake 3.0 or higher version. (https://cmake.org/download/)
-2. Please use a C++ compiler supporting C++ 14 at least.
+2. Please use a C++ compiler supporting C++ 14 at least (C++ 17 is recommended).
 3. OpenSceneGraph is always required for building osgVerse. (https://github.com/openscenegraph/OpenSceneGraph) Current project mainly depends on OSG 3.7.0, but can compile on OSG 3.1.1 or later versions.
 4. Important (but optional) dependencies:
   - 4.1 SDL2 (https://github.com/libsdl-org/SDL): for windowing system supports on Android, IOS and WebAssembly builds.
@@ -109,7 +109,7 @@ Our project is already tested on graphics cards listed as below:
 | AMD Radeon (TM) Graphics  | 4.6 / GLSL 4.6 | :heavy_check_mark: | < 15fps     | |
 | Intel UHD Graphics        | 4.6 / GLSL 4.6 | :heavy_check_mark: | ~= 30fps    | |
 | MooreThreads X300         | 4.3 / GLSL 4.3 | :heavy_check_mark: | 60fps       | Need VERSE_USE_MTT_DRIVER (automatically enabled with MUSA) |
-| MooreThreads S80/S1000    | 4.1 / GLSL 4.1 | :heavy_check_mark: | ~= 30fps    | Need VERSE_USE_MTT_DRIVER (automatically enabled with MUSA) |
+| MooreThreads S80/S1000    | 4.6 / GLSL 4.6 | :heavy_check_mark: | ~= 30fps    | Need VERSE_USE_MTT_DRIVER (automatically enabled with MUSA) |
 | LISUAN 7G100              | 4.6 / GLSL 4.6 | :heavy_check_mark: | ~= 45fps    | |
 | XiangDiXian FUXI R2900E   | 4.6 / GLSL 4.6 | :heavy_plus_sign:  | 60fps       | PCF Shadow failed (VSM/ESM OK) |
 | Phytium D3000M (FTG340)   | GLES 3.2       | :heavy_plus_sign:  | < 10fps     | GLES only; PCF Shadow failed (VSM/ESM OK) |
@@ -161,48 +161,105 @@ separate library) and is only compiled when `VERSE_WITH_VKSPLAT` is enabled; the
 10. TBD...
 
 #### Examples and Tests
-1. osgVerse_Test_Plugins: a quick utility to show dependencies of a plugin library. (TBD: show depended and missing dlls)
-2. osgVerse_Test_Pipeline: an example program for simple cases and compatiblity tests of osgVerse pipeline.
-3. osgVerse_Test_Report_Graph: a quick utility to show scene graph information in details.
-4. osgVerse_Test_Shader_Library: an example to make use of the shader library with OSG programs.
-5. osgVerse_Test_Shadow: an example for shadow algorithm debugging and optimizing.
-6. osgVerse_Test_Forward_Pbr: an example demostrating PBR rendering in single forwarded pass.
-7. osgVerse_Test_ImGui: an example demostrating the use of IMGUI in osg scene. (TBD: multi-view IMGUI usage)
-8. osgVerse_Test_Media_Stream: an example for media streaming / pixel streaming, including server and pusher implementation. (TBD: switch puller/player)
-9. osgVerse_Test_Pbr_Prerequisite: a quick utility to pre-compute global PBR textures and save them to IBL osgb files.
-10. osgVerse_Test_Paging_Lod: a quick utility for paged LOD file combination, optimization and transferring to levelDB.
-11. osgVerse_Test_Point_Cloud: an example for point cloud viewing and manipulating. (TBD: eye-dome rendering)
-12. osgVerse_Test_Player_Animation: character animation loading/playing example with Mixamo clips and HUD controls.
-13. osgVerse_Test_Symbols: an example for drawing with ThorVG and displaying massive symbols with icons and texts.
-14. osgVerse_Test_Tween_Animation: an example for tween animations, like path and data-driven animations. (TBD: time-out events)
-15. osgVerse_Test_Polygon2D: an eample of 2D polygon operations. (TBD: labeling, spline usage, loading MVT)
-16. osgVerse_Test_Mesh_Process: an example of 3D mesh operations. (TBD: labeling, topology, NURBS, common shapes)
-17. osgVerse_Test_Navigation: an example of navmesh based navigation. (TBD: simple UI)
-18. osgVerse_Test_Physics_Basic: a physics world example supporting rigid bodies & kinematics, can switch between default Box3D and Bullet3.
-19. osgVerse_Test_Particle_U3D: a Unity-like particle system example. (TBD: better fire/explosion example)
-20. osgVerse_Test_Particle_Effekseer: another particle system example with Effekseer. (TBD: Effekseer scripting)
-21. osgVerse_Test_Scripting: an example for scripting implementation based on OSGB serialization format.
-22. osgVerse_Test_Video: an example for video demuxing, decoding and playing with multiple plugins.
-23. osgVerse_Test_Gaussian_Training: an example which trains 3DGS from a COLMAP dataset with Vulkan compute, then renders the result with the OpenGL 3DGS path. (requires Vulkan)
+All examples and tests live in `tests/`: windowed demos are `tests/*_example.cpp` (`NEW_EXAMPLE`), regression/utility checks are `tests/misc/*_test.cpp` (`NEW_TEST`), and legacy tests are under `tests/deprecated/`. Most windowed examples support the common `--agent*` options (e.g. `--agent --agent-frames 20 --agent-output shot`) for scripted rendering and screenshot capture.
 
-##### Tests for specified goals
-1. osgVerse_Test_Compressing: a test for KTX texture compression (DXT / ETC) and Draco geometry compressing.
-2. osgVerse_Test_Thread: a test for using the Marl thread task scheduler along with osgViewer.
-3. osgVerse_Test_Volume_Rendering: a test for different methods to implement volume rendering.
-4. osgVerse_Test_Instance_Param: a test of comparing texture LUT and vertex-attrib divisor usages.
-5. osgVerse_Test_Auto_LOD: a test of GeometryMerger usage: combination / indirect / octree.
-6. osgVerse_Test_Sky_Box: a test of changable skybox and atmospheric scattering.
-7. osgVerse_Test_Restful_Server: a test for restful HTTP API, which is based on libhv.
-8. Deprecated tests:
-  - osgVerse_Test_FastRtt: a quick test for using newly-introduced RTT draw callback.
-  - osgVerse_Test_Obb_KDop: a quick test for creating a model's obb/kdop bounding volume.
-  - osgVerse_Test_CubeRtt: a quick test for render-to-cubemap (6 faces) demonstaration.
-  - osgVerse_Test_Mesh_Boolean: a quick test of mesh cutting with self-defined method.
-  - osgVerse_Test_Auto_Imposter: a quick test to change models to crossed billboards
-  - osgVerse_Test_Texture_Mapping: a test for GLSL texture tri-mapping implementation.
-  - osgVerse_Test_Indirect_Draw: a demo program to demonstrate how to use indirect drawing of OpenGL 4.x.
-  - osgVerse_Test_Tesselation: a demo program to demonstrate how to use tessellation shaders of OpenGL 4.x.
-  - osgVerse_Test_MultiView_Shader: a test for using geometry shader to implement multi-view rendering.
+##### Examples (`tests/*_example.cpp`)
+- Rendering, shadows and post-processing:
+  - `osgVerse_Test_Pipeline`: basic pipeline usage and GL profile/platform compatibility test.
+  - `osgVerse_Test_Forward_Pbr`: forward PBR rendering pass example, with optional NIS upscaling and OpenXR.
+  - `osgVerse_Test_Shadow`: shadow algorithm (VSM/ESM/EVSM/PCF) debugging and optimization example.
+  - `osgVerse_Test_Virtual_Shadow`: virtual shadow map page/atlas test (desktop GL only; needs `Texture2DArray`/`glGetTexImage`).
+  - `osgVerse_Test_Many_Lights`: clustered many-light rendering demo with optional SSAO/SSGI/Bloom.
+  - `osgVerse_Test_Decal`: screen-space decal / overlay module example.
+  - `osgVerse_Test_Cloud_Rendering`: volumetric cloud rendering example.
+  - `osgVerse_Test_PathTrace`: progressive GPU path tracing pipeline example (needs GL 3.3+ with texture buffers; not supported on GLES).
+  - `osgVerse_Test_Perf_Profile`: per-model GPU/counter/resource profiling example with HUD.
+  - `osgVerse_Test_Shader_Library`: shader library loading and platform testing example.
+  - `osgVerse_Test_Earth`: lightweight Earth creation with atmosphere, ocean, clouds and vector tiles.
+  - `osgVerse_Test_OGC`: OGC web service example/smoke test (WMS, WMTS and OGC API).
+  - `osgVerse_Test_Report_Graph`: scene graph structure printer utility.
+  - `osgVerse_Test_Plugins`: plugin dependency / extension lookup utility (`<extension_name or lib_name>`).
+  - `osgVerse_Test_CSG_Node`: OpenCSG (SCS) based CSG node example.
+  - `osgVerse_Test_ImGui`: IMGUI-based UI example.
+  - `osgVerse_Test_MCP_Server`: MCP server support example (window plus local service port).
+- Geometry, modeling and 3D Gaussian Splatting:
+  - `osgVerse_Test_3DGS`: 3D Gaussian Splatting viewer, simplification and FPS benchmark.
+  - `osgVerse_Test_Gaussian_Training`: trains 3DGS from COLMAP data with VkSplat/Vulkan compute, then renders it with the OpenGL 3DGS path. Requires Vulkan and the `helpers/vksplat` submodule.
+  - `osgVerse_Test_Fragments_Instancing`: forward-only Fragments instancing benchmark/capture harness (needs `osgdb_verse_bim` and a `.frag` model).
+  - `osgVerse_Test_Mesh_Process`: 3D mesh processing and simplification example.
+  - `osgVerse_Test_Pbr_Prerequisite`: pre-computes global PBR textures and saves them to IBL OSGB files.
+  - `osgVerse_Test_Paging_Lod`: paged LOD dataset toolset (create, Gaussian/vector tiling, verify, adjacency and topology optimization).
+  - `osgVerse_Test_Point_Cloud`: point cloud viewing and picking example.
+  - `osgVerse_Test_Polygon2D`: 2D polygon operations example.
+  - `osgVerse_Test_Particle_U3D`: Unity-like particle system example.
+  - `osgVerse_Test_Particle_Cloud`: converts mesh/data to particle effects example.
+  - `osgVerse_Test_Symbols`: ThorVG/Drawer2D based massive symbol and text rendering example.
+  - `osgVerse_Test_Player_Animation`: character animation loading/playing example with Mixamo clips and HUD controls.
+  - `osgVerse_Test_Tween_Animation`: tween path and data-driven animation example.
+  - `osgVerse_Test_POI_Cluster`: POI feature reading and clustering example.
+  - `osgVerse_Test_Navigation`: recast/detour navmesh based navigation example.
+  - `osgVerse_Test_Occlusion_Cull`: soft-rasterizer based occlusion culling example.
+- Physics:
+  - `osgVerse_Test_Physics_Basic`: rigid bodies and kinematics, switchable between Box3D and Bullet3.
+  - `osgVerse_Test_Physics_Character`: physics character walking/controller example.
+  - `osgVerse_Test_Physics_Joint`: physics joint and constraint types example.
+  - `osgVerse_Test_Physics_Human`: human skeleton, physics and ragdoll example.
+- Media, AI, scripting and devices:
+  - `osgVerse_Test_Media_Stream`: media streaming / pixel streaming player and pusher, with optional built-in server.
+  - `osgVerse_Test_Video`: GPU video demuxing, decoding and encoding example (NVIDIA/MooreThreads/VAAPI codec plugins).
+  - `osgVerse_Test_Vision_Device`: webcam and RGBD vision device capture example.
+  - `osgVerse_Test_Scripting`: scripting based on OSGB serialization (Python / JsonRPC).
+  - `osgVerse_Test_GGML`: GGML-based AI model load and inference example (built when GGML is found).
+  - `osgVerse_Test_Onnx`: ONNX Runtime AI model load and inference example (built when ONNX Runtime is found).
+  - `osgVerse_Test_HTML5`: libCEF based HTML5 page loading/rendering example (built when libCEF is found).
+
+##### Tests and utilities (`tests/misc/*_test.cpp`)
+- Headless regression tests (CTest `smoke` / `io` / `bim`):
+  - `osgVerse_Test_Compressing`: KTX texture compression (DXT/ETC) and Draco geometry compression (`--advisor` runs the CPU self-test).
+  - `osgVerse_Test_OSM_Parser`: OSM XML/PBF parser checks.
+  - `osgVerse_Test_Node_Selector`: NodeSelector overlay state and selection bookkeeping.
+  - `osgVerse_Test_Resource_Manager`: ResourceManager sharing, lifetime and optimizer hooks.
+  - `osgVerse_Test_Unity_Plugin`: `osgdb_unity` package/project loading checks.
+  - `osgVerse_Test_Raster`: `osgdb_raster` formats and GeoTIFF georeferencing (`--mode raster|geotiff`).
+  - `osgVerse_Test_BIM_Plugin`: `osgdb_bim` options and `bim_reader` fixture regression (needs `helpers/bim_reader`).
+  - `osgVerse_Test_Tangent_Generation`: TangentSpaceVisitor regression.
+  - `osgVerse_Test_Tangent_Compression`: lossless tangent attribute compression round trips.
+  - `osgVerse_Test_IO_roundtrip`: OSGB/OSGT/OSG scene serialization round trip.
+  - `osgVerse_Test_Tiles_Metadata`: ContextCapture `metadata.xml` SRS conversion checks.
+  - `osgVerse_Test_Agent_Utilities`: AgentUtilities option parsing, state and report checks.
+  - `osgVerse_Test_PBR_Layout`: `pbrlayout` pseudo-loader ORM channel packing checks.
+  - `osgVerse_Test_Modeling_Helpers`: MathExpression and PointCloudQuery checks.
+  - `osgVerse_Test_KTX`: KTX2 BasisU preconditions and round trip checks.
+  - `osgVerse_Test_GPKG`: GeoPackage reader smoke check (registered when `VERSE_GPKG_TEST_FILE` is set).
+- Windowed tests and utilities:
+  - `osgVerse_Test_Volume_Rendering`: compares different volume rendering methods.
+  - `osgVerse_Test_Auto_LOD`: GeometryMerger usage (combination / indirect / octree) and automatic LOD.
+  - `osgVerse_Test_Nanite`: nanite-like cluster LOD DAG baking and visualization.
+  - `osgVerse_Test_Sky_Box`: changeable skybox and atmospheric scattering test.
+  - `osgVerse_Test_Thread`: Marl task scheduler with osgViewer (interactive; waits for a key).
+  - `osgVerse_Test_Swig_Interface`: SWIG interface test.
+  - `osgVerse_Test_Python_Server`: MultiModelClient and Python script server integration.
+  - `osgVerse_Test_Texture_Reprojection`: orbit capture and re-texturing tool (`--model <file>`).
+- Unregistered reference sources in `tests/misc/`: `atmospheric_scattering.cpp`, `particle_effekseer_test.cpp` and `reverse_depth_test.cpp` (kept for reference, not regular CMake targets).
+- CTest only registers headless cases (labels `smoke`, `io`, `bim`, `net`, `gpkg`); GPU examples stay manual. Typical commands in a configured build tree:
+  - `ctest -C Release -L smoke --output-on-failure` — CPU/headless smoke set used by CI.
+  - `ctest -C Release -L net --output-on-failure` — network-dependent OGC test.
+  - `osgVerse_Test_Plugins` is also exercised by CTest cases `osgVerse_Test_Plugins_OGC`, `osgVerse_Test_Plugins_TMS`, `osgVerse_Test_Plugins_GeoJson`, `osgVerse_Test_Plugins_PmTiles` and `osgVerse_Test_Plugins_GPKG`.
+
+##### Deprecated tests (enable with `VERSE_BUILD_DEPRECATED_TESTS=ON`)
+- `osgVerse_Test_FastRtt`: RTT draw callback test.
+- `osgVerse_Test_CubeRtt`: render-to-cubemap (6 faces) demonstration.
+- `osgVerse_Test_Obb_KDop`: OBB/KDOP bounding volume creation test.
+- `osgVerse_Test_Mesh_Boolean`: mesh cutting with a self-defined method.
+- `osgVerse_Test_Auto_Imposter`: converts models to crossed billboards.
+- `osgVerse_Test_Texture_Mapping`: GLSL texture tri-mapping implementation test.
+- `osgVerse_Test_HUD_Text`: HUD text rendering test.
+- `osgVerse_Test_CSG`: stencil-based CSG test.
+- `osgVerse_Test_Restful_Server`: libhv based RESTful HTTP API test (MSVC only).
+- `osgVerse_Test_Indirect_Draw`: OpenGL 4.x indirect drawing demo.
+- `osgVerse_Test_Tessellation`: OpenGL 4.x tessellation shader demo.
+- `osgVerse_Test_MultiView_Shader`: geometry-shader based multi-view rendering test.
+- `osgVerse_Test_Instance_Param`: texture LUT vs. vertex-attrib divisor comparison.
 
 #### 3D Gaussian Splatting training
 - Build option: `VERSE_BUILD_WITH_VKSPLAT` (default ON). It is enabled only when Vulkan is found, the optional `helpers/vksplat` submodule is checked out (`git submodule update --init helpers/vksplat`), and the target is desktop Linux/Windows; macOS, Android and WebAssembly builds skip the trainer. The osgVerse-specific adapter is `helpers/vksplat_utils`.
@@ -221,51 +278,68 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
 ```
 
 #### OSG-style Plugins
-1. Mesh and mesh tiles:
-  - osgdb_verse_fbx: a plugin with full-featured FBX format support.
-  - osgdb_verse_gltf: a plugin with full-featured GLTF & GLB format support, also with .b3dm, .i3dm and .pnts.
+Plugins are located in `plugins/`; a plugin is skipped automatically (with a CMake notice) when its optional dependency is not found. Some plugins are also registered as OSGB/OSG pseudo-loaders, so standard tools like `osgviewer` and `osgconv` can open the corresponding formats directly.
+
+1. Mesh, terrain, tiles and BIM:
+  - osgdb_verse_fbx: full-featured FBX format support (read/write, binary 7.4 or ASCII).
+  - osgdb_verse_gltf: full-featured glTF / GLB format support (read/write), also with Cesium `.b3dm`, `.i3dm`, `.cmpt` and `.pnts` tiles, and VRM characters.
   - osgdb_verse_usd: a plugin for reading/writing Universal Scene Description (USD/USDA/USDC/USDZ) via the embedded nanousd data layer. It supports Xform hierarchies, Mesh, implicit shapes (Sphere/Cylinder/Capsule/Cube/Cone), Points, BasisCurves, UsdPreviewSurface materials with texture connections, lights, and an extensible schema-builder registry. Options: `UpAxis` (0 = Y-up converted to OSG Z-up, 1 = Z-up; default from stage metadata), `ApplyMetersPerUnit` (default 1; 0 disables root scale), `Time`, and `Mode` (`ascii` default or `binary` for `.usd` output).
   - osgdb_verse_mesh: a plugin for reading/writing common mesh formats like OBJ, PLY, STL and OFF.
-  - osgdb_verse_terrain: a plugin for reading Cesium terrain format (quantized-mesh format).
-  - osgdb_verse_tiles: a plugin for reading Cesium 3dtiles (tileset.json) and Osgb files (metadata.xml, or just the root folder).
-  - osgdb_verse_tms: a plugin to read tiles from TMS geographic server and render them with paging LOD support.
-2. Point cloud and 3D gaussian splatting:
-  - osgdb_verse_3dgs: a plugin to read/writ 3D Gaussian Splatting data (.ply, .splat, .ksplat, .spz, .sog, .lcc and .lcc2).
-  - osgdb_colmap: a plugin to read COLMAP SfM datasets (cameras/images/points3D, bin or txt) as osgVerse::TrainerInput objects ("colmap://path" or "path.colmap").
-  - osgdb_verse_ept: a plugin for massive point cloud based on Entwine and page them for rendering.
-  - osgdb_verse_potree: a plugin for massive point cloud based on Potree and page them for rendering.
-  - osgdb_verse_vdb: a plugin to read OpenVDB point volume and rendering it to point cloud or 3D image.
-3. Vectors and features:
-  - osgdb_verse_geojson: a plugin to read Mapbox GeoJSON (.json) geometry data.
-  - osgdb_verse_mlt: a plugin to read MapLibre Tiles (.mlt) geometry data.
-  - osgdb_verse_mvt: a plugin to read Mapbox Vector Tiles (.mvt / .pbf) geometry data.
-  - osgdb_verse_osm: a plugin to read OpenStreetMap (.osm) geometry data.
-  - osgdb_verse_shp: a plugin to read ESRI shapefiles (.shp) geometry data.
-4. Images and videos:
-  - osgdb_verse_image: a plugin for reading/writing common image formats like JPEG and PNG. It mainly works for WASM case.
+  - osgdb_verse_unity: reads Unity `.unitypackage` archives, `.unity` scene YAML and `.prefab` files (scene hierarchy, primitives, materials/textures and prefab instances).
+  - osgdb_verse_bim: a plugin around the `helpers/bim_reader` library for BIM formats: IFC/ifczip, NWC/NWD/NWF, RVT/RFA, DWG/DXF, DGN, SVF, SolidWorks/SLD, CATIA, STEP/IGES, Tekla, Archicad, SketchUp, AVEVA RVM, SmartPlant VUE and That Open Fragments (`.frag`), with optional OCCT and web-ifc CSG backends and DXF/GLB/IFC4/DWG/SketchUp/Fragments writers.
+  - osgdb_verse_terrain: a plugin for reading Cesium quantized-mesh terrain (`.terrain`) and Terrarium PNG elevation tiles.
+  - osgdb_verse_tiles: a plugin for reading Cesium 3D Tiles (`tileset.json`) and OSGB datasets (`metadata.xml` or a root folder), including ContextCapture metadata SRS conversion.
+  - osgdb_verse_tms: a plugin to read tiles from a TMS geographic server or local tile pyramid and render them with paging LOD support.
+  - osgdb_verse_ogc: a plugin for OGC web map services (WMS 1.1.1/1.3.0, WMTS 1.0.0 KVP/RESTful, OGC API Tiles/Maps/Features) with per-tile requests and optional 3D earth rendering.
+2. Point cloud and 3D Gaussian Splatting:
+  - osgdb_verse_3dgs: reads/writes 3D Gaussian Splatting data: `.ply`, `.splat`, `.ksplat`, `.spz`, PlayCanvas `.sog`, XGrids `.lcc`/`.lcc2` and Spark `.rad`/`.radc`.
+  - osgdb_colmap: reads COLMAP SfM datasets (cameras/images/points3D, bin or txt) as `osgVerse::TrainerInput` objects (`colmap://path` or `path.colmap`).
+  - osgdb_verse_ept: a plugin for massive point clouds based on Entwine EPT and paging them for rendering.
+  - osgdb_verse_potree: a plugin for massive point clouds based on Potree and paging them for rendering.
+  - osgdb_verse_points: a plugin for common point cloud formats: LAS/LAZ/COPC, PLY, PCD, E57, PTX, FLS, Leica LGS/LGSX/PTG, Autodesk ReCap RCS/RCP, PinPoint SRF/SMF, EdgeWise C3DB/C3PTX, CloudCompare BIN and XYZ/ASC/TXT/CSV text clouds.
+  - osgdb_verse_vdb: reads OpenVDB (`.vdb`) point volumes and renders them to point clouds or 3D images.
+3. Vectors, maps and GIS:
+  - osgdb_verse_geojson: reads GeoJSON / FlatGeobuf (`.geojson`, `.json`, `.fgb`) geometry data and attribute properties.
+  - osgdb_verse_mlt: reads MapLibre Tiles (`.mlt`) geometry data.
+  - osgdb_verse_mvt: reads Mapbox Vector Tiles (`.mvt` / `.pbf`) geometry data.
+  - osgdb_verse_osm: reads OpenStreetMap XML/PBF (`.osm`, `.pbf`, `.gz`, `.xz`) geometry data.
+  - osgdb_verse_shp: reads ESRI shapefiles (`.shp`) geometry data.
+  - osgdb_verse_kml: reads Keyhole Markup Language (`.kml` / `.kmz`) data.
+  - osgdb_verse_s57: reads IHO S-57 ENC charts (`.000` / `.s57`).
+  - osgdb_verse_gpkg: reads OGC GeoPackage (`.gpkg`) feature tables (SQLite based, delegates geometry to verse_geojson).
+  - osgdb_verse_pmtiles: reads/writes PMTiles v3 archives, supporting raster and vector tiles through other plugins.
+  - osgdb_verse_raster: reads elevation/imagery grids: SRTM `.hgt`, ESRI `.hdr` (BIL/BIP/BSQ/FLT), Esri ASCII `.asc` and XYZ grids.
+  - osgdb_verse_mbtiles: a plugin for reading/writing Sqlite databases using the MBTiles specification.
+4. Images, animations and videos:
+  - osgdb_verse_image: a plugin for reading/writing common image formats like JPEG, PNG, PSD and HDR. It mainly works for WASM case.
   - osgdb_verse_ktx: a plugin for reading/writing KTX/BasisU image formats. It can work as a GLTF/3dtiles extension.
+  - osgdb_verse_exr: reads/writes OpenEXR image files.
+  - osgdb_verse_lottie: plays Lottie / dotLottie vector animations via rlottie.
   - osgdb_verse_netcdf: a plugin to read NetCDF and HDF5 files and try parsing image data from them.
-  - osgdb_verse_tiff: a plugin for TIFF and 3D TIFF image (experimental) reading.
+  - osgdb_verse_tiff: a plugin for TIFF, GeoTIFF and 3D TIFF image (experimental) reading.
   - osgdb_verse_webp: a plugin for reading/writing WEBP formats. It can work as a GLTF/3dtiles extension.
   - osgdb_verse_ffmpeg: a plugin for video decoding/encoding with FFmpeg (enhanced with demuxer support).
-  - osgdb_verse_ms: a plugin for reading/writing from media streaming protocols like RTSP/RTMP/WebRTC (enhanced with demuxer support).
+  - osgdb_verse_ms: a plugin for reading/writing from media streaming protocols like RTSP/RTMP/WebRTC (enhanced with demuxer support, needs ZLMediaKit).
   - osgdb_verse_video: a plugin for demuxing common video formats and working with decoders to play them.
-5. Video decoder and endcoder:
+5. Video decoder and encoder:
   - osgdb_codec_nv: a plugin for CUDA based video decoding/encoding support and connecting with demuxers/muxers and players.
   - osgdb_codec_va: a plugin for libVA / libGBM based video decoding support and connecting with demuxers and players.
-6. Vision devices:
+  - osgdb_codec_mt: a plugin for MooreThreads MUSA based video decoding/encoding support.
+6. Vision devices and IoT:
   - osgdb_device_inu: a plugin to implement interfaces of VisionDevice with InuDev RGBD cameras and sensors.
   - osgdb_device_onvif: a plugin to implement ONVIF IP camera control (media/RTSP, snapshot, imaging, PTZ) with VisionDevice; also exports a compressed-stream demuxer for hardware codec plugins (codec_nv/codec_va/codec_mt).
   - osgdb_device_webcam: a plugin to implement interfaces of VisionDevice with common webcams. (Windows / Linux)
+  - osgdb_verse_iot: reads `.iot` JSON point configurations and registers Modbus TCP/RTU drivers into `IotPointDriverRegistry`.
 7. Database supports:
   - osgdb_verse_leveldb: a plugin for reading/writing from LevelDB database.
   - osgdb_verse_mongodb: a plugin for reading/writing from MongoDB GridFS, with filename and 2D tile-center indexes.
-  - osgdb_verse_mbtiles: a plugin for reading/writing from Sqlite database using MBTiles specification.
   - osgdb_verse_odbc: a plugin for reading/writing from ODBC database (e.g., mysql) and Sqlite.
 8. Physics low-level engines:
   - osgdb_verse_bullet: a plugin to implement interfaces of PhysicsEngine with Bullet3.
 9. Others:
-  - osgdb_verse_web: a plugin for HTTP and more web protocols, which may replace the curl plugin.
+  - osgdb_verse: an osgVerse pseudo-file plugin (`.verse` / `.osgverse`) that pre-loads wrappers and protocol/database/streaming plugins before loading a file.
+  - osgdb_verse_web: a plugin for HTTP/HTTPS/FTP/FTPS protocols based on libhv, which may replace the curl plugin; supports `Extension`, `RequestHeaders` options and `*.verse_web` pseudo extensions.
+  - osgdb_verse_ros: a ROS bag archive reader supporting ROS1 `.bag` v2.0, ROS2 `.db3` and `.mcap`, exposing topics as archive entries for images, nodes and raw messages.
   - osgdb_pbrlayout: a pseudo-plugin to change PBR textures' layout to osgVerse standard. It supports following options:
     - Diffuse (D), Specular (S), Normal (N), Metallic (M), Roughness (R), Occlusion (O), Emissive (E), Ambient (A), Omitted (X)
     - Every source texture is defined by a option character and a channel number (1-4), and separated with a ','.

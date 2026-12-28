@@ -46,13 +46,16 @@ void BlendShapeAnimation::backupGeometryData(osg::Geometry* geom)
 {
     osg::Vec3Array* va = static_cast<osg::Vec3Array*>(geom->getVertexArray());
     osg::Vec3Array* na = static_cast<osg::Vec3Array*>(geom->getNormalArray());
-    osg::Vec4Array* ta = static_cast<osg::Vec4Array*>(geom->getVertexAttribArray(6));
+    osg::Vec4Array* ta = dynamic_cast<osg::Vec4Array*>(geom->getVertexAttribArray(6));
     size_t vCount = va->size();
 
+    // Deep-copy the base data: for skinned meshes PlayerAnimation rewrites the vertex
+    // buffer every frame (and calls dirtyOriginal() afterwards), while static meshes
+    // need this copy to restore the undeformed baseline before applying deltas.
     _originalData = new BlendShapeData(1.0);
-    _originalData->vertices = va;
-    if (na && na->size() == vCount) _originalData->normals = na;
-    if (ta && ta->size() == vCount) _originalData->tangents = ta;
+    _originalData->vertices = new osg::Vec3Array(*va);
+    if (na && na->size() == vCount) _originalData->normals = new osg::Vec3Array(*na);
+    if (ta && ta->size() == vCount) _originalData->tangents = new osg::Vec4Array(*ta);
 
     if (geom->getUseDisplayList() || !geom->getUseVertexBufferObjects())
     {
@@ -66,7 +69,7 @@ void BlendShapeAnimation::handleBlending(osg::Geometry* geom, osg::NodeVisitor* 
 {
     osg::Vec3Array* va = static_cast<osg::Vec3Array*>(geom->getVertexArray());
     osg::Vec3Array* na = static_cast<osg::Vec3Array*>(geom->getNormalArray());
-    osg::Vec4Array* ta = static_cast<osg::Vec4Array*>(geom->getVertexAttribArray(6));
+    osg::Vec4Array* ta = dynamic_cast<osg::Vec4Array*>(geom->getVertexAttribArray(6));
     size_t vCount = va->size(), oriCount = _originalData->vertices->size();
     if (vCount != oriCount)
     {
@@ -78,6 +81,10 @@ void BlendShapeAnimation::handleBlending(osg::Geometry* geom, osg::NodeVisitor* 
     if (ta && ta->size() != vCount) ta = NULL;
 
     memcpy(&(*va)[0], &(*(_originalData->vertices))[0], vCount * sizeof(osg::Vec3));
+    if (na && _originalData->normals.valid())
+        memcpy(&(*na)[0], &(*(_originalData->normals))[0], vCount * sizeof(osg::Vec3));
+    if (ta && _originalData->tangents.valid())
+        memcpy(&(*ta)[0], &(*(_originalData->tangents))[0], vCount * sizeof(osg::Vec4));
     for (size_t i = 0; i < _blendshapes.size(); ++i)
     {
         BlendShapeData* bsd = _blendshapes[i].get();

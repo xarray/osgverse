@@ -8,6 +8,7 @@
 #include <osg/PositionAttitudeTransform>
 #include <osg/ShapeDrawable>
 #include <osgUtil/SmoothingVisitor>
+#include <set>
 #include <algorithm>
 #include <unordered_set>
 #include <queue>
@@ -280,15 +281,50 @@ void OzzAnimation::multiplySoATransformQuaternion(
     ozz::math::Transpose4x4(&aosQuats->xyzw, &soaTransformRef.rotation.x);
 }
 
+static float sampleMorphCurve(const std::vector<std::pair<float, float>>& frames, float ratio)
+{
+    if (frames.empty()) return 0.0f;
+    if (ratio <= frames.front().first) return frames.front().second;
+    if (ratio >= frames.back().first) return frames.back().second;
+    for (size_t i = 1; i < frames.size(); ++i)
+    {
+        if (ratio > frames[i].first) continue;
+        const std::pair<float, float>& a = frames[i - 1];
+        const std::pair<float, float>& b = frames[i];
+        float span = b.first - a.first;
+        if (span <= 1e-5f) return b.second;
+        float t = (ratio - a.first) / span;
+        return a.second + (b.second - a.second) * t;
+    }
+    return frames.back().second;
+}
+
 bool PlayerAnimation::update(const osg::FrameStamp& fs, bool paused)
 {
     OzzAnimation* ozz = static_cast<OzzAnimation*>(_internal.get());
     // An external system (such as a physics ragdoll) provides the model space matrices in this mode
     if (_externalDriven) return true;
 
+    std::set<std::pair<int, unsigned int>> trackedMorphs;
+    for (std::map<std::string, OzzAnimation::AnimationSampler>::iterator it = ozz->_animations.begin();
+         it != ozz->_animations.end(); ++it)
+    {
+        const std::vector<OzzAnimation::AnimationSampler::MorphTrack>& tracks = it->second.morphTracks;
+        for (size_t k = 0; k < tracks.size(); ++k)
+            trackedMorphs.insert(std::make_pair(tracks[k].meshIndex, tracks[k].shapeIndex));
+    }
+
     ozz::vector<ozz::animation::BlendingJob::Layer> layers;
     if (_restPose)
     {
+        for (std::set<std::pair<int, unsigned int>>::iterator it = trackedMorphs.begin();
+             it != trackedMorphs.end(); ++it)
+        {
+            int mi = it->first; unsigned int si = it->second;
+            if (mi < 0 || mi >= (int)_blendshapes.size() || !_blendshapes[mi]) continue;
+            BlendShapeAnimation::BlendShapeData* bsd = _blendshapes[mi]->getBlendShapeData(si);
+            if (bsd) bsd->weight = 0.0f;
+        }
         ozz::animation::LocalToModelJob ltmJob;
         ltmJob.skeleton = &(ozz->_skeleton);
         ltmJob.input = ozz::make_span(ozz->_skeleton.joint_rest_poses());
@@ -296,6 +332,7 @@ bool PlayerAnimation::update(const osg::FrameStamp& fs, bool paused)
         return ltmJob.Run();
     }
 
+    std::map<std::pair<int, unsigned int>, float> morphWeights;
     std::map<std::string, OzzAnimation::AnimationSampler>::iterator itr;
     for (itr = ozz->_animations.begin(); itr != ozz->_animations.end(); ++itr)
     {
@@ -324,6 +361,16 @@ bool PlayerAnimation::update(const osg::FrameStamp& fs, bool paused)
         }
 
         float timeRatio = (sampler.timeRatio < 0.0f) ? 1.0f : sampler.timeRatio;
+        float clampedRatio = osg::clampBetween(timeRatio, 0.0f, 1.0f);
+        if (sampler.weight > 0.0f)
+        {
+            for (size_t k = 0; k < sampler.morphTracks.size(); ++k)
+            {
+                const OzzAnimation::AnimationSampler::MorphTrack& mt = sampler.morphTracks[k];
+                std::pair<int, unsigned int> key(mt.meshIndex, mt.shapeIndex);
+                morphWeights[key] += sampleMorphCurve(mt.frames, clampedRatio) * sampler.weight;
+            }
+        }
         if (sampler.weight <= 0.0f) continue;
 
         ozz::animation::BlendingJob::Layer layer;
@@ -337,13 +384,25 @@ bool PlayerAnimation::update(const osg::FrameStamp& fs, bool paused)
         ozz::animation::SamplingJob samplingJob;
         samplingJob.animation = &(sampler.animation);
         samplingJob.context = &(ozz->_context);
-        samplingJob.ratio = osg::clampBetween(timeRatio, 0.0f, 1.0f);
+        samplingJob.ratio = clampedRatio;
         samplingJob.output = ozz::make_span(sampler.locals);
         if (!samplingJob.Run())
         {
             OSG_WARN << "[PlayerAnimation] sampling job failed." << std::endl;
             return false;
         }
+    }
+
+    // Apply sampled blend-shape weights; unselected clips contribute zero
+    for (std::set<std::pair<int, unsigned int>>::iterator it = trackedMorphs.begin();
+         it != trackedMorphs.end(); ++it)
+    {
+        int mi = it->first; unsigned int si = it->second;
+        if (mi < 0 || mi >= (int)_blendshapes.size() || !_blendshapes[mi]) continue;
+        BlendShapeAnimation::BlendShapeData* bsd = _blendshapes[mi]->getBlendShapeData(si);
+        if (!bsd) continue;
+        std::map<std::pair<int, unsigned int>, float>::const_iterator wt = morphWeights.find(*it);
+        bsd->weight = (wt != morphWeights.end()) ? wt->second : 0.0f;
     }
 
     // Set-up blending job
@@ -512,7 +571,13 @@ bool PlayerAnimation::applyMeshes(osg::Geode& meshDataRoot, bool withSkinning)
             }
         }
         osg::Geometry* geom = meshDataRoot.getDrawable(i)->asGeometry();
-        if (!withSkinning) { ozz->applyMesh(*geom, mesh); continue; }
+        if (!withSkinning)
+        {
+            ozz->applyMesh(*geom, mesh);
+            if (i < _blendshapes.size() && _blendshapes[i].valid())
+                _blendshapes[i]->dirtyOriginal();  // re-capture the freshly written base vertices
+            continue;
+        }
 
         // Compute each mesh's poses from world space data
         for (size_t j = 0; j < mesh.joint_remaps.size(); ++j)
@@ -522,6 +587,8 @@ bool PlayerAnimation::applyMeshes(osg::Geode& meshDataRoot, bool withSkinning)
             //ozz::math::SimdFloat4 c0 = ozz->_skinning_matrices[jointID].cols[0];
         }
         if (!ozz->applySkinningMesh(*geom, mesh)) return false;
+        if (i < _blendshapes.size() && _blendshapes[i].valid())
+            _blendshapes[i]->dirtyOriginal();  // blendshape deltas are added to the skinned base
     }
     if (_drawSkeleton)
         updateSkeletonMesh(*(meshDataRoot.getDrawable(numMeshes - 1)->asGeometry()));

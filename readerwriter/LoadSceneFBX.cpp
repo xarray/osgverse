@@ -60,6 +60,17 @@ namespace osgVerse
         inline osg::Vec3 fbxToVec3(const ufbx_vec3& v) { return osg::Vec3(v.x, v.y, v.z); }
         inline osg::Quat fbxToQuat(const ufbx_quat& v) { return osg::Quat(v.x, v.y, v.z, v.w); }
 
+        bool nodeHasBoneDescendant(const ufbx_node* node)
+        {
+            if (!node) return false;
+            if (node->bone) return true;
+            for (size_t i = 0; i < node->children.count; ++i)
+            {
+                if (nodeHasBoneDescendant(node->children.data[i])) return true;
+            }
+            return false;
+        }
+
         void convertFbxAnimationProp(PlayerAnimation::AnimationData& anim,
                                      const ufbx_anim_prop& prop, int order)
         {
@@ -98,6 +109,7 @@ namespace osgVerse
                     anim._rotationFrames[i] = std::pair<float, osg::Vec4>(kf.first, fbxToQuat(q).asVec4());
                 }
             }
+            else if (propName == "lockInfluenceWeights") { /* skinning flag, not a transform */ }
             else OSG_NOTICE << "[LoaderFBX] Unknown animation prop-name: " << propName << "\n";
         }
 
@@ -178,25 +190,21 @@ namespace osgVerse
         _root->getOrCreateStateSet()->setMode(GL_NORMALIZE, osg::StateAttribute::ON);
 #endif
 
-        // Handle character skeletons
+        // Handle character skeletons: one PlayerAnimation per FBX, combining all skinned
+        // geodes/meshes. Previously one player was created per geode, which meant only one
+        // of a multi-mesh character's meshes got the loaded animation tracks.
         osg::Matrix invRootMatrix = osg::Matrix::inverse(_root->getMatrix());
         std::map<osg::Transform*, osg::observer_ptr<PlayerAnimation>> boneToAnimationMap;
         std::map<PlayerAnimation*, std::vector<osg::Transform*>> animatorBoneListMap;
-        for (std::map<osg::Geode*, SkinningData>::iterator it = _skinningDataMap.begin();
-             it != _skinningDataMap.end(); ++it)
+        if (!_skinningDataMap.empty())
         {
-            SkinningData& sd = it->second; ufbx_skin_deformer* skin = sd.deformer;
-            std::map<osg::Geometry*, PlayerAnimation::GeometryJointData> jointDataMap;
-
-            // Find all bone transforms of current player first: the character space (parent space
-            // of the root bone) must be known before any mesh data is baked
             std::vector<osg::Transform*> nodeList;
             for (size_t k = 0; k < _scene->nodes.count; ++k)
             {
-                unsigned int boneId = _scene->nodes[k]->typed_id;
-                if (_boneToNodeMap.find(boneId) == _boneToNodeMap.end()) continue;
+                unsigned int nodeId = _scene->nodes[k]->typed_id;
+                if (_boneToNodeMap.find(nodeId) == _boneToNodeMap.end()) continue;
 
-                osg::Transform* t = _boneToNodeMap[boneId].get();
+                osg::Transform* t = _boneToNodeMap[nodeId].get();
                 nodeList.push_back(t);
             }
 
@@ -219,113 +227,100 @@ namespace osgVerse
             }
             osg::Matrix toCharacter = osg::Matrix::inverse(characterWorld);
 
-            // Traverse all meshes of current player
-            std::set<osg::Transform*> nodeUsed; std::vector<osg::Geometry*> meshList;
-            for (std::map<osg::Geometry*, std::vector<SkinningData::JointWeights>>::iterator
-                 it2 = sd.skinningDataList.begin(); it2 != sd.skinningDataList.end(); ++it2)
+            std::map<osg::Geometry*, PlayerAnimation::GeometryJointData> jointDataMap;
+            std::vector<osg::Geometry*> meshList;
+            std::vector<osg::Geode*> originalMeshes;
+            for (std::map<osg::Geode*, SkinningData>::iterator it = _skinningDataMap.begin();
+                 it != _skinningDataMap.end(); ++it)
             {
-                PlayerAnimation::GeometryJointData& jointData = jointDataMap[it2->first];
-                std::map<osg::Transform*, osg::Matrixf>& invPoses = jointData._invBindPoseMap;
-                std::map<osg::Transform*, osg::Matrixf>& bindToRest = jointData._bindToRestMap;
-                jointData._stateset = it2->first->getStateSet(); meshList.push_back(it2->first);
-                jointData._toCharacter = toCharacter;
-
-                // Compute skinning weights
-                std::vector<SkinningData::JointWeights>& jWeights = it2->second;
-                jointData._weightList.resize(jWeights.size());
-                for (size_t i = 0; i < jWeights.size(); ++i)
+                SkinningData& sd = it->second; ufbx_skin_deformer* skin = sd.deformer;
+                for (std::map<osg::Geometry*, std::vector<SkinningData::JointWeights>>::iterator
+                     it2 = sd.skinningDataList.begin(); it2 != sd.skinningDataList.end(); ++it2)
                 {
-                    SkinningData::JointWeights& jw0 = jWeights[i];
-                    PlayerAnimation::GeometryJointData::JointWeights& jw1 = jointData._weightList[i];
-                    for (size_t j = 0; j < jw0.size(); ++j)
+                    PlayerAnimation::GeometryJointData& jointData = jointDataMap[it2->first];
+                    std::map<osg::Transform*, osg::Matrixf>& invPoses = jointData._invBindPoseMap;
+                    std::map<osg::Transform*, osg::Matrixf>& bindToRest = jointData._bindToRestMap;
+                    jointData._stateset = it2->first->getStateSet(); meshList.push_back(it2->first);
+                    jointData._toCharacter = toCharacter;
+
+                    // Compute skinning weights
+                    std::vector<SkinningData::JointWeights>& jWeights = it2->second;
+                    jointData._weightList.resize(jWeights.size());
+                    for (size_t i = 0; i < jWeights.size(); ++i)
                     {
-                        unsigned int clusterId = jw0[j].first; float w = jw0[j].second;
-                        ufbx_skin_cluster* cluster = skin->clusters.data[clusterId];
-                        ufbx_node* boneNode = cluster ? cluster->bone_node : NULL;
-                        if (!boneNode)
+                        SkinningData::JointWeights& jw0 = jWeights[i];
+                        PlayerAnimation::GeometryJointData::JointWeights& jw1 = jointData._weightList[i];
+                        for (size_t j = 0; j < jw0.size(); ++j)
                         {
-                            OSG_NOTICE << "[LoaderFBX] Failed to get bone from cluster ID " << clusterId << " of "
-                                       << "skeletal character " << it->first->getName() << "\n"; continue;
-                        }
-
-                        unsigned int boneId = boneNode->typed_id;
-                        if (_boneToNodeMap.find(boneId) == _boneToNodeMap.end())
-                        {
-                            ufbx_bone* bone = _scene->bones[boneId]; std::string bName(bone->name.data, bone->name.length);
-                            OSG_NOTICE << "[LoaderFBX] Failed to match bone " << bName << " (ID " << boneId << ") to any node\n";
-                        }
-                        else
-                        {
-                            osg::Transform* t = _boneToNodeMap[boneId].get(); nodeUsed.insert(t);
-                            jw1.push_back(std::pair<osg::Transform*, float>(t, w));
-
-                            // The mesh is skinned in the cluster bind pose, which may differ from
-                            // the bone node rest pose used by the OZZ skeleton (e.g. a rig whose
-                            // bind pose is an A-pose while the nodes rest in a relaxed pose). The
-                            // inverse bind pose therefore comes from the node rest, and the
-                            // bind->rest delta retargets the vertices into the rest pose.
-                            osg::MatrixList worldMatrices = t->getWorldMatrices();
-                            if (!worldMatrices.empty())
+                            unsigned int clusterId = jw0[j].first; float w = jw0[j].second;
+                            ufbx_skin_cluster* cluster = skin->clusters.data[clusterId];
+                            ufbx_node* boneNode = cluster ? cluster->bone_node : NULL;
+                            if (!boneNode)
                             {
-                                osg::Matrix restChar = worldMatrices.front() * toCharacter;
-                                osg::Matrix bindChar = toMatrix(cluster->bind_to_world) * toCharacter;
-                                invPoses[t] = osg::Matrixf(osg::Matrix::inverse(restChar));
-                                bindToRest[t] = osg::Matrixf(
-                                    osg::Matrix::inverse(bindChar) * restChar);
+                                OSG_NOTICE << "[LoaderFBX] Failed to get bone from cluster ID " << clusterId << " of "
+                                           << "skeletal character " << it->first->getName() << "\n"; continue;
+                            }
+
+                            unsigned int boneId = boneNode->typed_id;
+                            if (_boneToNodeMap.find(boneId) == _boneToNodeMap.end())
+                            {
+                                ufbx_bone* bone = _scene->bones[boneId]; std::string bName(bone->name.data, bone->name.length);
+                                OSG_NOTICE << "[LoaderFBX] Failed to match bone " << bName << " (ID " << boneId << ") to any node\n";
+                            }
+                            else
+                            {
+                                osg::Transform* t = _boneToNodeMap[boneId].get();
+                                jw1.push_back(std::pair<osg::Transform*, float>(t, w));
+
+                                // The mesh is skinned in the cluster bind pose, which may differ from
+                                // the bone node rest pose used by the OZZ skeleton (e.g. a rig whose
+                                // bind pose is an A-pose while the nodes rest in a relaxed pose). The
+                                // inverse bind pose therefore comes from the node rest, and the
+                                // bind->rest delta retargets the vertices into the rest pose.
+                                osg::MatrixList worldMatrices = t->getWorldMatrices();
+                                if (!worldMatrices.empty())
+                                {
+                                    osg::Matrix restChar = worldMatrices.front() * toCharacter;
+                                    osg::Matrix bindChar = toMatrix(cluster->bind_to_world) * toCharacter;
+                                    invPoses[t] = osg::Matrixf(osg::Matrix::inverse(restChar));
+                                    bindToRest[t] = osg::Matrixf(
+                                        osg::Matrix::inverse(bindChar) * restChar);
+                                }
                             }
                         }
-                    }
-                }  // for (size_t i = 0; i < jWeights.size(); ++i)
+                    }  // for (size_t i = 0; i < jWeights.size(); ++i)
+                }
+                originalMeshes.push_back(it->first);
             }
-            
-            // Create animation callback of current player
+
+            // Create one animation callback for all meshes of this FBX
             if (!nodeList.empty() && !meshList.empty())
             {
 #if !DISABLE_SKINNING_DATA
                 osg::ref_ptr<PlayerAnimation> player = new PlayerAnimation;
-                player->setName(it->first->getName()); player->setModelRoot(_root.get());
-                player->initialize(nodeList, meshList, jointDataMap);
-                //std::ofstream out("fbx_character_report.txt"); out << player->report(false); out.close();
-                for (size_t k = 0; k < nodeList.size(); ++k) boneToAnimationMap[nodeList[k]] = player.get();
-                animatorBoneListMap[player.get()] = nodeList;
-
-                osg::ref_ptr<osg::Geode> meshRoot = new osg::Geode;
-                meshRoot->setName("CharacterGeode_" + it->first->getName());
-                meshRoot->addUpdateCallback(player.get());
-
-                osg::ref_ptr<osg::MatrixTransform> meshRootMT = new osg::MatrixTransform;
-                // Vertices are baked into the character space, so place the mesh node with
-                // characterWorld (relative to the FBX root) instead of the root itself
-                meshRootMT->setMatrix(characterWorld * invRootMatrix);
-                meshRootMT->addChild(meshRoot.get()); _root->addChild(meshRootMT.get());
-                it->first->setNodeMask(0);  // FIXME: ugly to hide original meshes
-                it->first->setUserValue("OriginalPlayerMesh", true);
-#endif
-            }
-
-#if false
-            std::cout << "Skeletal character " << it->first->getName() << ":\n";
-            for (std::map<osg::Geometry*, PlayerAnimation::GeometryJointData>::iterator it2 = jointDataMap.begin();
-                 it2 != jointDataMap.end(); ++it2)
-            {
-                PlayerAnimation::GeometryJointData& gjd = it2->second;
-                std::cout << "  Mesh: " << it2->first->getName() << ": V = " << gjd._weightList.size() << "\n";
-                for (size_t i = 0; i < gjd._weightList.size(); ++i)
+                player->setName("FbxPlayer"); player->setModelRoot(_root.get());
+                if (player->initialize(nodeList, meshList, jointDataMap))
                 {
-                    std::vector<std::pair<osg::Transform*, float>>& weights = gjd._weightList[i];
-                    std::stringstream ss; float total = 0.0f; bool invalid = false;
-                    for (size_t j = 0; j < weights.size(); ++j)
-                    {
-                        std::pair<osg::Transform*, float>& w = weights[j]; total += w.second; if (!w.first) invalid = true;
-                        ss << (w.first ? w.first->getName() : "NULL") << "/" << w.second << "; ";
-                    }
-                    ss << "TOTAL = " << total << "; NUM = " << weights.size(); if (total < 0.99f) invalid = true;
+                    for (size_t k = 0; k < nodeList.size(); ++k) boneToAnimationMap[nodeList[k]] = player.get();
+                    animatorBoneListMap[player.get()] = nodeList;
 
-                    if (invalid) std::cout << " (?)" << i << ": " << ss.str() << " (INVALID BONE WEIGHTS)\n";
-                    else if (i < 10) std::cout << "    " << i << ": " << ss.str() << (i == 9 ? "\n    ...\n" : "\n");
+                    osg::ref_ptr<osg::Geode> meshRoot = new osg::Geode;
+                    meshRoot->setName("CharacterGeode");
+                    meshRoot->addUpdateCallback(player.get());
+
+                    osg::ref_ptr<osg::MatrixTransform> meshRootMT = new osg::MatrixTransform;
+                    // Vertices are baked into the character space, so place the mesh node with
+                    // characterWorld (relative to the FBX root) instead of the root itself
+                    meshRootMT->setMatrix(characterWorld * invRootMatrix);
+                    meshRootMT->addChild(meshRoot.get()); _root->addChild(meshRootMT.get());
+                    for (size_t k = 0; k < originalMeshes.size(); ++k)
+                    {
+                        originalMeshes[k]->setNodeMask(0);  // FIXME: ugly to hide original meshes
+                        originalMeshes[k]->setUserValue("OriginalPlayerMesh", true);
+                    }
                 }
-            }
 #endif
+            }
         }
 
         // Handle animations
@@ -339,21 +334,30 @@ namespace osgVerse
                 else createAnimation(st->layers[j], name, st->time_begin, st->time_end, boneAnimMap);
             }
 
-            if (!boneToAnimationMap.empty()&& !boneAnimMap.empty())
+            if (!boneToAnimationMap.empty())
             {
                 osg::observer_ptr<PlayerAnimation> player;
-                if (boneToAnimationMap.size() > 1)
+                for (std::map<osg::Transform*, PlayerAnimation::AnimationData>::iterator
+                     it = boneAnimMap.begin(); it != boneAnimMap.end(); ++it)
                 {
-                    std::map<osg::Transform*, PlayerAnimation::AnimationData>::iterator it = boneAnimMap.begin();
-                    for (; it != boneAnimMap.end(); ++it)
-                    { if (boneToAnimationMap.find(it->first) != boneToAnimationMap.end()) player = boneToAnimationMap[it->first]; }
+                    std::map<osg::Transform*, osg::observer_ptr<PlayerAnimation>>::iterator pit =
+                        boneToAnimationMap.find(it->first);
+                    if (pit != boneToAnimationMap.end() && pit->second.valid())
+                    { player = pit->second; break; }
                 }
-                else
-                    player = boneToAnimationMap.begin()->second.get();
-                
-                // Add animation to player
+                if (!player.valid() && !animatorBoneListMap.empty())
+                    player = animatorBoneListMap.begin()->first;
+
                 if (player.valid() && animatorBoneListMap.find(player.get()) != animatorBoneListMap.end())
-                    player->loadAnimation(name, animatorBoneListMap[player.get()], boneAnimMap);
+                {
+                    if (!boneAnimMap.empty())
+                        player->loadAnimation(name, animatorBoneListMap[player.get()], boneAnimMap);
+                    std::vector<PlayerAnimation::BlendShapeAnimationTrack> bsTracks;
+                    if (st->layers.count > 0)
+                        collectBlendShapeAnimation(st->layers[0], st->time_begin, st->time_end, bsTracks);
+                    if (!bsTracks.empty() && !boneAnimMap.empty())
+                        player->loadBlendShapeAnimation(name, bsTracks);
+                }
             }
         }
     }
@@ -409,15 +413,23 @@ namespace osgVerse
 
                     osg::MatrixTransform* mt = _nodes[prop.element->typed_id].get(); nodePivots[mt] = pivot;
                     AnimationChannel& ch = nodeAnimChannels[mt]; int order = (int)srcNode->rotation_order;
-                    ch.first.push_back(prop); ch.second = std::pair<int, bool>(order, srcNode->bone != NULL);
+                    bool isSkeleton = (srcNode->bone != NULL) ||
+                        (!_skinningDataMap.empty() && nodeHasBoneDescendant(srcNode));
+                    ch.first.push_back(prop); ch.second = std::pair<int, bool>(order, isSkeleton);
                 }
                 break;
             case UFBX_ELEMENT_MESH:
-                OSG_NOTICE << "[LoaderFBX] Animation on 'mesh' not implemented: " << prop.prop_name.data << "\n"; break;  // TODO
+                {   // Some exporters duplicate blend-shape weights as animated mesh custom properties
+                    std::string pName(prop.prop_name.data ? prop.prop_name.data : "", prop.prop_name.length);
+                    if (_blendShapeNames.find(pName) == _blendShapeNames.end())
+                        OSG_NOTICE << "[LoaderFBX] Animation on 'mesh' not implemented: " << pName << "\n";
+                }
+                break;
             case UFBX_ELEMENT_CAMERA:
                 OSG_NOTICE << "[LoaderFBX] Animation on 'camera' not implemented: " << prop.prop_name.data << "\n"; break;  // TODO
             case UFBX_ELEMENT_BLEND_CHANNEL:
-                OSG_NOTICE << "[LoaderFBX] Animation on 'blend-shape' not implemented: " << prop.prop_name.data << "\n"; break;  // TODO
+                // Collected as weighted blend-shape tracks by collectBlendShapeAnimation()
+                break;
             default:
                 OSG_NOTICE << "[LoaderFBX] Animation on " << prop.element->type << " not implemented: " << prop.prop_name.data << "\n"; break;
             }
@@ -448,6 +460,57 @@ namespace osgVerse
                                     ufbx_anim_layer* layer, const ufbx_anim_prop& prop, int order)
     {
         convertFbxAnimationProp(anim, prop, order);
+    }
+
+    void LoaderFBX::collectBlendShapeAnimation(
+        ufbx_anim_layer* layer, double t0, double t1,
+        std::vector<PlayerAnimation::BlendShapeAnimationTrack>& tracks)
+    {
+        if (!layer) return;
+        double duration = t1 - t0; if (duration <= 1e-6) duration = 1.0;
+        for (size_t i = 0; i < layer->anim_props.count; ++i)
+        {
+            const ufbx_anim_prop& prop = layer->anim_props[i];
+            if (!prop.element || prop.element->type != UFBX_ELEMENT_BLEND_CHANNEL) continue;
+            ufbx_blend_channel* chan = (ufbx_blend_channel*)prop.element;
+            std::map<ufbx_blend_channel*, std::vector<BlendShapeTarget>>::iterator tit =
+                _blendShapeTargets.find(chan);
+            if (tit == _blendShapeTargets.end()) continue;
+            ufbx_anim_value* animValue = prop.anim_value; if (!animValue) continue;
+
+            std::map<double, float> kfMap;
+            for (int c = 0; c < 3; ++c)
+            {
+                ufbx_anim_curve* curve = animValue->curves[c]; if (!curve) continue;
+                for (size_t k = 0; k < curve->keyframes.count; ++k)
+                    kfMap[curve->keyframes[k].time] = (float)curve->keyframes[k].value;
+            }
+            if (kfMap.empty())
+            {   // Constant weight (no animated curve); keep it only if non-zero
+                float def = (float)animValue->default_value.x;
+                if (std::fabs(def) < 1e-4f) continue;
+                kfMap[t0] = def;
+            }
+            bool anyNonZero = false;
+            for (std::map<double, float>::iterator it = kfMap.begin(); it != kfMap.end(); ++it)
+                if (std::fabs(it->second) > 1e-4f) { anyNonZero = true; break; }
+            if (!anyNonZero) continue;  // skip all-zero tracks to keep manual blendshape sliders usable
+
+            std::vector<std::pair<float, float>> frames; frames.reserve(kfMap.size());
+            for (std::map<double, float>::iterator it = kfMap.begin(); it != kfMap.end(); ++it)
+            {
+                float ratio = (float)((it->first - t0) / duration);
+                ratio = osg::clampBetween(ratio, 0.0f, 1.0f);
+                frames.push_back(std::pair<float, float>(ratio, it->second * 0.01f));
+            }
+            const std::vector<BlendShapeTarget>& targets = tit->second;
+            for (size_t t = 0; t < targets.size(); ++t)
+            {
+                PlayerAnimation::BlendShapeAnimationTrack track;
+                track.callback = targets[t].callback; track.shapeIndex = targets[t].shapeIndex;
+                track.frames = frames; tracks.push_back(track);
+            }
+        }
     }
 
     osg::Node* LoaderFBX::createMesh(const osg::Matrix& matrix, ufbx_mesh* srcMesh)
@@ -673,6 +736,7 @@ namespace osgVerse
                 }
                 
                 std::string chName(chan->name.data, chan->name.length);
+                _blendShapeNames.insert(chName);
                 for (size_t i = 0; i < geode->getNumDrawables(); ++i)
                 {
                     osg::Geometry* geom = static_cast<osg::Geometry*>(geode->getDrawable(i));
@@ -691,7 +755,15 @@ namespace osgVerse
                     }
 
                     BlendShapeAnimation* bsa = dynamic_cast<BlendShapeAnimation*>(geom->getUpdateCallback());
-                    bsd->weight = chan->weight; bsa->addBlendShapeData(bsd); bsa->registerBlendShape(chName, bsd);
+                    if (!bsa)
+                    {
+                        bsa = new BlendShapeAnimation; bsa->setName(chName + "_BsCallback");
+                        geom->setUpdateCallback(bsa);
+                    }
+                    bsd->weight = chan->weight;
+                    unsigned int shapeIndex = bsa->getNumBlendShapes();
+                    bsa->addBlendShapeData(bsd); bsa->registerBlendShape(chName, bsd);
+                    _blendShapeTargets[chan].push_back(BlendShapeTarget(bsa, shapeIndex));
                 }
             }
         }
@@ -958,14 +1030,14 @@ namespace osgVerse
         { if (!jointNames[i].empty()) nameToJoint[jointNames[i]] = (int)i; }
 
         // Pick the first animation stack/layer which actually contains animated properties
-        ufbx_anim_layer* layer = NULL;
+        ufbx_anim_layer* layer = NULL; ufbx_anim_stack* selectedStack = NULL;
         for (size_t i = 0; i < scene->anim_stacks.count && !layer; ++i)
         {
             ufbx_anim_stack* st = scene->anim_stacks.data[i];
             for (size_t j = 0; j < st->layers.count; ++j)
             {
                 if (st->layers.data[j]->anim_props.count > 0)
-                { layer = st->layers.data[j]; break; }
+                { layer = st->layers.data[j]; selectedStack = st; break; }
             }
         }
         if (!layer)
@@ -976,15 +1048,22 @@ namespace osgVerse
 
         // Group node animation properties by source node
         std::map<ufbx_node*, std::vector<const ufbx_anim_prop*>> propsByNode;
+        std::set<std::string> animatedNodeNames;
         for (size_t i = 0; i < layer->anim_props.count; ++i)
         {
             const ufbx_anim_prop& prop = layer->anim_props.data[i];
             if (!prop.element || prop.element->type != UFBX_ELEMENT_NODE) continue;
-            propsByNode[(ufbx_node*)prop.element].push_back(&prop);
+            ufbx_node* srcNode = (ufbx_node*)prop.element;
+            propsByNode[srcNode].push_back(&prop);
+            animatedNodeNames.insert(std::string(srcNode->name.data, srcNode->name.length));
         }
 
-        // Match every animated node to a skeleton joint by name and parent hierarchy
+        // Match every animated node to a skeleton joint by name and parent hierarchy.
+        // Animation-only clips exported from a rig with an extra container (for example a
+        // Mixamo clip whose root "Hips" has no "Armature" parent) are accepted here and
+        // converted through world-space deltas later in this function.
         std::map<ufbx_node*, int> matchedNodes;
+        std::set<ufbx_node*> rootRemapNodes;
         std::set<int> animatedJoints;
         for (std::map<ufbx_node*, std::vector<const ufbx_anim_prop*>>::iterator it = propsByNode.begin();
              it != propsByNode.end(); ++it)
@@ -1008,9 +1087,19 @@ namespace osgVerse
                 : std::string();
             if (parentName != animParentName)
             {
-                rep.parentMismatches.push_back(nodeName + " (animation: '" + animParentName
-                    + "', skeleton: '" + parentName + "')");
-                continue;
+                bool sourceIsRoot = (!srcNode->parent || srcNode->parent == scene->root_node ||
+                                     srcNode->parent->name.length == 0);
+                bool targetParentAnimated = animatedNodeNames.find(parentName) != animatedNodeNames.end();
+                if (sourceIsRoot && !targetParentAnimated && !parentName.empty())
+                {
+                    rootRemapNodes.insert(srcNode);
+                }
+                else
+                {
+                    rep.parentMismatches.push_back(nodeName + " (animation: '" + animParentName
+                        + "', skeleton: '" + parentName + "')");
+                    continue;
+                }
             }
 
             matchedNodes[srcNode] = joint; animatedJoints.insert(joint);
@@ -1039,12 +1128,115 @@ namespace osgVerse
 
         // Convert matched tracks into per-joint animation data, then let PlayerAnimation build it
         std::vector<PlayerAnimation::AnimationData> dataList(jointNames.size());
+        std::vector<osg::Matrix> targetRestWorld;
+        if (!rootRemapNodes.empty() && bindings.size() == jointNames.size())
+        {
+            targetRestWorld.assign(jointNames.size(), osg::Matrix::identity());
+            for (size_t j = 0; j < bindings.size(); ++j)
+            {
+                osg::Matrix local = bindings[j].toMatrix();
+                int p = bindings[j].parent;
+                targetRestWorld[j] = (p >= 0 && p < (int)j) ? (local * targetRestWorld[p]) : local;
+            }
+        }
+        ufbx_anim* anim = (selectedStack && selectedStack->anim) ? selectedStack->anim : scene->anim;
+        double animT0 = selectedStack ? selectedStack->time_begin : 0.0;
+        double animT1 = selectedStack ? selectedStack->time_end : 0.0;
+        std::map<int, osg::Quat> previousRootRotations;
+        std::function<osg::Matrix(ufbx_node*, double)> evaluateSourceWorld = [&](ufbx_node* node, double time) -> osg::Matrix
+        {
+            if (!node) return osg::Matrix::identity();
+            osg::Matrix local;
+            if (node == scene->root_node)
+                local = fbxMatrixToOsg(node->node_to_parent);
+            else if (anim)
+                local = fbxTransformToOsg(ufbx_evaluate_transform(anim, node, time));
+            else
+                local = fbxMatrixToOsg(node->node_to_parent);
+            return (node->parent) ? (local * evaluateSourceWorld(node->parent, time)) : local;
+        };
+
         bool hasKeyframes = false;
         for (std::map<ufbx_node*, int>::iterator it = matchedNodes.begin();
              it != matchedNodes.end(); ++it)
         {
             int joint = it->second; ufbx_node* srcNode = it->first;
             PlayerAnimation::AnimationData& animData = dataList[joint];
+            if (rootRemapNodes.find(srcNode) != rootRemapNodes.end() &&
+                targetRestWorld.size() == jointNames.size())
+            {
+                // Root bone whose parent container is absent in the clip (e.g. Armature):
+                // transfer world-space motion delta from the clip's rest pose into the target
+                // parent space. This also fixes the scale difference between a cm clip root
+                // and a rig whose Armature cancels the unit scale.
+                osg::Matrix srcRestWorld = fbxMatrixToOsg(srcNode->node_to_world);
+                osg::Matrix srcRestRot = extractRotationMatrix(srcRestWorld);
+                osg::Matrix targetRestRot = extractRotationMatrix(targetRestWorld[joint]);
+                int parentJoint = jointParents[joint];
+                osg::Matrix targetParentRestInv = (parentJoint >= 0)
+                    ? osg::Matrix::inverse(targetRestWorld[parentJoint]) : osg::Matrix::identity();
+
+                std::set<double> keyTimes;
+                const std::vector<const ufbx_anim_prop*>& props = propsByNode[srcNode];
+                for (size_t i = 0; i < props.size(); ++i)
+                {
+                    ufbx_anim_value* av = props[i]->anim_value; if (!av) continue;
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        ufbx_anim_curve* cv = av->curves[c]; if (!cv) continue;
+                        for (size_t k = 0; k < cv->keyframes.count; ++k)
+                            keyTimes.insert(cv->keyframes[k].time);
+                    }
+                }
+                if (keyTimes.empty()) { keyTimes.insert(animT0); keyTimes.insert(animT1); }
+                std::vector<double> uniqueTimes;
+                for (std::set<double>::iterator kt = keyTimes.begin(); kt != keyTimes.end(); ++kt)
+                {
+                    if (!uniqueTimes.empty() && std::fabs(*kt - uniqueTimes.back()) < 1e-5)
+                        continue;
+                    uniqueTimes.push_back(*kt);
+                }
+
+                for (size_t ti = 0; ti < uniqueTimes.size(); ++ti)
+                {
+                    double time = uniqueTimes[ti];
+                    osg::Matrix srcAnimWorld = evaluateSourceWorld(srcNode, time);
+                    osg::Matrix deltaRot = osg::Matrix::inverse(srcRestRot) *
+                                           extractRotationMatrix(srcAnimWorld);
+                    osg::Matrix targetWorldRot = targetRestRot * deltaRot;
+                    osg::Quat q = rotationMatrixToQuat(targetWorldRot);
+                    std::map<int, osg::Quat>::iterator prev = previousRootRotations.find(joint);
+                    if (prev != previousRootRotations.end())
+                    {
+                        const osg::Quat& pq = prev->second;
+                        if (pq.x() * q.x() + pq.y() * q.y() + pq.z() * q.z() + pq.w() * q.w() < 0.0f)
+                            q = osg::Quat(-q.x(), -q.y(), -q.z(), -q.w());
+                    }
+                    previousRootRotations[joint] = q;
+
+                    osg::Vec3 targetWorldPos = targetRestWorld[joint].getTrans() +
+                        (srcAnimWorld.getTrans() - srcRestWorld.getTrans());
+                    osg::Matrix targetWorld = osg::Matrix::rotate(q) *
+                                              osg::Matrix::translate(targetWorldPos);
+                    osg::Matrix localMat = targetWorld * targetParentRestInv;
+                    osg::Vec3 localPos, localScale; osg::Quat localRot, so;
+                    localMat.decompose(localPos, localRot, localScale, so);
+                    float rotLen = localRot.length();
+                    if (rotLen > 1e-8f)
+                        localRot = osg::Quat(localRot.x() / rotLen, localRot.y() / rotLen,
+                                             localRot.z() / rotLen, localRot.w() / rotLen);
+                    else localRot = osg::Quat();
+                    float t = (float)time;
+                    animData._positionFrames.push_back(std::pair<float, osg::Vec3>(t, localPos));
+                    animData._rotationFrames.push_back(
+                        std::pair<float, osg::Vec4>(t, localRot.asVec4()));
+                    animData._scaleFrames.push_back(std::pair<float, osg::Vec3>(t, localScale));
+                }
+                if (!animData._positionFrames.empty() || !animData._rotationFrames.empty() ||
+                    !animData._scaleFrames.empty()) hasKeyframes = true;
+                continue;
+            }
+
             const std::vector<const ufbx_anim_prop*>& props = propsByNode[srcNode];
             for (size_t i = 0; i < props.size(); ++i)
                 convertFbxAnimationProp(animData, *(props[i]), (int)srcNode->rotation_order);

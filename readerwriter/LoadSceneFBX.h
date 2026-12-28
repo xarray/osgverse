@@ -7,6 +7,7 @@
 #include <iterator>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -72,11 +73,23 @@ namespace osgVerse
         };
         std::map<osg::Geode*, SkinningData> _skinningDataMap;
         
+        struct BlendShapeTarget
+        {
+            BlendShapeAnimation* callback;
+            unsigned int shapeIndex;
+            BlendShapeTarget(BlendShapeAnimation* cb = NULL, unsigned int idx = 0)
+                : callback(cb), shapeIndex(idx) {}
+        };
+        void collectBlendShapeAnimation(ufbx_anim_layer* layer, double t0, double t1,
+                                        std::vector<PlayerAnimation::BlendShapeAnimationTrack>& tracks);
+
         std::map<unsigned int, osg::observer_ptr<osg::MatrixTransform>> _boneToNodeMap;
         std::map<unsigned int, osg::ref_ptr<osg::MatrixTransform>> _nodes;
         std::map<unsigned int, osg::ref_ptr<osg::Image>> _images;
         std::map<ufbx_material*, osg::ref_ptr<osg::StateSet>> _materials;
         std::map<ufbx_material*, osg::ref_ptr<osg::Texture>> _ormTextureMap;
+        std::map<ufbx_blend_channel*, std::vector<BlendShapeTarget>> _blendShapeTargets;
+        std::set<std::string> _blendShapeNames;
         std::map<osg::Transform*, PlayerAnimation::AnimationData> _animations;
         std::map<osg::Transform*, std::pair<int, osg::Vec3d>> _animationStates;
 

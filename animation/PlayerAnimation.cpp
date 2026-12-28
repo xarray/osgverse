@@ -5,6 +5,8 @@
 #include "pipeline/Utilities.h"
 #include <osg/io_utils>
 #include <osg/Version>
+#include <algorithm>
+#include <set>
 #include <osg/MatrixTransform>
 #include <osg/TriangleIndexFunctor>
 #include <osgDB/ReadFile>
@@ -1891,6 +1893,41 @@ void PlayerAnimation::setBlendShape(const std::string& key, float weight)
                                                  : _blendshapes[i]->getBlendShapeData(key);
         if (bsd != NULL) bsd->weight = weight;
     }
+}
+
+bool PlayerAnimation::loadBlendShapeAnimation(
+    const std::string& key, const std::vector<BlendShapeAnimationTrack>& tracks)
+{
+    OzzAnimation* ozz = static_cast<OzzAnimation*>(_internal.get());
+    if (ozz == NULL) return false;
+    std::map<std::string, OzzAnimation::AnimationSampler>::iterator itr = ozz->_animations.find(key);
+    if (itr == ozz->_animations.end())
+    {
+        OSG_WARN << "[PlayerAnimation] Cannot add blendshape tracks to unknown animation: "
+                 << key << std::endl; return false;
+    }
+
+    OzzAnimation::AnimationSampler& sampler = itr->second;
+    sampler.morphTracks.clear();
+    for (size_t i = 0; i < tracks.size(); ++i)
+    {
+        const BlendShapeAnimationTrack& src = tracks[i];
+        if (!src.callback || src.frames.empty()) continue;
+        int meshIndex = -1;
+        for (size_t m = 0; m < _blendshapes.size(); ++m)
+        {
+            if (_blendshapes[m].get() == src.callback) { meshIndex = (int)m; break; }
+        }
+        if (meshIndex < 0 || src.shapeIndex >= src.callback->getNumBlendShapes()) continue;
+
+        OzzAnimation::AnimationSampler::MorphTrack track;
+        track.meshIndex = meshIndex; track.shapeIndex = src.shapeIndex; track.frames = src.frames;
+        std::sort(track.frames.begin(), track.frames.end(),
+                  [](const std::pair<float, float>& a, const std::pair<float, float>& b)
+                  { return a.first < b.first; });
+        sampler.morphTracks.push_back(track);
+    }
+    return !sampler.morphTracks.empty();
 }
 
 void PlayerAnimation::clearAllBlendShapes()

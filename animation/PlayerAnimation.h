@@ -232,6 +232,19 @@ namespace osgVerse
         void clearAllBlendShapes();
         std::vector<std::string> getBlendshapeNames() const;
 
+        /** Per-shape weight curve for named animation clips. `frames` holds (normalized time
+            ratio [0,1], weight) pairs; while a clip with tracks is active the corresponding
+            blend shape weights are sampled from the clip time instead of manual weights. */
+        struct BlendShapeAnimationTrack
+        {
+            BlendShapeAnimation* callback;
+            unsigned int shapeIndex;
+            std::vector<std::pair<float, float>> frames;
+            BlendShapeAnimationTrack() : callback(NULL), shapeIndex(0) {}
+        };
+        bool loadBlendShapeAnimation(const std::string& key,
+                                     const std::vector<BlendShapeAnimationTrack>& tracks);
+
         BlendShapeAnimation* getBlendShapeCallback(int i) { return _blendshapes[i].get(); }
         const BlendShapeAnimation* getBlendShapeCallback(int i) const { return _blendshapes[i].get(); }
         unsigned int getNumBlendShapeCallbacks() const { return _blendshapes.size(); }

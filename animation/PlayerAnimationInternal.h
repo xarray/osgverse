@@ -59,7 +59,15 @@ public:
             // from structure data would leak the buffer of the previous one
             if (buffer != NULL) ozz::memory::default_allocator()->Deallocate(buffer);
         }
+        struct MorphTrack
+        {
+            int meshIndex;
+            unsigned int shapeIndex;
+            std::vector<std::pair<float, float>> frames;
+            MorphTrack() : meshIndex(-1), shapeIndex(0) {}
+        };
         ozz::animation::Animation animation;
+        std::vector<MorphTrack> morphTracks;
         //ozz::animation::SamplingCache cache;
         ozz::vector<ozz::math::SoaTransform> locals;
         ozz::vector<ozz::math::SimdFloat4> jointWeights;
