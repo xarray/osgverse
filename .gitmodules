@@ -3,4 +3,4 @@
 	url = https://gitee.com/xarray/bim_reader.git
 [submodule "helpers/vksplat"]
 	path = helpers/vksplat
-	url = https://github.com/harry7557558/vksplat
+	url = https://gitee.com/xarray/vksplat.git
