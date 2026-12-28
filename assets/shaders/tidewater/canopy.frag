@@ -188,7 +188,9 @@ void main()
     // sun the port's Lambert term under-reads; lifting only the direct (ndl-weighted) term keeps
     // the dense shade dark (an unshadowed additive fill flattened the crown contrast and cost
     // SSIM). 1.0 at TOD 15.0-16.2, up to 1 + gain at the 7.9 deg tLowSun camera.
-    float lowK = 1.0 - smoothstep(canopyLowSun.y, canopyLowSun.z, sunDir.z);
+    // Wave 20 (forest10): the low-sun direct gain is a SUN effect; keep it off the moon (night).
+    float lowK = (1.0 - smoothstep(canopyLowSun.y, canopyLowSun.z, sunDir.z))
+              * clamp(1.0 - twNight, 0.0, 1.0);
     vec3 sunLow = vec3(1.0) + lowK * canopyLowSun.x * vec3(1.03, 0.97, 1.03);
     // Wave 16 (forest7): warm grazing-sun fill (see canopy_imp.frag); same band + night gating.
     float lowWarmK = smoothstep(canopyWarmFill.y, canopyWarmFill.z, sunDir.z)

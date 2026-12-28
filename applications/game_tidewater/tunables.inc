@@ -133,6 +133,11 @@ struct Values
     // floor away from the reference and the deck empties out (0.30 puts the floor at 0.71, above
     // the weather field's own 0.571 ceiling).
     float cloudCover  = 0.40f;    // effective deck coverage (SkyProClouds PRESET.shape.coverage)
+    // Wave20 misc10: the 0.40 daylight calibration is camera dependent. Boat cameras (deck/helm
+    // modes, incl. the boatFish/boatHelm bench views) and high daylight aerial eyes keep the
+    // reference's 0.49 deck cover; everything else (beach, sunFlare, waterline, low-sun tLowSun...)
+    // stays at 0.40. TW_CCGATE=0 turns the gate off for a same-exe A/B.
+    float cloudCoverGate = 1.0f;
     float cirrus      = 0.25f;    // high ice-crystal veil
     float cirrusGain  = 1.00f;    // TW_CIRG, the cirrus optical-depth gain
     float shafts      = 1.00f;    // volumetric light shafts in the haze
@@ -1027,6 +1032,7 @@ static void readEnv()
         { "TW_CB",          &g_v.cloudBase },
         { "TW_CT",          &g_v.cloudThick },
         { "TW_CC",          &g_v.cloudCover },
+        { "TW_CCGATE",      &g_v.cloudCoverGate },
         { "TW_CSUN",        &g_v.cloudSunGain },
         { "TW_CAMB",        &g_v.cloudAmbientGain },
         { "TW_TURBIDITY",   &g_v.turbidity },

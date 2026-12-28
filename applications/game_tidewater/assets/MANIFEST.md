@@ -20,7 +20,7 @@
 ## 路径约定
 
 - 运行时通过环境变量 **`TW_ASSET_DIR`** 指向 `applications/game_tidewater/assets/`
-  （`tools/shot.ps1`、`run_tidewater.ps1` 已设置）。源码仍保留**旧开发机的绝对路径 fallback 常量**（未改），
+  （`tools/shot.ps1`、`tools/run_tidewater.ps1` 已设置）。源码仍保留**旧开发机的绝对路径 fallback 常量**（未改），
   所以**直接跑 exe 时请设 `TW_ASSET_DIR`**。
 - `props_scene.inc` 的 `twScan::DIR` 已改为跟随 `g_assetDir`；鲸鱼/音频/云等也都从 `TW_ASSET_DIR`
   （`ASSET_DIR`/`g_assetDir`）读取，不再有写死的本机资产路径。
@@ -175,8 +175,8 @@ node tools/assets/repack_props.mjs --preview tmp/m0   # 可选：写 atlas/signs
 #    运行时的 cloudmap/weather 由 gen/tw_gen_cloud.h 自动生成，无需 bootstrap。
 
 # 5) 生成类资产（20 文件）不需要 bootstrap：首次运行自动生成到 gen_cache/；
-#    需要导出到磁盘时（在 build\verse\bin 下、带好 PATH，或用 run_tidewater.ps1 传参）：
-powershell -NoProfile -ExecutionPolicy Bypass -File run_tidewater.ps1 --bake-assets tmp\gen_export
+#    需要导出到磁盘时（在 build\verse\bin 下、带好 PATH，或用 tools/run_tidewater.ps1 传参）：
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/run_tidewater.ps1 --bake-assets tmp\gen_export
 
 # 6) keyart / loader：M2 待做（reference/public/ui/keyart*.jpg），当前不生成。
 ```

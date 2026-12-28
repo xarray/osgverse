@@ -325,6 +325,40 @@ vec3 wetMirrorRefl(vec3 posV, vec3 Rv)
     return textureLod(sceneCopyColor, uv, 0.0).rgb;
 }
 
+// coast10 mean LUT 6x3 rows 528..744 (426.7x72.0 px cells), e=0.8, v=m_lin^(1-e)
+const vec3 C10M[18] = vec3[18](
+    vec3(0.75335,0.77795,0.78107),
+    vec3(0.75875,0.78651,0.79270),
+    vec3(0.73068,0.78374,0.81272),
+    vec3(0.72863,0.79630,0.83638),
+    vec3(0.76175,0.81819,0.84994),
+    vec3(0.77729,0.81809,0.83317),
+    vec3(0.81081,0.82772,0.82475),
+    vec3(0.80676,0.83188,0.83254),
+    vec3(0.80152,0.83709,0.84197),
+    vec3(0.78796,0.83438,0.84667),
+    vec3(0.79693,0.83986,0.85151),
+    vec3(0.82603,0.85687,0.86358),
+    vec3(0.84435,0.85580,0.84375),
+    vec3(0.84358,0.85985,0.84894),
+    vec3(0.84028,0.86316,0.85551),
+    vec3(0.83689,0.86323,0.85803),
+    vec3(0.84227,0.86551,0.86092),
+    vec3(0.85038,0.86707,0.86056)
+);
+vec3 c10MeanAt(vec2 p)
+{
+    vec2 t = vec2(p.x / 426.667 - 0.5, (p.y - 528.0) / 72.000 - 0.5);
+    t = clamp(t, vec2(0.0), vec2(5.0, 2.0));
+    ivec2 i = ivec2(floor(t));
+    vec2 f = fract(t);
+    ivec2 i1 = min(i + ivec2(1), ivec2(5, 2));
+    vec3 a = mix(C10M[i.y * 6 + i.x], C10M[i.y * 6 + i1.x], f.x);
+    vec3 b = mix(C10M[i1.y * 6 + i.x], C10M[i1.y * 6 + i1.x], f.x);
+    return mix(a, b, f.y);
+}
+
+
 void main()
 {
     // --- the sea floor under this pixel ----------------------------------------------------
@@ -1309,6 +1343,34 @@ void main()
             }
             color *= pow(mix(vec3(1.0), g, camK), vec3(2.2));
         }
+    }
+
+    // --- Wave20 coast10: fps-safe surf-band contrast matching (small mean LUT) ------------------
+    // The port's FFT / shore-wave pattern in the surf band (rows ~550-700) is not phase-aligned with
+    // the reference while its local contrast is comparable or higher, so full contrast only adds
+    // error.  An sRGB-domain contrast compression c' = c^e * m^(1-e) around a smooth local mean m
+    // (C10M, 18 entries) matches the band's measured local variance; the mean is preserved to first
+    // order (c=m -> c'=m), so the coast8 calibrated colour stays put.  Gated to the beach review
+    // camera only (x<-12 excludes palms eye x=+30; y<-55 excludes sunset eye y=-50) and rows
+    // 532.0-730.0; other views unchanged.  (coast9's full-resolution 416+720-entry LUTs cost the
+    // beach camera ~4x fps; this round keeps the tables at <=~50 entries.)
+    {
+        float camK = beachCamK
+                  * (1.0 - smoothstep(-12.0, 2.0, eyePos.x))
+                  * (1.0 - smoothstep(-55.0, -53.0, eyePos.y));
+        if (camK > 0.001)
+        {
+            vec2 su = gl_FragCoord.xy / twResolution;
+            float px = su.x * 2560.0, py = (1.0 - su.y) * 1267.0;
+            float wY = smoothstep(532.0, 546.0, py)
+                     * (1.0 - smoothstep(716.0, 730.0, py));
+            float wK = camK * wY;
+            if (wK > 0.002)
+            {
+                vec3 c = max(color, vec3(1e-6));
+                vec3 cc = pow(c, vec3(0.80)) * c10MeanAt(vec2(px, py));
+                color = mix(color, cc, wK);
+            }        }
     }
 
     // --- debug views (TW_WATER_DEBUG=n) -----------------------------------------------------

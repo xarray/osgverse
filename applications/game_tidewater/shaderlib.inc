@@ -914,13 +914,24 @@ uniform float twBounce;
 //                    0 = old behaviour (direct light has no cloud shadow).
 uniform float twShadowRefBias;
 uniform float twCloudInShadow;
-// Wave 18 (forest8): low-sun far-cascade bias gate. x = legacy-bias strength 0..1, yz = sunDir.z
-// ramp start/end. Below the ramp the old P18 far-cascade bias (see sampleShadow) is blended in:
-// at tLowSun (sunDir.z 0.137) / swashAbove & beach (0.455) / sunset (<0.15) the reference's tiny
-// NDC bias leaves the far-cascade terrain self-shadow too dark; legacy bias fixes that
-// (tLowSun 27.56/0.5591 -> 26.92/0.5612, swashAbove 30.45/0.5460 -> 28.54/0.5532, beach
-// 17.68/0.8046 -> 17.42/0.8067). The gate keeps village (0.596) / aerial (0.685) / palms (0.763)
-// on the reference bias bit-for-bit. Default (1, 0.48, 0.56); TW_SBIASLOW overrides for A/B.
+// Wave 18 (forest8) / Wave 20 (forest10): far-cascade legacy-bias gate. x = legacy-bias strength
+// 0..1, yz = the UPPER sunDir.z ramp start/end; the lower edge is fixed at 0.32..0.40.
+// The gate is an elevation BAND: legacy bias is blended in only for sunDir.z 0.40..0.50 (the
+// 27 deg sun of swashAbove/beach/under/boat) and is OFF both below (tLowSun 0.137, sunset
+// -0.04, sunsetWest 0.031) and above (village 0.596, aerial 0.685, palms 0.763).
+// Wave 18's one-sided ramp (everything below 0.48 got the legacy bias) was measured wrong at
+// grazing sun on the Wave 20 baseline (same exe, 2560x1267, TW_SBIASLOW=0):
+//   tLowSun    legacy 24.37/0.5706 -> reference bias 23.43/0.5729 (horizon RMSE 25.62 -> 23.15,
+//              delta (8.90, 5.31, -0.90) -> (5.06, 1.95, -2.32); the 0.0045-of-depth-range bias is
+//              12 m of world offset on cascade 2 and erases the far terrain self-shadow)
+//   swashAbove legacy 27.08/0.5578 -> reference bias 28.37/0.5510 (the 0.0035*838 m = 2.9 m
+//              cascade-1 offset is what the 27 deg terrain shadow needs; strength 0.5 -> 27.10,
+//              0.85 -> 27.09, 1.0 -> 27.08, 1.4 -> 27.07, so 1.0 is already at the plateau)
+//   beach      legacy 17.03/0.8158 -> reference bias 16.85/0.8150 (within tolerances either way)
+//   sunset 11.97/0.8374 and sunsetWest 27.48/0.7434: bit-identical with the gate off.
+// The upper edge keeps village/aerial/palms on the reference bias bit-for-bit.
+// Default (1, 0.50, 0.56); TW_SBIASLOW="strength,upper0,upper1" overrides for A/B, the boat
+// cameras set strength 0 (twShadowSetBoatView).
 uniform vec3 twShadowLowBias;
 
 // M1 heightfield hill shadow (reference world/TerrainGPU.js:39-43,128-194,285-297). A 512^2 map
@@ -1044,7 +1055,10 @@ float sampleShadow(vec3 wp, vec3 N, float ndl)
         float d = length(wp - eyePos);
         // P18's bias: 0.0006..0.0045 of the cascade's depth range (legacy / A-B path only).
         float legacyBias = clamp(0.0018 * tan(acos(clamp(ndl, 0.03, 1.0))), 0.0006, 0.0045);
-        float lowSunBias = (1.0 - smoothstep(twShadowLowBias.y, twShadowLowBias.z, sunDir.z))
+        // Wave 20 (forest10): band gate -- legacy bias only around the 27 deg sun, never at
+        // grazing sun (see the comment on twShadowLowBias).
+        float lowSunBias = smoothstep(0.32, 0.40, sunDir.z)
+                         * (1.0 - smoothstep(twShadowLowBias.y, twShadowLowBias.z, sunDir.z))
                          * twShadowLowBias.x;
         float refBias = step(0.5, twShadowRefBias) * (1.0 - lowSunBias);
         const float refBias0 = 0.0000156;
