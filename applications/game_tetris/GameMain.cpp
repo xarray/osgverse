@@ -84,6 +84,7 @@ int main(int argc, char** argv)
     viewer.setCameraManipulator(manipulator);
     viewer.addEventHandler(new TetrisInputHandler(&gameLogic, &viewer));
     viewer.setSceneData(root.get());
+    viewer.setUpViewOnSingleScreen(0);
     viewer.realize();
     osgVerse::configureViewerForAgent(arguments, &viewer);
     gameLogic.start();

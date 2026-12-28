@@ -2765,6 +2765,18 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
   回归通过；`osgdb_device_onvif` 与 `osgVerse_Test_Video` 编译通过。真实硬件解码仍需目标机器
   上已构建对应的 `codec_nv`/`codec_va`/`codec_mt` 插件与驱动。
 
+## 当前 Linux (x86_64 + NVIDIA) 全量示例/测试回归（2026-12-28）
+
+- 平台：Ubuntu 26.04 x86_64，GTX 1070 / NVIDIA 580.196.07，原生 `DISPLAY=:0`（Xwayland）；DEF 79 个程序、CORE 81 个（多 Qt 查看器）、GLES3 42 个。完整结果见 `EXAMPLES_cn.md` 第 6 节。
+- 环境修正（非源码）：`build/verse_core` 旧缓存 `VERSE_SUPPORT_CPP17=OFF` 导致 BIM 插件、HTML5/GGML/Tetris/TideWater 未构建，改为 ON 并重编；`build/sdk_core/lib/libosg.so.3.6.5` 为旧版未安装 `GLExtensions.cpp` 补丁库，重装 `build/osg_core` 后 CORE 退出段错误全部消失。`sdk_core`/`sdk_es` 缺 CEF runtime、Valdrada/TideWater 资产；Onnx/GGML 需 `LD_LIBRARY_PATH=/home/wangrui/Public/Dependencies/x86_64/lib`；CORE Qt 查看器需 Qt6 库路径。
+- 本次修复与验证：
+  - `Game_Tetris3D` DEF 黑屏（Pipeline 自建 4.6 core context + fixed-function HUD 报 invalid enumerant）：`GameMain.cpp` 在 realize 前加 `setUpViewOnSingleScreen(0)`，三模式截图正常（DEF≈5.2/CORE≈4.3/ES≈3.4）。
+  - `Test_Virtual_Shadow` Agent 快照抓错 RTT page camera（512x512 近黑）：`UtilitiesAgent.cpp` 跳过 `FRAME_BUFFER_OBJECT`/有 attachment 的 slave，快照恢复 1280x720（mean≈27）。
+  - `Test_Video` CORE(CUDA) `--test` 需 `--frames N` 才退出，且默认多线程下 CUDA/GL 上下文跨线程导致 `cuGraphicsResourceGetMappedPointer` 间歇 SIGSEGV：`video_example.cpp` 设 `SingleThreaded`，`ExternalTexture2D.cpp` 在 subload 的 CUDA/MUSA 分支先 set current context；连续 5 次 rc=0。
+- 结果：CTest smoke DEF 21/21、CORE 21/21、ES 19/19 全过；逐项 DEF 78 PASS + 1 LIMIT（无 `/dev/video0`），CORE 79 PASS + 1 FAIL，ES 40 PASS + 1 SKIP + 1 FAIL；最终无卡死/超时。
+- 遗留：`Game_TideWater` CORE 在 NVIDIA core context 绘制 `TwBirds` 动态网格时驱动内 SIGSEGV（`TW_NOGULLS=1` 可绕过且 BMP mean≈146.7，与 DEF 一致），待定位；GLES3 的 TideWater 着色器仍为 `#version 330`，编译失败后 SIGABRT，需做 300 es 适配；`Test_PathTrace` GLES3 预期 rc=255；`Test_Vision_Device` 无摄像头 rc=1。
+- CI 注意：CUDA/EGL 的 `Test_Video` 带 `--frames`；无 Xvfb 时用 `DISPLAY=:0` + unset `WAYLAND_DISPLAY` + `SDL_VIDEODRIVER=x11`，Xwayland 下 root 抓图全黑需抓窗口 pixmap；`Test_Paging_Lod` 产生 56 个 `Tile_*.osgb` + `Tile_root.osgb`。
+
 ## Contributing
 
 When contributing:

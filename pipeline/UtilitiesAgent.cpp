@@ -553,12 +553,27 @@ bool osgVerse::applyAgentOptions(osgViewer::View* viewer, const AgentOptions& op
     // for a plain viewer
     osg::ref_ptr<ScreenSnapshotCallback> callback = new ScreenSnapshotCallback(false, options.fps);
     callback->setFilePrefix(options.output);
-    osg::Camera* shotCamera = viewer->getCamera();
+    osg::Camera* shotCamera = NULL;
     for (unsigned int i = viewer->getNumSlaves(); i > 0; --i)
     {
         osg::View::Slave& slave = viewer->getSlave(i - 1);
-        if (slave._camera.valid() && slave._camera->getGraphicsContext())
-        { shotCamera = slave._camera.get(); break; }
+        osg::Camera* cam = slave._camera.get();
+        if (!cam || !cam->getGraphicsContext()) continue;
+        // Skip RTT slaves (e.g. virtual-shadow page cameras, deferred stages): they share the
+        // window context but do not contain the image presented on screen
+        if (cam->getRenderTargetImplementation() == osg::Camera::FRAME_BUFFER_OBJECT ||
+            !cam->getBufferAttachmentMap().empty()) continue;
+        shotCamera = cam; break;
+    }
+    if (shotCamera == NULL)
+    {
+        shotCamera = viewer->getCamera();
+        for (unsigned int i = viewer->getNumSlaves(); i > 0; --i)
+        {
+            osg::View::Slave& slave = viewer->getSlave(i - 1);
+            if (slave._camera.valid() && slave._camera->getGraphicsContext())
+            { shotCamera = slave._camera.get(); break; }
+        }
     }
 
     if (shotCamera)

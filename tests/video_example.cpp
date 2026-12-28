@@ -142,6 +142,7 @@ int main(int argc, char** argv)
     viewer.setCameraManipulator(manipulator.get());
     viewer.setSceneData(root.get());
     viewer.setUpViewOnSingleScreen(0);
+    viewer.setThreadingModel(osgViewer::Viewer::SingleThreaded);
 
 #if defined(VERSE_WITH_CUDA) || defined(VERSE_WITH_MUSA)
     CUcontext inputContext = osgVerse::CudaAlgorithm::initializeContext(0);

@@ -373,12 +373,14 @@ void GpuResourceReaderBase::subload(const osg::Texture2D& texture, osg::State& s
 #ifdef VERSE_WITH_CUDA
         CUdeviceptr devBackBuffer; size_t size = 0;
 #  ifdef VERSE_ENABLE_MTT
+        ck(muCtxSetCurrent(H->cuContext));
         if (!H->cuResource) ck(muGraphicsGLRegisterBuffer(&(H->cuResource), H->pbo, MU_GRAPHICS_REGISTER_FLAGS_WRITE_DISCARD));
         ck(muGraphicsMapResources(1, &(H->cuResource), 0));
         ck(muGraphicsResourceGetMappedPointer(&devBackBuffer, &size, H->cuResource));
         ck(muMemcpyAsync(devBackBuffer, H->deviceFrame, size, 0));
         ck(muGraphicsUnmapResources(1, &(H->cuResource), 0));
 #  else
+        ck(cuCtxSetCurrent(H->cuContext));
         if (!H->cuResource) ck(cuGraphicsGLRegisterBuffer(&(H->cuResource), H->pbo, CU_GRAPHICS_REGISTER_FLAGS_WRITE_DISCARD));
         ck(cuGraphicsMapResources(1, &(H->cuResource), 0));
         ck(cuGraphicsResourceGetMappedPointer(&devBackBuffer, &size, H->cuResource));

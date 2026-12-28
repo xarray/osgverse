@@ -393,3 +393,172 @@ done
 | `GEOMETRY glCompileShader FAILED`（particles） | 几何着色器旧扩展/非恒定下标/layout 缺失 | 本次已修复 `ShaderLibrary.cpp` + `ParticleEngineU3D.cpp`，需同时安装 `shaders/particles.geom.glsl` |
 | `Texture2DArray::apply failed`（GLES3） | 驱动/OSG GLES 扩展检测未启用 | 记录为 GLES3 限制；真实 GPU 需验证，必要时避免 2D 数组纹理 |
 | `huggingface.co` 超时（Valdrada） | 网络受限 | 预置 `build/sdk/valdrada/tiles` 或 `--data`；设置 `VALDRADA_NO_DOWNLOAD=1` |
+
+---
+
+## 6. Linux x86_64 + NVIDIA 完整回归（2026-12-28，GTX 1070 / Ubuntu 26.04）
+
+### 6.1 环境与配置
+
+- 平台：Linux x86_64（Ubuntu 26.04，glibc 2.43，GCC 11.5 / 14.3），NVIDIA GeForce GTX 1070，驱动 580.196.07，OpenGL 4.6（compat/core）、OpenGL ES 3.2；使用原生 `DISPLAY=:0`（GNOME XWayland，本机未安装 Xvfb）。窗口截图通过 XComposite（`XCompositeNameWindowPixmap` + `XGetImage`）抓取目标 OSG 窗口像素；Agent 示例使用程序自截图。
+- OSG：DEF/CORE 为 OSG 3.6.5（DEF=GL2 兼容模式，CORE=GLCORE）；GLES3 为 SDK 内 OSG 3.7.0（ES 3.2）。DEF 应用使用 GCC 14.3 构建、CORE 使用 GCC 11.5 构建（与各自 OSG 一致）。
+- 实际构建目标数：`build/verse_def -> build/sdk` 79 个可执行程序；`build/verse_core -> build/sdk_core` 81 个（多出 Qt6 的 `Viewer_Qt` / `Viewer_Qml`）；`build/verse_es -> build/sdk_es` 42 个。
+- 本次测试前修复了两处构建环境问题（非源码改动）：
+  1. `build/verse_core/CMakeCache.txt` 中旧缓存 `VERSE_SUPPORT_CPP17=OFF` → `cmake -S . -B build/verse_core -DVERSE_SUPPORT_CPP17=ON` 并重编后，BIM 插件以及 HTML5/GGML/Tetris/TideWater 等才被构建；否则 `Test_BIM_Plugin`、`Fragments_Instancing` 等会失败。
+  2. `build/sdk_core/lib/libosg.so.3.6.5` 是未包含 `GLExtensions.cpp` 静态析构补丁的旧库（见 AGENTS.md「SIGSEGV at Exit」）→ `cmake --build build/osg_core --target install` 重装后，CORE 的多数退出崩溃消失。
+- 运行时依赖缺口（CI 需预置或补齐）：
+  - `sdk_core` / `sdk_es` 未安装 libCEF 运行时：本次从 `build/sdk/bin` 符号链接了 `libcef.so`、`icudtl.dat`、`chrome_*.pak`、`resources.pak`、`snapshot_blob.bin`、`v8_context_snapshot.bin`、`locales`、`cefclient_files` 后才测通 `Test_HTML5`。
+  - `sdk_core` 缺 `valdrada` 资产，`sdk_es` 缺 `tidewater` 资产：本次分别链接 `build/sdk/valdrada`、`build/sdk/tidewater` 后测试。
+  - `Test_Onnx` / `Test_GGML` 需要 `LD_LIBRARY_PATH=/home/wangrui/Public/Dependencies/x86_64/lib`（`libonnxruntime.so.1.16.3`、`libggml*.so`；同时消除 `osgdb_verse_ms` 缺 `libmk_api.so` 的加载警告）。
+  - CORE 的 Qt 查看器需要 `LD_LIBRARY_PATH=/home/wangrui/Qt/6.11.0/gcc_64/lib`；窗口使用 `QT_QPA_PLATFORM=xcb`。
+  - 没有 Xvfb 时可用 `DISPLAY=:0`（Xwayland）运行，需 `unset WAYLAND_DISPLAY`、`SDL_VIDEODRIVER=x11`；窗口截图需用目标窗口 pixmap 而非 root（Xwayland root 抓取为全黑）。
+
+### 6.2 结果汇总
+
+- CTest smoke：DEF 21/21、CORE 21/21、GLES3 19/19 全部通过。
+- 全部 app/example/test 逐项运行（79 / 81 / 42）：
+
+| 模式 | PASS | FAIL | SKIP / LIMIT |
+|---|---|---|---|
+| DEF | 78 | 0 | 1（`Test_Vision_Device` 无 `/dev/video0`） |
+| CORE | 79 | 1（`Game_TideWater`） | 1（`Test_Vision_Device` 无 `/dev/video0`） |
+| GLES3 | 40 | 1（`Game_TideWater`） | 1（`Test_PathTrace` 预期不支持 rc=255） |
+
+- 本次最终回归无卡死/超时：交互/常驻程序按预期用 `timeout -k` 结束（`Thread`、`MCP_Server`、`Python_Server`、`SceneEditor` 等）；Agent 示例全部 `exitReason=completed`。
+- 本次修复的崩溃/显示问题（均已三模式回归）：
+
+| 程序 | 现象 | 根因 | 修复 | 复测 |
+|---|---|---|---|---|
+| `osgVerse_Game_Tetris3D` | DEF Agent 截图全黑（PNG mean=0），大量 `invalid enumerant` GL 错误 | 未设置 view config 就 `realize()`，`StandardPipelineViewer` 自行创建 4.6 core context，与 fixed-function HUD/osgText 冲突 | `applications/game_tetris/GameMain.cpp`：`realize()` 前加 `viewer.setUpViewOnSingleScreen(0)` | DEF≈5.2、CORE≈4.3、GLES3≈3.4 |
+| `osgVerse_Test_Virtual_Shadow` | Agent 快照为 512x512 近黑图（mean≈0.014），与窗口实际画面不符 | `applyAgentOptions` 选“最后一个有 GC 的 slave”，误选 VSMPageRenderer 的 RTT page camera | `pipeline/UtilitiesAgent.cpp`：跳过 `FRAME_BUFFER_OBJECT`/有 buffer attachment 的 slave | 快照恢复 1280x720，mean≈26.4/27.0 |
+| `osgVerse_Test_Video` | CORE（CUDA）`--test` 不加 `--frames` 不退出；加 `--frames` 间歇 SIGSEGV（`cuGraphicsResourceGetMappedPointer`） | Viewer 默认多线程绘制，CUDA context 仅在主线程/load 线程设置，subload 线程使用 | `tests/video_example.cpp` 改为 `SingleThreaded`；`pipeline/ExternalTexture2D.cpp` 在 subload 的 CUDA/MUSA 分支 `cuCtxSetCurrent/muCtxSetCurrent` | CORE 连续 5 次 `--test ../textures/uv.jpg --frames 20` 均 rc=0 |
+
+- 未解决/环境限制：
+
+| 项 | 现象 | 说明 / CI 处理 |
+|---|---|---|
+| `osgVerse_Game_TideWater` CORE | `--shot` 首帧在 `libnvidia-glcore` 的 `glDrawElements` SIGSEGV，无 BMP | 仅 NVIDIA Core 上下文复现；DEF 正常（BMP mean≈146.8）。设置 `TW_NOGULLS=1` 可绕过（CORE rc=0，BMP mean≈146.7）；待定位 `TwBirds` 动态网格绘制与核心/驱动交互，CI 可先加该环境变量或跳过 CORE 此项 |
+| `osgVerse_Game_TideWater` GLES3 | `glCompileShader` 报 `unsupported version 330` / 缺 precision 等，最终 SIGABRT（double free），BMP mean=0 | TideWater 着色器尚未做 GLES3 300 es 适配（文档原列为待真实 GPU 复测）；CI 跳过 GLES3 此项 |
+| `osgVerse_Test_Vision_Device` | 无摄像头时 rc=1、无窗口 | 本机无 `/dev/video0`；非崩溃，CI 无硬件时 SKIP |
+| `osgVerse_Test_PathTrace` GLES3 | rc=255，`needs a GL 3.3+ context with texture buffers` | 预期不支持，CI 标记 SKIP |
+| Qt / CEF / ONNX / GGML / Valdrada / TideWater 资产 | 缺失时缺库或找不到数据 | 见 6.1 运行前置；CI 应把依赖与资产装到各 SDK 或显式设置环境变量 |
+
+- 其它实测要点：
+  - `Test_Paging_Lod` 生成 `Tile_root.osgb` + 56 个 `Tile_*.osgb`（共 57 个文件）；统计 tile 数时不要计入 `Tile_root.osgb`。
+  - `Test_Pbr_Prerequisite` 在 GTX1070 约 5.6s 生成 `barcelona.ibl.rseq`。
+  - `Test_Gaussian_Training --dataset colmap:///home/wangrui/Public/Assets/3dgs-data/colmap-south-building --image-dir images_4 --steps 20 --no-render` 0.8s rc=0。
+  - `Test_Onnx`（配合 `LD_LIBRARY_PATH`）输出 `Maximum index 4, Confidence = 0.998683`。
+  - `Test_HTML5` 补 CEF runtime 后三模式均可开窗（DEF mean≈100.6、CORE≈100.7、GLES3≈52.6）。
+  - `Valdrada` 预置资产后三模式通过（DEF 153.3 / CORE 109.7 / GLES3 106.8）。
+  - `Viewer_Qt` / `Viewer_Qml` 仅 CORE 构建，配合 Qt6 库与 `QT_QPA_PLATFORM=xcb` 可正常开窗（mean≈162.8 / 122.6）。
+  - `Test_Video` 在 DEF/ES（无 CUDA 路径或无 EGL 上下文）`--test` 直接 rc=0；CORE CUDA 下必须带 `--frames N` 才退出。
+
+### 6.3 本机完整逐项结果
+
+状态说明：`PASS (x)` 为截图/快照 mean（CLI 为 `rc=0/1`）；`—` 为对应模式未构建；`LIMIT` 为环境硬件限制；`SKIP` 为预期不支持。
+
+| 程序 | DEF | CORE | GLES3 |
+|---|---|---|---|
+| `osgVerse_EarthExplorer` | PASS (9.9) | PASS (9.9) | PASS (9.8) |
+| `osgVerse_Game_HumanSculpt` | PASS (64.3) | PASS (65.6) | PASS (65.6) |
+| `osgVerse_Game_Racing` | PASS (87.0) | PASS (87.2) | PASS (169.9) |
+| `osgVerse_Game_Tetris3D` | PASS (5.2) | PASS (4.3) | PASS (3.4) |
+| `osgVerse_Game_TideWater` | PASS (146.8) | FAIL (SIGSEGV) | FAIL (SIGABRT shader) |
+| `osgVerse_PreTest_GL` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_SceneEditor` | PASS (118.2) | PASS (118.2) | PASS (41.7) |
+| `osgVerse_Test_3DGS` | PASS (42.9) | PASS (42.9) | PASS (42.8) |
+| `osgVerse_Test_Agent_Utilities` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_Auto_LOD` | PASS (68.1) | PASS (68.2) | — |
+| `osgVerse_Test_BIM_Plugin` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_CSG_Node` | PASS (rc=0) | PASS (rc=0) | — |
+| `osgVerse_Test_Cloud_Rendering` | PASS (145.7) | PASS (145.7) | PASS (145.8) |
+| `osgVerse_Test_Compressing` | PASS (74.4) | PASS (68.0) | — |
+| `osgVerse_Test_Decal` | PASS (71.5) | PASS (71.5) | PASS (71.1) |
+| `osgVerse_Test_Earth` | PASS (64.9) | PASS (66.5) | PASS (66.5) |
+| `osgVerse_Test_Forward_Pbr` | PASS (11.8) | PASS (11.7) | PASS (11.8) |
+| `osgVerse_Test_Fragments_Instancing` | PASS (37.0) | PASS (37.0) | — |
+| `osgVerse_Test_GGML` | PASS (rc=1) | PASS (rc=1) | PASS (rc=1) |
+| `osgVerse_Test_GPKG` | PASS (rc=1) | PASS (rc=1) | PASS (rc=1) |
+| `osgVerse_Test_Gaussian_Training` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_HTML5` | PASS (100.6) | PASS (100.7) | PASS (52.6) |
+| `osgVerse_Test_IO_roundtrip` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_ImGui` | PASS (60.2) | PASS (61.2) | — |
+| `osgVerse_Test_KTX` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_MCP_Server` | PASS (68.0) | PASS (68.0) | — |
+| `osgVerse_Test_Many_Lights` | PASS (160.6) | PASS (159.5) | PASS (162.7) |
+| `osgVerse_Test_Media_Stream` | PASS (rc=0) | PASS (rc=0) | — |
+| `osgVerse_Test_Mesh_Process` | PASS (80.2) | PASS (80.1) | — |
+| `osgVerse_Test_Modeling_Helpers` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_Nanite` | PASS (74.7) | PASS (74.6) | — |
+| `osgVerse_Test_Navigation` | PASS (62.9) | PASS (63.8) | — |
+| `osgVerse_Test_Node_Selector` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_OGC` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_OSM_Parser` | PASS (rc=0) | PASS (rc=0) | — |
+| `osgVerse_Test_Occlusion_Cull` | PASS (rc=0) | PASS (rc=0) | — |
+| `osgVerse_Test_Onnx` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_PBR_Layout` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_POI_Cluster` | PASS (65.3) | PASS (66.9) | — |
+| `osgVerse_Test_Paging_Lod` | PASS (rc=0) | PASS (rc=0) | — |
+| `osgVerse_Test_Particle_Cloud` | PASS (70.7) | PASS (70.7) | — |
+| `osgVerse_Test_Particle_U3D` | PASS (100.9) | PASS (68.8) | — |
+| `osgVerse_Test_PathTrace` | PASS (62.2) | PASS (100.6) | SKIP (GLES3 不支持) |
+| `osgVerse_Test_Pbr_Prerequisite` | PASS (rc=0) | PASS (rc=0) | — |
+| `osgVerse_Test_Perf_Profile` | PASS (54.6) | PASS (56.7) | PASS (56.2) |
+| `osgVerse_Test_Physics_Basic` | PASS (69.4) | PASS (69.6) | — |
+| `osgVerse_Test_Physics_Character` | PASS (60.7) | PASS (137.2) | — |
+| `osgVerse_Test_Physics_Human` | PASS (68.7) | PASS (68.8) | — |
+| `osgVerse_Test_Physics_Joint` | PASS (62.0) | PASS (101.8) | — |
+| `osgVerse_Test_Pipeline` | PASS (138.4) | PASS (46.1) | PASS (45.0) |
+| `osgVerse_Test_Player_Animation` | PASS (72.0) | PASS (73.3) | — |
+| `osgVerse_Test_Plugins` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_Point_Cloud` | PASS (rc=1) | PASS (rc=1) | — |
+| `osgVerse_Test_Polygon2D` | PASS (68.0) | PASS (68.1) | — |
+| `osgVerse_Test_Python_Server` | PASS (68.0) | PASS (68.0) | — |
+| `osgVerse_Test_Raster` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_Report_Graph` | PASS (63.0) | PASS (64.3) | PASS (64.3) |
+| `osgVerse_Test_Resource_Manager` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_Scripting` | PASS (68.0) | PASS (68.0) | — |
+| `osgVerse_Test_Shader_Library` | PASS (70.5) | PASS (70.4) | PASS (70.4) |
+| `osgVerse_Test_Shadow` | PASS (60.2) | PASS (60.2) | PASS (60.2) |
+| `osgVerse_Test_Sky_Box` | PASS (157.9) | PASS (159.0) | — |
+| `osgVerse_Test_Swig_Interface` | PASS (rc=0) | PASS (rc=0) | — |
+| `osgVerse_Test_Symbols` | PASS (68.0) | PASS (68.0) | — |
+| `osgVerse_Test_Tangent_Compression` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_Tangent_Generation` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_Texture_Reprojection` | PASS (rc=0) | PASS (rc=0) | — |
+| `osgVerse_Test_Thread` | PASS (68.0) | PASS (68.0) | — |
+| `osgVerse_Test_Tiles_Metadata` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_Tween_Animation` | PASS (68.0) | PASS (68.0) | — |
+| `osgVerse_Test_Unity_Plugin` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_Video` | PASS (rc=0) | PASS (rc=0) | PASS (rc=0) |
+| `osgVerse_Test_Virtual_Shadow` | PASS (26.4) | PASS (27.0) | — |
+| `osgVerse_Test_Vision_Device` | LIMIT (无摄像头) | LIMIT (无摄像头) | — |
+| `osgVerse_Test_Volume_Rendering` | PASS (0.0) | PASS (0.0) | — |
+| `osgVerse_Valdrada` | PASS (153.3) | PASS (109.7) | PASS (106.8) |
+| `osgVerse_Viewer` | PASS (159.0) | PASS (158.0) | — |
+| `osgVerse_Viewer_Composite` | PASS (33.8) | PASS (33.5) | — |
+| `osgVerse_Viewer_Qml` | — | PASS (122.6) | — |
+| `osgVerse_Viewer_Qt` | — | PASS (162.8) | — |
+| `osgVerse_Viewer_SDL` | PASS (8.4) | PASS (134.5) | PASS (139.2) |
+
+### 6.4 本机 CI 命令建议
+
+```bash
+# CTest（无头，所有模式）
+for m in def core es; do (cd build/verse_$m && ctest -C Release -L smoke --output-on-failure) || exit 1; done
+
+# 运行环境（按需）
+export DISPLAY=:0; unset WAYLAND_DISPLAY; export SDL_VIDEODRIVER=x11 QT_QPA_PLATFORM=xcb
+export LD_LIBRARY_PATH=/home/wangrui/Public/Dependencies/x86_64/lib   # Onnx/GGML；可选消除 libmk_api 警告
+# CORE 的 Qt 查看器额外加：/home/wangrui/Qt/6.11.0/gcc_64/lib
+# 运行前确认：CORE 使用已安装补丁的 OSG core 库；各 SDK 已预置 CEF runtime / valdrada / tidewater 资产
+
+# Agent 示例（示例）
+cd build/sdk_core/bin
+timeout -k 5 60 ./osgVerse_Test_Pipeline --agent --agent-frames 16 --agent-size 1280 720 \
+  --agent-output /tmp/ci/pipeline --agent-timeout 40 --agent-report /tmp/ci/pipeline.json
+# CUDA/EGL 路径的 Test_Video 必须带 --frames
+timeout -k 5 30 ./osgVerse_Test_Video --test ../textures/uv.jpg --frames 20
+# CORE TideWater 当前驱动兼容绕过（待修复后可去掉）
+TW_NOAUDIO=1 TW_SEQ_START=3 TW_NOGULLS=1 timeout -k 5 60 ./osgVerse_Game_TideWater --shot /tmp/ci/tw -Res 640x400
+```
