@@ -68,6 +68,7 @@ ADD_SUBDIRECTORY(osgdb_vacodec)
 
 # vision devices
 ADD_SUBDIRECTORY(osgdb_inudev)
+ADD_SUBDIRECTORY(osgdb_onvif)
 ADD_SUBDIRECTORY(osgdb_webcam)
 
 # physics

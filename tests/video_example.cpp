@@ -17,6 +17,9 @@
 //   --file <path>      Input movie/stream (decode) or output MP4 path (record); default output is
 //                      record.mp4. For decode, .verse_video/.verse_ffmpeg force the demuxer plugin;
 //                      plain .mp4/.m4v are aliased to verse_video in pipeline/Utilities.cpp.
+//                      ONVIF camera example (demux compressed stream for hardware decode):
+//                      --file 192.168.1.13.device_onvif -O "Output=Demuxer Username=admin Password=xxx"
+//   -O <options>       Reader options passed to osgDB::readObjectFile for the input stream.
 //   --record           Encode the rendered scene with GPU encoder (encoder.codec_nv; codec_va
 //                      fallback when built without CUDA).
 //   --codec <name>     H264 (default) or H265 for recording; mapped to Options "Codec".
@@ -109,6 +112,7 @@ int main(int argc, char** argv)
     std::string file; bool recordeMode = arguments.read("--record");
     std::string testImg; bool testMode = arguments.read("--test", testImg);
     arguments.read("--file", file);
+    std::string readerOptions; arguments.read("-O", readerOptions);
     int maxFrames = 0; arguments.read("--frames", maxFrames);
     std::string codecName = "H264"; arguments.read("--codec", codecName);
     if (!recordeMode && !testMode && file.empty())
@@ -219,8 +223,11 @@ int main(int argc, char** argv)
             return 0;
         }
 
-        osgVerse::GpuResourceDemuxerMuxerContainer* videoReader =
-            dynamic_cast<osgVerse::GpuResourceDemuxerMuxerContainer*>(osgDB::readObjectFile(file));
+        osg::ref_ptr<osgDB::Options> readerOpts;
+        if (!readerOptions.empty()) readerOpts = new osgDB::Options(readerOptions);
+        osgVerse::GpuResourceDemuxerMuxerContainer* videoReader = dynamic_cast<osgVerse::GpuResourceDemuxerMuxerContainer*>(
+            readerOpts.valid() ? osgDB::readObjectFile(file, readerOpts.get())
+                               : osgDB::readObjectFile(file));
         if (!videoReader)
         {
             OSG_WARN << "No demuxer found for video file: " << file << std::endl;

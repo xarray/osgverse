@@ -254,6 +254,7 @@ osg::ref_ptr<osgVerse::GaussianGeometry> geom = trainer->createGeometry();
   - osgdb_codec_va: a plugin for libVA / libGBM based video decoding support and connecting with demuxers and players.
 6. Vision devices:
   - osgdb_device_inu: a plugin to implement interfaces of VisionDevice with InuDev RGBD cameras and sensors.
+  - osgdb_device_onvif: a plugin to implement ONVIF IP camera control (media/RTSP, snapshot, imaging, PTZ) with VisionDevice; also exports a compressed-stream demuxer for hardware codec plugins (codec_nv/codec_va/codec_mt).
   - osgdb_device_webcam: a plugin to implement interfaces of VisionDevice with common webcams. (Windows / Linux)
 7. Database supports:
   - osgdb_verse_leveldb: a plugin for reading/writing from LevelDB database.

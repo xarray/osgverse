@@ -2707,6 +2707,64 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
   读写、字节序（CDAB/BADC/DCBA）、缩放、字符串、异常响应、只读区写拒绝、未知 scheme 拒绝；
   `osgVerseReaderWriter`、`osgdb_verse_iot`、`osgdb_verse`、`osgVersePipeline` 编译通过。
 
+## ONVIF IP 相机插件（osgdb_onvif，2026-12-28）
+
+- 参考库评估：`/home/wangrui/Public/Misc/PROTOCOL/onvif` 为 Go 实现（Device/Media/PTZ/
+  Imaging/Event/Discovery/SOAP/WS-Security），`onvif2` 为 TypeScript/Node 实现（Media2、
+  Digest SHA-1/SHA-256、WS-Security、WS-Discovery 等）。两者均实现了较完整的 ONVIF 控制协议
+  （SOAP + WS-Security + HTTP Digest），但都不负责 RTSP/视频解码，也不能直接作为 C++ 库链接；
+  因此本插件用 C++ 重写了所需的 ONVIF 客户端子集，并复用 osgVerse 已有的 libhv 与 FFmpeg。
+- 新增独立插件 `plugins/osgdb_onvif`（目标 `osgdb_device_onvif`）：
+  - `OnvifClient.h/.cpp`：基于 libhv HTTP/HTTPS 的 SOAP 1.2 客户端；自动同步设备时间并生成
+    WS-Security UsernameToken PasswordDigest；HTTP Digest（MD5/SHA-1/SHA-256，SHA-256 使用
+    libhv 内嵌 mbedtls）与 Basic 认证；`GetServices` 发现服务 XAddr，失败回退 `GetCapabilities`，
+    支持 `PreserveAddress` 及连接失败时自动回退到设备主机；XML 解析基于 rapidxml，忽略前缀匹配
+    本地名。
+  - 支持 Device（`GetSystemDateAndTime`/`GetServices`/`GetCapabilities`/
+    `GetDeviceInformation`）、Media1 + Media2 回退（`GetProfiles`/`GetVideoSources`/
+    `GetStreamUri`/`GetSnapshotUri`/`GetVideoEncoderConfiguration(s)`/
+    `SetVideoEncoderConfiguration`）、Imaging（`GetImagingSettings`/`SetImagingSettings`/
+    `GetOptions`/`Move`/`Stop`）以及 PTZ（连续/绝对/相对移动、停止、预置位增删查跳转、Home、
+    `GetStatus`）。
+  - `OnvifDevice.h/.cpp`：实现 `VisionInputDevice`（仅 RGB 流）。RTSP 模式在有 FFmpeg 时用
+    libavformat/libavcodec/libswscale 解码（可设置 `RtspTransport=tcp/udp`、超时与中断回调，
+    `VERSE_ONVIF_FFMPEG` 未定义时仅保留快照模式）；Snapshot 模式定时 HTTP GET JPEG（Digest
+    认证）并经 osgDB 解码；`StreamMode=Auto` 时 RTSP 失败自动回退 Snapshot。额外公开完整的
+    成像、编码器与 PTZ 控制方法，并通过 `configure()` 支持运行时 options 设置。
+  - `ReaderWriterOnvif.cpp`：注册 `device_onvif` 伪扩展，文件名主干作为地址（如
+    `192.168.1.13.device_onvif`），也支持 `Address`/`Username`/`Password`/`Profile`/
+    `StreamMode`/`RtspTransport`/`Timeout`/`SnapshotInterval`/`PreserveAddress`/
+    `UseWSSecurity`/`StreamUri`/`SnapshotUri` 及运行时成像/编码器 options。
+  - 接线：`plugins/CMakeLists.txt` 增加 `osgdb_onvif`；`README.md` 插件列表增加说明。
+- 验证：临时 Python ONVIF mock 服务（校验 HTTP Digest 与 WS-Security PasswordDigest，支持
+  Media1、Media2-only、GetCapabilities 回退、错误 XAddr 的 PreserveAddress、快照与 HTTP MP4
+  流）配合 C++ 测试验证了插件加载、设备信息/Profile、快照解码、成像读写/范围、视频编码器读写、
+  PTZ 全套操作、Snapshot 轮询流、RTSP/FFmpeg 解码流、配置 options；mock 统计
+  `digest_failures=0`、`wsse_failures=0`，`osgdb_device_onvif` 编译通过。
+- 说明：未实现 WS-Discovery、Events 订阅、录像/回放、Analytics、设备管理写操作与相机标定
+  （`getCalibration()` 返回 false）；RTSP 播放依赖构建时找到 FFmpeg，否则自动使用快照轮询。
+
+### ONVIF 压缩码流输出与硬件解码路径（2026-12-28 追加）
+
+- 新增 `OnvifVideoDemuxer.h/.cpp`：实现 `GpuResourceReaderBase::Demuxer`，只做 RTSP/HTTP
+  流的解封装，不做软件解码；支持 H264/HEVC/MPEG4/MPEG2/VC1/JPEG/VP8/VP9/AV1 码流类型映射，
+  对 MP4/FLV/MKV 输入使用 `h264_mp4toannexb`/`hevc_mp4toannexb` 转换为 Annex-B，对 RTSP 等
+  原本为 Annex-B 的流在关键帧前补入 SDP extradata 参数集；带中断回调与 RTSP 断流重连退避。
+- `OnvifDevice::createVideoDemuxerContainer()` 通过当前已连接的 ONVIF 设备获取 StreamUri（含
+  凭证注入），返回 `GpuResourceDemuxerMuxerContainer`，可直接交给 `codec_nv` / `codec_va` /
+  `codec_mt` 的 `GpuResourceReaderBase::openResource` 使用；原有 `VisionInputDevice` 的 RGB
+  帧与 FFmpeg 软件解码路径保持不变。
+- `ReaderWriterOnvif` 新增选项 `Output=Demuxer`（兼容 `stream`/`encoded` 值）：通过同一个
+  `xxx.device_onvif` 伪文件名返回 demuxer 容器而不是 VisionDevice。
+- `tests/video_example.cpp` 新增 `-O <options>` 透传给 `osgDB::readObjectFile`，示例：
+  `osgVerse_Test_Video --file 192.168.1.13.device_onvif -O "Output=Demuxer Username=admin Password=xxx"`。
+- 验证：mock ONVIF 的 HTTP MP4 流经 `OnvifDevice::createVideoDemuxerContainer`、
+  `Output=Demuxer` 伪加载和直接 `OnvifVideoDemuxer` 三种路径均输出 30 个 Annex-B 包
+  （320x240，`badStart=0`），导出码流经系统 ffmpeg 完整解码 30 帧；另以直接 HTTP 提供的
+  raw Annex-B H264 流（无 BSF 路径）验证 30 包 `bad=0`；原 VisionDevice 软件解码与快照测试
+  回归通过；`osgdb_device_onvif` 与 `osgVerse_Test_Video` 编译通过。真实硬件解码仍需目标机器
+  上已构建对应的 `codec_nv`/`codec_va`/`codec_mt` 插件与驱动。
+
 ## Contributing
 
 When contributing:
