@@ -174,8 +174,14 @@ MACRO(FIND_DEPENDENCE_EX DEP_NAME INCLUDE_NAMES LIB_NAMES INC_PATH_POSTFIX BE_QU
     SET(${DEP_NAME}_FEATURE_ENABLED ON CACHE BOOL "Enable to search for ${DEP_NAME} dependencies")
     IF(${DEP_NAME}_FEATURE_ENABLED)
         SET(USR_SEARCH_PATH /usr)
-        IF(USE_WASM_OPTIONS OR ANDROID)
+        SET(VERSE_DEP_DEFAULT_PATH_OPT "")
+        # Cross-compiled targets must not pick up host /usr headers and libraries
+        IF(USE_WASM_OPTIONS OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
             SET(USR_SEARCH_PATH ${THIRDPARTY_ROOT})
+            IF(CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+                # Also ignore CMake's default host search paths on Linux build hosts
+                SET(VERSE_DEP_DEFAULT_PATH_OPT NO_DEFAULT_PATH)
+            ENDIF()
         ENDIF()
 
         IF(NOT "${INC_PATH_POSTFIX}" STREQUAL "")
@@ -185,7 +191,7 @@ MACRO(FIND_DEPENDENCE_EX DEP_NAME INCLUDE_NAMES LIB_NAMES INC_PATH_POSTFIX BE_QU
                     PATHS ${THIRDPARTY_ROOT}/include/${INC_PATH_POSTFIX}
                     ${USR_SEARCH_PATH}/include/${INC_PATH_POSTFIX}
                     ${USR_SEARCH_PATH}/local/include/${INC_PATH_POSTFIX}
-                    NO_CMAKE_FIND_ROOT_PATH
+                    NO_CMAKE_FIND_ROOT_PATH ${VERSE_DEP_DEFAULT_PATH_OPT}
                 )
             ELSE(INC_LIST_LENGTH EQUAL 0)
                 SET(${DEP_NAME}_INCLUDE_DIR "")
@@ -194,7 +200,7 @@ MACRO(FIND_DEPENDENCE_EX DEP_NAME INCLUDE_NAMES LIB_NAMES INC_PATH_POSTFIX BE_QU
                         PATHS ${THIRDPARTY_ROOT}/include/${INC_ITEM}
                         ${USR_SEARCH_PATH}/include/${INC_ITEM}
                         ${USR_SEARCH_PATH}/local/include/${INC_ITEM}
-                        NO_CMAKE_FIND_ROOT_PATH
+                        NO_CMAKE_FIND_ROOT_PATH ${VERSE_DEP_DEFAULT_PATH_OPT}
                     )
 
                     IF(TEMP_RESULT)
@@ -209,7 +215,7 @@ MACRO(FIND_DEPENDENCE_EX DEP_NAME INCLUDE_NAMES LIB_NAMES INC_PATH_POSTFIX BE_QU
             FIND_PATH(${DEP_NAME}_INCLUDE_DIR ${INCLUDE_NAMES}
                 PATHS ${THIRDPARTY_ROOT}/include
                 ${USR_SEARCH_PATH}/include ${USR_SEARCH_PATH}/local/include
-                NO_CMAKE_FIND_ROOT_PATH
+                NO_CMAKE_FIND_ROOT_PATH ${VERSE_DEP_DEFAULT_PATH_OPT}
             )
         ENDIF()
 
@@ -218,7 +224,7 @@ MACRO(FIND_DEPENDENCE_EX DEP_NAME INCLUDE_NAMES LIB_NAMES INC_PATH_POSTFIX BE_QU
                 PATHS ${THIRDPARTY_ROOT}/lib ${USR_SEARCH_PATH}/lib
                 ${USR_SEARCH_PATH}/${FIND_LIB_POSTFIX} ${USR_SEARCH_PATH}/lib/${FIND_SUBLIB_POSTFIX}
                 ${USR_SEARCH_PATH}/local/lib ${USR_SEARCH_PATH}/local/${FIND_LIB_POSTFIX}
-                NO_CMAKE_FIND_ROOT_PATH)
+                NO_CMAKE_FIND_ROOT_PATH ${VERSE_DEP_DEFAULT_PATH_OPT})
 
             IF(${DEP_NAME}_INCLUDE_DIR AND ${DEP_NAME}_LIB_DIR)
                 # Don't add *_INCLUDE_DIR here, to avoid too many confusingly global include paths

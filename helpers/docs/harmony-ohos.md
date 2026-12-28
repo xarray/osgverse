@@ -18,7 +18,7 @@ hvigor + DevEco Studio.
 | OHOS CMake toolchain | `$HARMONY_CMD/sdk/default/openharmony/native/build/cmake/ohos.toolchain.cmake` |
 | OHOS CMake binary | `$HARMONY_CMD/sdk/default/openharmony/native/build-tools/cmake/bin` |
 | DevEco SDK | `DEVECO_SDK_HOME` (DevEco Studio `sdk/`, e.g. `D:/DevEcoStudio/sdk`) |
-| API level used here | 26 (`26.0.1`), both command-line tools and DevEco SDK must match |
+| API level used here | 26; set `compatibleSdkVersion`/`targetSdkVersion` in `harmony/build-profile.json5` to match your installed SDK (e.g. `26.0.0` for command-line tools 26.0.0.821, `26.0.1` for DevEco SDK 26.0.1) |
 | Native ABI: phone / arm64 | `arm64-v8a` -> sysroot `aarch64-linux-ohos` -> SDK `build/sdk_harmony` |
 | Native ABI: emulator / x86_64 | `x86_64` -> sysroot `x86_64-linux-ohos` -> SDK `build/sdk_harmonyx86_64` |
 | Native ABI: 32-bit arm | `armeabi-v7a` -> sysroot `arm-linux-ohos` -> SDK `build/sdk_harmonyarmeabi-v7a` |
@@ -103,6 +103,8 @@ $env:HARMONY_CMD = "D:\Android\harmony-cmdline"
 # Linux / macOS
 export HARMONY_CMD=/path/to/harmony-cmdline
 ./Setup.sh HARMONY
+# x86_64 emulator libraries (optional, required for the dual-ABI HAP)
+OHOS_ABI=x86_64 ./Setup.sh HARMONY
 ```
 
 Results:
@@ -170,6 +172,16 @@ Set-Location "D:\Solutions\osgverse\master\harmony"
 & "D:\DevEcoStudio\tools\node\node.exe" `
   "D:\DevEcoStudio\tools\hvigor\bin\hvigorw.js" `
   --mode module -p module=entry@default -p product=default assembleHap
+```
+
+On Linux the command-line tools bundle Node and hvigor, so DevEco Studio is
+not required. `hvigorw` sets `DEVECO_NODE_HOME` and `DEVECO_SDK_HOME` itself:
+
+```bash
+export HARMONY_CMD=/path/to/harmony-cmdline
+./harmony/sync_assets.sh
+cd harmony
+"$HARMONY_CMD/bin/hvigorw" --mode module -p module=entry@default -p product=default assembleHap
 ```
 
 Result: `harmony/entry/build/default/outputs/default/entry-default-unsigned.hap`

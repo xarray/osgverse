@@ -96,9 +96,9 @@ SET(DEMO_PLUGIN_NAMES
     osgdb_verse_ktx.so
     osgdb_verse_web.so
     osgdb_serializers_osg.so
-    osgdb_serializers_osgSim.so
-    osgdb_serializers_osgTerrain.so
-    osgdb_serializers_osgText.so
+    osgdb_serializers_osgsim.so
+    osgdb_serializers_osgterrain.so
+    osgdb_serializers_osgtext.so
 )
 SET(DEMO_PLUGIN_LIBS)
 FOREACH(PLUGIN_NAME ${DEMO_PLUGIN_NAMES})

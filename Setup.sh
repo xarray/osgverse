@@ -567,10 +567,10 @@ else
     # The bundled freetype always enables FT_CONFIG_OPTION_USE_PNG (and the system
     # zlib option), so its static archive references png_*/zlib symbols. Linux
     # tolerates undefined symbols in shared objects through lazy binding, but the
-    # macOS linker refuses them, hence the freetype plug-in has to link the bundled
-    # libpng and libzlib as well on macOS
+    # macOS and OHOS linkers refuse them, hence the freetype plug-in has to link
+    # the bundled libpng and libzlib as well on those platforms
     FreetypeLibraries="$ThirdPartyBuildDir/freetype/libfreetype.a"
-    if [ "$PlatformMac" = 1 ]; then
+    if [ "$PlatformMac" = 1 ] || [ "$BuildMode" = '6' ]; then
         FreetypeLibraries="$FreetypeLibraries;$ThirdPartyBuildDir/png/libpng.a;$ThirdPartyBuildDir/zlib/libzlib.a"
     fi
     ThirdDepOptions="
@@ -672,12 +672,6 @@ if [ "$SkipOsgBuild" = 0 ]; then
         PatchFileSafely 's/ADD_DEFINITIONS(-DHAVE_PTHREAD_TESTCANCEL)/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_TESTCANCEL)/g' "$OpenSceneGraphRoot/src/OpenThreads/pthreads/CMakeLists.txt"
         PatchFileSafely 's/ADD_DEFINITIONS(-DHAVE_PTHREAD_CANCEL)/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_CANCEL)/g' "$OpenSceneGraphRoot/src/OpenThreads/pthreads/CMakeLists.txt"
         PatchFileSafely 's/ADD_DEFINITIONS(-DHAVE_PTHREAD_SETCANCELSTATE)/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_SETCANCELSTATE)/g' "$OpenSceneGraphRoot/src/OpenThreads/pthreads/CMakeLists.txt"
-        # bim_reader is a third-party submodule; patch it in place (and revert at
-        # the end) instead of committing to the submodule. OHOS libc++ has no
-        # floating-point std::from_chars, so parseDouble must use strtod there.
-        # '0,/re/' limits the substitution to the first match (parseDouble) and
-        # leaves formatDouble's identical __APPLE__ guard untouched.
-        PatchFileSafely '0,/#if defined(__APPLE__)/s//#if defined(__APPLE__) || defined(__OHOS__)/' "$CurrentDir/helpers/bim_reader/src/core/DoubleConvert.h"
     fi
 
     # OpenSceneGraph's Apple branch unconditionally resets OPENGL_INCLUDE_DIR and
@@ -700,6 +694,19 @@ if [ "$BuildMode" = '5' ]; then
     OpenSceneGraphRoot=$CurrentDir/../OpenSceneGraph
     PatchFileSafely 's/#elif defined(OSG_GLES2_AVAILABLE)$/#elif defined(OSG_GLES3_AVAILABLE) || defined(OSG_GLES2_AVAILABLE)/g' \
         "$OpenSceneGraphRoot/src/osg/GLExtensions.cpp"
+fi
+
+# bim_reader is a third-party submodule; patch it in place (and revert at the
+# end) instead of committing to the submodule. OHOS libc++ has no floating-point
+# std::from_chars, so parseDouble must use strtod there. This is needed for the
+# osgVerse build even when the already-built OSG SDK makes SkipOsgBuild=1.
+if [ "$BuildMode" = '6' ]; then
+    BimDoubleConvert="$CurrentDir/helpers/bim_reader/src/core/DoubleConvert.h"
+    if [ -f "$BimDoubleConvert" ] && ! grep -q "defined(__OHOS__)" "$BimDoubleConvert"; then
+        # '0,/re/' limits the substitution to the first match (parseDouble) and
+        # leaves formatDouble's identical __APPLE__ guard untouched.
+        PatchFileSafely '0,/#if defined(__APPLE__)/s//#if defined(__APPLE__) || defined(__OHOS__)/' "$BimDoubleConvert"
+    fi
 fi
 
 # Compile OpenSceneGraph
@@ -1170,12 +1177,14 @@ if [ "$SkipOsgBuild" = 0 ]; then
         PatchFileSafely 's/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_TESTCANCEL)/ADD_DEFINITIONS(-DHAVE_PTHREAD_TESTCANCEL)/g' "$OpenSceneGraphRoot/src/OpenThreads/pthreads/CMakeLists.txt"
         PatchFileSafely 's/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_CANCEL)/ADD_DEFINITIONS(-DHAVE_PTHREAD_CANCEL)/g' "$OpenSceneGraphRoot/src/OpenThreads/pthreads/CMakeLists.txt"
         PatchFileSafely 's/#ADD_DEFINITIONS(#-DHAVE_PTHREAD_SETCANCELSTATE)/ADD_DEFINITIONS(-DHAVE_PTHREAD_SETCANCELSTATE)/g' "$OpenSceneGraphRoot/src/OpenThreads/pthreads/CMakeLists.txt"
-        PatchFileSafely '0,/#if defined(__APPLE__) || defined(__OHOS__)/s//#if defined(__APPLE__)/' "$CurrentDir/helpers/bim_reader/src/core/DoubleConvert.h"
     fi
     if [ "$PlatformMac" = 1 ] && [ "$BuildMode" = '2' ]; then
         PatchFileSafely 's/^\([[:space:]]*\)#UNSET(OPENGL_gl_LIBRARY CACHE)/\1UNSET(OPENGL_gl_LIBRARY CACHE)/g' "$OpenSceneGraphRoot/CMakeLists.txt"
         PatchFileSafely 's/^\([[:space:]]*\)#UNSET(OPENGL_INCLUDE_DIR CACHE)/\1UNSET(OPENGL_INCLUDE_DIR CACHE)/g' "$OpenSceneGraphRoot/CMakeLists.txt"
     fi
+fi
+if [ "$BuildMode" = '6' ]; then
+    PatchFileSafely '0,/#if defined(__APPLE__) || defined(__OHOS__)/s//#if defined(__APPLE__)/' "$CurrentDir/helpers/bim_reader/src/core/DoubleConvert.h"
 fi
 
 # Remind how to launch the macOS GLES viewer (GoogleAngle to Metal)
