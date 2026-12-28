@@ -4,7 +4,7 @@ SET(LIBRARY_FILES
 )
 
 #########################################
-FIND_DEPENDENCE(ZLMEDIAKIT "mk_mediakit.h" "libmk_api.so;mk_api.lib" "")
+FIND_DEPENDENCE(ZLMEDIAKIT "mk_mediakit.h" "libmk_api.so;libmk_api.a;mk_api.lib" "")
 IF(ZLMEDIAKIT_FOUND)
 
     SET_PROPERTY(GLOBAL APPEND PROPERTY VERSE_PLUGIN_LIBRARIES "${LIB_NAME}")

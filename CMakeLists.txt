@@ -233,6 +233,17 @@ IF(MSVC)
 ENDIF(MSVC)
 GET_FILENAME_COMPONENT(THIRDPARTY_ROOT ${THIRDPARTY_ROOT} ABSOLUTE)
 
+# Package prefixes provided by external managers such as vcpkg (through its toolchain file)
+# are exposed with CMAKE_PREFIX_PATH. FIND_DEPENDENCE() looks for library directories using
+# FIND_PATH(), which only inspects <prefix>/include by itself, so collect <prefix>/lib and
+# <prefix>/include explicitly for the dependency finders and subprojects.
+SET(VERSE_PREFIX_INCLUDE_DIRS "")
+SET(VERSE_PREFIX_LIB_DIRS "")
+FOREACH(VERSE_PREFIX_ITEM IN LISTS CMAKE_PREFIX_PATH)
+    LIST(APPEND VERSE_PREFIX_INCLUDE_DIRS "${VERSE_PREFIX_ITEM}/include")
+    LIST(APPEND VERSE_PREFIX_LIB_DIRS "${VERSE_PREFIX_ITEM}/lib")
+ENDFOREACH()
+
 IF(OSG_ROOT)
     FILE(TO_CMAKE_PATH "${OSG_ROOT}" OSG_ROOT_PATH)
     SET(OSG_INCLUDE_DIR "${OSG_ROOT_PATH}/include" CACHE STRING "External OSG include path")
@@ -257,7 +268,7 @@ ELSE(OSG_ROOT)
 
     FIND_PATH(OSG_LIB_DIR
         NAMES libosg.a libosg.dll.a libosg.dylib libosg.so osg.lib
-        PATHS ${THIRDPARTY_ROOT}/lib
+        PATHS ${THIRDPARTY_ROOT}/lib ${VERSE_PREFIX_LIB_DIRS}
         $ENV{OSG_ROOT}/lib $ENV{OSG_ROOT}/${FIND_LIB_POSTFIX}
         $ENV{OSG_DIR}/lib $ENV{OSG_DIR}/${FIND_LIB_POSTFIX}
         ${OSG_BUILD_INCLUDE_DIR}/../lib
@@ -587,18 +598,18 @@ ENDIF()
 
 FIND_DEPENDENCE(CINOLIB "cinolib/tree.h" "" "")
 FIND_DEPENDENCE(DRACO "draco/draco_features.h" "libdraco.so;libdraco.a;draco.lib" "")
-FIND_DEPENDENCE(FFMPEG "libavcodec/avcodec.h" "libavcodec.so;avcodec.lib" "")
-FIND_DEPENDENCE(GGML "ggml.h" "libggml.so;ggml.lib" "")
+FIND_DEPENDENCE(FFMPEG "libavcodec/avcodec.h" "libavcodec.so;libavcodec.a;avcodec.lib" "")
+FIND_DEPENDENCE(GGML "ggml.h" "libggml.so;libggml.a;ggml.lib" "")
 FIND_DEPENDENCE(OIDN "OpenImageDenoise/oidn.h" "OpenImageDenoise.lib;libOpenImageDenoise.so;libOpenImageDenoise.dylib" "")
 IF(OIDN_FOUND)
     ADD_DEFINITIONS(-DVERSE_WITH_OIDN=1)
 ENDIF()
 FIND_DEPENDENCE(LIBCEF "include/cef_browser.h" "libcef.so;libcef.a;libcef.lib" "libcef")
-FIND_DEPENDENCE(MIMALLOC "mimalloc.h" "libmimalloc.so;mimalloc.lib" "mimalloc")
+FIND_DEPENDENCE(MIMALLOC "mimalloc.h" "libmimalloc.so;libmimalloc.a;mimalloc.lib" "mimalloc")
 FIND_DEPENDENCE_EX(TIFF "tiff.h" "libtiff.so;libtiff.a;libtiff.lib" "" TRUE)
 IF(NOT USE_WASM_OPTIONS)
     FIND_DEPENDENCE(EFFEKSEER "Effekseer.h" "libEffekseer.so;libEffekseer.a;Effekseer.lib" "")
-    FIND_DEPENDENCE(ONNXRUNTIME "onnxruntime_c_api.h" "libonnxruntime.so;onnxruntime.lib" "onnxruntime")
+    FIND_DEPENDENCE(ONNXRUNTIME "onnxruntime_c_api.h" "libonnxruntime.so;libonnxruntime.a;onnxruntime.lib" "onnxruntime")
     FIND_DEPENDENCE(VULKAN "vulkan/vulkan.h" "" "")
     FIND_DEPENDENCE(SDL3 "SDL3/SDL.h" "libSDL3.so;libSDL3.a;SDL3.lib" "")
     IF(NOT SDL3_FOUND)

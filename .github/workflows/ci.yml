@@ -21,7 +21,17 @@ jobs:
     timeout-minutes: 240
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git init .
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            git fetch --no-tags --prune --depth=1 origin "refs/pull/${{ github.event.pull_request.number }}/merge"
+          else
+            git fetch --no-tags --prune --depth=1 origin "${GITHUB_REF}"
+          fi
+          git checkout --detach FETCH_HEAD
 
       - name: Install Linux build dependencies
         run: |
@@ -86,7 +96,7 @@ jobs:
                   passed = max(total - failures - skipped, 0)
                   lines.append(f'- Result: **{passed} passed, {failures} failed, {skipped} skipped** (total {total})')
               except ValueError:
-                  lines.append('- Result: parsed JUnit report (see artifact)')
+                  lines.append('- Result: parsed JUnit report (see workflow logs)')
               lines += ['', '| Test | Status | Time (s) |', '|---|---|---|']
               for case in root.findall('testcase'):
                   name = case.attrib.get('name', '?')
@@ -101,15 +111,3 @@ jobs:
           with open(summary, 'a', encoding='utf-8') as f:
               f.write('\n'.join(lines) + '\n')
           PY
-
-      - name: Upload test results and logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-gcc-smoke-results
-          path: |
-            ctest-results.xml
-            ctest.log
-            setup.log
-            build/verse_def/Testing/Temporary/LastTest.log
-          if-no-files-found: ignore

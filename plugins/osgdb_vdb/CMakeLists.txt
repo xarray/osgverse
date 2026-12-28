@@ -5,28 +5,28 @@ SET(LIBRARY_FILES
 
 #########################################
 FIND_PATH(OPENVDB_INCLUDE_DIR openvdb/openvdb.h
-    PATHS ${THIRDPARTY_ROOT}/include
+    PATHS ${THIRDPARTY_ROOT}/include ${VERSE_PREFIX_INCLUDE_DIRS}
     /usr/include /usr/local/include
 )
 
 FIND_PATH(OPENVDB_BOOST_INCLUDE_DIR boost/type.hpp
-    PATHS ${THIRDPARTY_ROOT}/include
+    PATHS ${THIRDPARTY_ROOT}/include ${VERSE_PREFIX_INCLUDE_DIRS}
     /usr/include /usr/local/include
 )
 
 FIND_PATH(OPENVDB_TBB_INCLUDE_DIR tbb/blocked_range.h
-    PATHS ${THIRDPARTY_ROOT}/lib
+    PATHS ${THIRDPARTY_ROOT}/include ${VERSE_PREFIX_INCLUDE_DIRS}
     /usr/include /usr/local/include
 )
 
-FIND_PATH(OPENVDB_LIB_DIR libopenvdb.so openvdb.lib
-    PATHS ${THIRDPARTY_ROOT}/lib
+FIND_PATH(OPENVDB_LIB_DIR libopenvdb.so libopenvdb.a openvdb.lib
+    PATHS ${THIRDPARTY_ROOT}/lib ${VERSE_PREFIX_LIB_DIRS}
     /usr/lib /usr/lib/${FIND_LIB_POSTFIX} /usr/lib/${FIND_SUBLIB_POSTFIX}
     /usr/local/lib /usr/local/lib/${FIND_LIB_POSTFIX}
 )
 
-FIND_PATH(OPENVDB_TBB_LIB_DIR libtbb.so tbb.lib
-    PATHS ${THIRDPARTY_ROOT}/lib
+FIND_PATH(OPENVDB_TBB_LIB_DIR libtbb.so libtbb.a tbb.lib
+    PATHS ${THIRDPARTY_ROOT}/lib ${VERSE_PREFIX_LIB_DIRS}
     /usr/lib /usr/lib/${FIND_LIB_POSTFIX} /usr/lib/${FIND_SUBLIB_POSTFIX}
     /usr/local/lib /usr/local/lib/${FIND_LIB_POSTFIX}
 )

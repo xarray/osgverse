@@ -5,7 +5,7 @@ SET(LIBRARY_FILES
 )
 
 #########################################
-FIND_DEPENDENCE(VA_DECODER "va/va.h" "libva.so;libva.lib" "")
+FIND_DEPENDENCE(VA_DECODER "va/va.h" "libva.so;libva.a;libva.lib" "")
 IF(GBM_FOUND AND UNIX)
     IF(VA_DECODER_FOUND)
 

@@ -4,7 +4,7 @@ SET(LIBRARY_FILES
 )
 
 #########################################
-FIND_DEPENDENCE(LIBWEBP "webp/decode.h" "libwebp.so;libwebp.lib" "")
+FIND_DEPENDENCE(LIBWEBP "webp/decode.h" "libwebp.so;libwebp.a;libwebp.lib" "")
 IF(LIBWEBP_FOUND)
 
     SET_PROPERTY(GLOBAL APPEND PROPERTY VERSE_PLUGIN_LIBRARIES "${LIB_NAME}")

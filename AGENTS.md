@@ -2777,6 +2777,13 @@ p99=18.5°、max=78.9°（30% 像素 >5°），近景高光下会表现为凹凸
 - 遗留：`Game_TideWater` CORE 在 NVIDIA core context 绘制 `TwBirds` 动态网格时驱动内 SIGSEGV（`TW_NOGULLS=1` 可绕过且 BMP mean≈146.7，与 DEF 一致），待定位；GLES3 的 TideWater 着色器仍为 `#version 330`，编译失败后 SIGABRT，需做 300 es 适配；`Test_PathTrace` GLES3 预期 rc=255；`Test_Vision_Device` 无摄像头 rc=1。
 - CI 注意：CUDA/EGL 的 `Test_Video` 带 `--frames`；无 Xvfb 时用 `DISPLAY=:0` + unset `WAYLAND_DISPLAY` + `SDL_VIDEODRIVER=x11`，Xwayland 下 root 抓图全黑需抓窗口 pixmap；`Test_Paging_Lod` 产生 56 个 `Tile_*.osgb` + `Tile_root.osgb`。
 
+## vcpkg 依赖清单补全（2026-12-28）
+
+- `vcpkg.json` 升到 0.9.5，仅保留必要依赖 `osg`、`zlib`；其余 CMake 中按可选方式查找的库全部改为 opt-in features：`bzip2`、`bullet`、`draco`、`ffmpeg`、`ggml`、`libva`(linux)、`mimalloc`、`mongodb`、`netcdf`、`odbc`(linux/osx)、`onnxruntime`、`opencascade`、`openvdb`、`osgearth`、`python`、`qt`(qtbase+qtdeclarative)、`sdl2`、`sdl3`、`vulkan`、`webp`、`zlmediakit`(mp4/openssl/webrtc/sctp)。默认不启用任何 feature，可用 `-DVCPKG_MANIFEST_FEATURES="draco;webp;..."` 或 `vcpkg install --x-feature=draco ...` 按需开启。
+- 已核对 baseline `4b77da7` 中 24 个端口/feature 引用全部有效（vcpkg 无 cef/effekseer/oidn/cinolib/libgbm 端口，未列入；`open-image-denoise` 等需手工提供）。
+- 为让 vcpkg 前缀下的库真正被检测到：`CMakeLists.txt` 从 `CMAKE_PREFIX_PATH` 汇总 `VERSE_PREFIX_INCLUDE_DIRS/LIB_DIRS`；`cmake/VerseMacros.cmake` 的 `FIND_DEPENDENCE_EX` 优先在包前缀中查找头文件与库（含静态 `.a`），并修复 `INC_PATH_POSTFIX` 作为宏参数时 `LIST(LENGTH INC_PATH_POSTFIX ...)` 恒为 0、导致多后缀（如 `SDL2;SDL`）循环分支不生效的问题；各插件 `FIND_DEPENDENCE` 补全 Linux 静态库 `lib*.a` 名称，`osgdb_vdb`/`osgdb_mongodb`/`osgearth_viewer` 同步支持前缀路径。
+- 验证：vcpkg.json 可解析且端口/feature 全部存在；普通配置（`OSG_ROOT=build/sdk`）与模拟 vcpkg 前缀配置（仅 `CMAKE_PREFIX_PATH`、无 `OSG_ROOT`）均 configure 成功，且 `DRACO/BULLET/SDL2` 的头与库路径落在前缀中。未执行完整 vcpkg 依赖编译（本机无 vcpkg 环境）。
+
 ## Contributing
 
 When contributing:

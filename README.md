@@ -1,7 +1,6 @@
 ![osgVerse](assets/misc/logo.jpg)
 # osgVerse
 [![GitHub Actions CI](https://github.com/xarray/osgverse/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/xarray/osgverse/actions/workflows/ci.yml)
-[![Gitee Go CI](https://img.shields.io/badge/Gitee%20Go-CI-blue?logo=gitee)](https://gitee.com/xarray/osgverse/gitee_go/pipelines)
 
 #### Introduction
 osgVerse, a complete 3D engine solution based on OpenSceneGraph.

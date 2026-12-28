@@ -184,8 +184,9 @@ MACRO(FIND_DEPENDENCE_EX DEP_NAME INCLUDE_NAMES LIB_NAMES INC_PATH_POSTFIX BE_QU
             ENDIF()
         ENDIF()
 
+        SET(VERSE_DEP_INC_POSTFIX_LIST "${INC_PATH_POSTFIX}")
         IF(NOT "${INC_PATH_POSTFIX}" STREQUAL "")
-            LIST(LENGTH INC_PATH_POSTFIX INC_LIST_LENGTH)
+            LIST(LENGTH VERSE_DEP_INC_POSTFIX_LIST INC_LIST_LENGTH)
             IF(INC_LIST_LENGTH EQUAL 0)
                 FIND_PATH(${DEP_NAME}_INCLUDE_DIR ${INCLUDE_NAMES}
                     PATHS ${THIRDPARTY_ROOT}/include/${INC_PATH_POSTFIX}
@@ -195,8 +196,13 @@ MACRO(FIND_DEPENDENCE_EX DEP_NAME INCLUDE_NAMES LIB_NAMES INC_PATH_POSTFIX BE_QU
                 )
             ELSE(INC_LIST_LENGTH EQUAL 0)
                 SET(${DEP_NAME}_INCLUDE_DIR "")
-                FOREACH(INC_ITEM IN LISTS INC_PATH_POSTFIX)
+                FOREACH(INC_ITEM IN LISTS VERSE_DEP_INC_POSTFIX_LIST)
+                    SET(VERSE_PREFIX_SUFFIXED_INC_DIRS "")
+                    FOREACH(VERSE_PREFIX_ITEM IN LISTS VERSE_PREFIX_INCLUDE_DIRS)
+                        LIST(APPEND VERSE_PREFIX_SUFFIXED_INC_DIRS "${VERSE_PREFIX_ITEM}/${INC_ITEM}")
+                    ENDFOREACH()
                     FIND_PATH(TEMP_RESULT ${INCLUDE_NAMES}
+                        HINTS ${VERSE_PREFIX_SUFFIXED_INC_DIRS}
                         PATHS ${THIRDPARTY_ROOT}/include/${INC_ITEM}
                         ${USR_SEARCH_PATH}/include/${INC_ITEM}
                         ${USR_SEARCH_PATH}/local/include/${INC_ITEM}
@@ -213,6 +219,7 @@ MACRO(FIND_DEPENDENCE_EX DEP_NAME INCLUDE_NAMES LIB_NAMES INC_PATH_POSTFIX BE_QU
             ENDIF(INC_LIST_LENGTH EQUAL 0)
         ELSE()
             FIND_PATH(${DEP_NAME}_INCLUDE_DIR ${INCLUDE_NAMES}
+                HINTS ${VERSE_PREFIX_INCLUDE_DIRS}
                 PATHS ${THIRDPARTY_ROOT}/include
                 ${USR_SEARCH_PATH}/include ${USR_SEARCH_PATH}/local/include
                 NO_CMAKE_FIND_ROOT_PATH ${VERSE_DEP_DEFAULT_PATH_OPT}
@@ -220,11 +227,17 @@ MACRO(FIND_DEPENDENCE_EX DEP_NAME INCLUDE_NAMES LIB_NAMES INC_PATH_POSTFIX BE_QU
         ENDIF()
 
         IF(NOT "${LIB_NAMES}" STREQUAL "")
+            # Search package prefix (e.g. vcpkg) first, so that its installed libraries
+            # (including static *.a archives) take precedence over system ones.
             FIND_PATH(${DEP_NAME}_LIB_DIR ${LIB_NAMES}
-                PATHS ${THIRDPARTY_ROOT}/lib ${USR_SEARCH_PATH}/lib
-                ${USR_SEARCH_PATH}/${FIND_LIB_POSTFIX} ${USR_SEARCH_PATH}/lib/${FIND_SUBLIB_POSTFIX}
-                ${USR_SEARCH_PATH}/local/lib ${USR_SEARCH_PATH}/local/${FIND_LIB_POSTFIX}
-                NO_CMAKE_FIND_ROOT_PATH ${VERSE_DEP_DEFAULT_PATH_OPT})
+                PATHS ${VERSE_PREFIX_LIB_DIRS} NO_DEFAULT_PATH)
+            IF(NOT ${DEP_NAME}_LIB_DIR)
+                FIND_PATH(${DEP_NAME}_LIB_DIR ${LIB_NAMES}
+                    PATHS ${THIRDPARTY_ROOT}/lib ${USR_SEARCH_PATH}/lib
+                    ${USR_SEARCH_PATH}/${FIND_LIB_POSTFIX} ${USR_SEARCH_PATH}/lib/${FIND_SUBLIB_POSTFIX}
+                    ${USR_SEARCH_PATH}/local/lib ${USR_SEARCH_PATH}/local/${FIND_LIB_POSTFIX}
+                    NO_CMAKE_FIND_ROOT_PATH ${VERSE_DEP_DEFAULT_PATH_OPT})
+            ENDIF()
 
             IF(${DEP_NAME}_INCLUDE_DIR AND ${DEP_NAME}_LIB_DIR)
                 # Don't add *_INCLUDE_DIR here, to avoid too many confusingly global include paths

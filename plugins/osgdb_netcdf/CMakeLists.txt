@@ -4,7 +4,7 @@ SET(LIBRARY_FILES
 )
 
 #########################################
-FIND_DEPENDENCE(LIBNETCDF "netcdf.h" "libnetcdf.so;netcdf.lib" "")
+FIND_DEPENDENCE(LIBNETCDF "netcdf.h" "libnetcdf.so;libnetcdf.a;netcdf.lib" "")
 IF(LIBNETCDF_FOUND)
 
     SET_PROPERTY(GLOBAL APPEND PROPERTY VERSE_PLUGIN_LIBRARIES "${LIB_NAME}")

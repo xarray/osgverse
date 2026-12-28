@@ -5,7 +5,7 @@ SET(EXECUTABLE_FILES
 
 #########################################
 FIND_PATH(OSGEARTH_INCLUDE_DIR osgEarth/MapNode
-    PATHS ${THIRDPARTY_ROOT}/include
+    PATHS ${THIRDPARTY_ROOT}/include ${VERSE_PREFIX_INCLUDE_DIRS}
     $ENV{OSG_ROOT}/include
     $ENV{OSG_DIR}/include
     /usr/include
@@ -13,15 +13,15 @@ FIND_PATH(OSGEARTH_INCLUDE_DIR osgEarth/MapNode
 )
 
 FIND_PATH(OSGEARTH_BUILD_INCLUDE_DIR osgEarth/BuildConfig osgEarth/Config
-    PATHS ${THIRDPARTY_ROOT}/include
+    PATHS ${THIRDPARTY_ROOT}/include ${VERSE_PREFIX_INCLUDE_DIRS}
     $ENV{OSG_ROOT}/include
     $ENV{OSG_DIR}/include
     /usr/include
     /usr/local/include
 )
 
-FIND_PATH(OSGEARTH_LIB_DIR libosgEarth.so osgEarth.lib
-    PATHS ${THIRDPARTY_ROOT}/lib
+FIND_PATH(OSGEARTH_LIB_DIR libosgEarth.so libosgEarth.a osgEarth.lib
+    PATHS ${THIRDPARTY_ROOT}/lib ${VERSE_PREFIX_LIB_DIRS}
     $ENV{OSG_ROOT}/${FIND_LIB_POSTFIX}
     $ENV{OSG_DIR}/${FIND_LIB_POSTFIX}
     /usr/lib /usr/${FIND_LIB_POSTFIX} /usr/lib/${FIND_SUBLIB_POSTFIX}

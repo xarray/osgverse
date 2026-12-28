@@ -1,16 +1,157 @@
 {
     "name": "osgverse",
-    "version-string": "0.9.0",
+    "version": "0.9.5",
+    "description": "A complete 3D engine solution based on OpenSceneGraph (OSG).",
+    "homepage": "https://gitee.com/xarray/osgverse",
     "builtin-baseline": "4b77da7fed37817f124936239197833469f1b9a8",
     "dependencies": [
         "osg",
-        "bullet3",
-        "draco",
-        "libwebp",
-        "sdl2",
-        {
-            "name": "zlmediakit",
-            "features": ["mp4", "openssl", "webrtc", "sctp"]
+        "zlib"
+    ],
+    "features": {
+        "bzip2": {
+            "description": "BZip2 decompression for ROS bag archives (osgdb_ros)",
+            "dependencies": [
+                "bzip2"
+            ]
+        },
+        "bullet": {
+            "description": "Bullet physics reader/writer plugin (osgdb_bullet)",
+            "dependencies": [
+                "bullet3"
+            ]
+        },
+        "draco": {
+            "description": "Draco mesh compression support (osgVerseReaderWriter, osgdb_gltf)",
+            "dependencies": [
+                "draco"
+            ]
+        },
+        "ffmpeg": {
+            "description": "FFmpeg video/audio demuxing plugin (osgdb_ffmpeg, osgdb_onvif)",
+            "dependencies": [
+                "ffmpeg"
+            ]
+        },
+        "ggml": {
+            "description": "GGML based AI engines in osgVerseAI",
+            "dependencies": [
+                "ggml"
+            ]
+        },
+        "libva": {
+            "description": "VA-API hardware video decoding plugin (osgdb_vacodec)",
+            "supports": "linux",
+            "dependencies": [
+                "libva"
+            ]
+        },
+        "mimalloc": {
+            "description": "mi-malloc allocator support (VERSE_USE_MIMALLOC)",
+            "dependencies": [
+                "mimalloc"
+            ]
+        },
+        "mongodb": {
+            "description": "MongoDB GridFS reader/writer plugin (osgdb_mongodb)",
+            "dependencies": [
+                {
+                    "name": "mongo-c-driver",
+                    "features": [
+                        "openssl"
+                    ]
+                }
+            ]
+        },
+        "netcdf": {
+            "description": "NetCDF data reader/writer plugin (osgdb_netcdf)",
+            "dependencies": [
+                "netcdf-c"
+            ]
+        },
+        "odbc": {
+            "description": "ODBC database reader/writer plugin (osgdb_odbc)",
+            "supports": "linux | osx",
+            "dependencies": [
+                "unixodbc"
+            ]
+        },
+        "onnxruntime": {
+            "description": "ONNX Runtime inference support in osgVerseAI",
+            "dependencies": [
+                "onnxruntime"
+            ]
+        },
+        "opencascade": {
+            "description": "OpenCASCADE STEP/IGES backend for the BIM plugin (BIM_WITH_OCCT)",
+            "dependencies": [
+                "opencascade"
+            ]
+        },
+        "openvdb": {
+            "description": "OpenVDB volume reader/writer plugin (osgdb_vdb)",
+            "dependencies": [
+                "openvdb"
+            ]
+        },
+        "osgearth": {
+            "description": "osgEarth viewer application (osgVerse_Viewer_OE)",
+            "supports": "!(arm | x86 | wasm32 | android)",
+            "dependencies": [
+                "osgearth"
+            ]
+        },
+        "python": {
+            "description": "Python scripting support (osgVerseScript)",
+            "supports": "!uwp & !mingw",
+            "dependencies": [
+                "python3"
+            ]
+        },
+        "qt": {
+            "description": "Qt6 viewer applications (qt_viewer, qml_viewer)",
+            "dependencies": [
+                "qtbase",
+                "qtdeclarative"
+            ]
+        },
+        "sdl2": {
+            "description": "SDL2 windowing backend (GraphicsWindowSDL)",
+            "dependencies": [
+                "sdl2"
+            ]
+        },
+        "sdl3": {
+            "description": "SDL3 windowing backend (GraphicsWindowSDL, preferred over SDL2)",
+            "dependencies": [
+                "sdl3"
+            ]
+        },
+        "vulkan": {
+            "description": "Vulkan interop and VkSplat 3DGS trainer support",
+            "dependencies": [
+                "vulkan"
+            ]
+        },
+        "webp": {
+            "description": "WebP image reader/writer plugin (osgdb_webp)",
+            "dependencies": [
+                "libwebp"
+            ]
+        },
+        "zlmediakit": {
+            "description": "ZLMediaKit streaming media plugin (osgdb_mediastream)",
+            "dependencies": [
+                {
+                    "name": "zlmediakit",
+                    "features": [
+                        "mp4",
+                        "openssl",
+                        "webrtc",
+                        "sctp"
+                    ]
+                }
+            ]
         }
-    ]
+    }
 }
