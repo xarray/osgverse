@@ -51,15 +51,18 @@ static ShadowCascadeSet g_shadow;
 // mode 2 deck / 3 helm) the legacy-bias gate is disabled (strength 0) -- the boat views sit over
 // open water and their reference-matched result uses the original reference bias
 // (boatHelm 28.36/0.5329, boatFish 58.52/0.3703 with the gate; 28.71 / 58.86 without this).
-// Env TW_SBIASLOW="strength,z0,z1" still overrides the base (A/B).
+// Wave 20 (forest10): the gate is now an elevation BAND -- legacy bias only for sunDir.z
+// 0.40..0.50 (swashAbove/beach/under/boat at 0.455); tLowSun (0.137) and sunset/sunsetWest take
+// the reference bias (tLowSun 24.37/0.5706 -> 23.43/0.5729, see shaderlib.inc twShadowLowBias).
+// Env TW_SBIASLOW="strength,upper0,upper1" still overrides the base (A/B).
 static osg::ref_ptr<osg::Uniform> g_shadowLowBias;
-static osg::Vec3 g_shadowLowBiasBase(1.0f, 0.48f, 0.56f);
+static osg::Vec3 g_shadowLowBiasBase(1.0f, 0.50f, 0.56f);
 
 static osg::Uniform* shadowLowBiasUniform()
 {
     if (!g_shadowLowBias.valid())
     {
-        g_shadowLowBiasBase = osg::Vec3(1.0f, 0.48f, 0.56f);
+        g_shadowLowBiasBase = osg::Vec3(1.0f, 0.50f, 0.56f);
         if (const char* e = std::getenv("TW_SBIASLOW"))
             std::sscanf(e, "%f,%f,%f", &g_shadowLowBiasBase.x(), &g_shadowLowBiasBase.y(),
                         &g_shadowLowBiasBase.z());

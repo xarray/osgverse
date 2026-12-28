@@ -52,7 +52,26 @@ static bool g_ready = false;
 // at night (twNight), leaving the Wave 14 tint there.
 static osg::Vec3 g_crownTint(0.946f, 0.78f, 1.15f);
 static float g_nearGain = 2.2f, g_farGain = 2.2f;
-static float g_lowSunGain = 0.0f, g_lowSunZ0 = 0.12f, g_lowSunZ1 = 0.42f;
+// Wave 20 (forest10): low-sun crown direct gain is now NEGATIVE (-0.45). Wave 19's tLowSun
+// left-hill crop was too dark in the shade but the lit crown tops were +17..+29 too bright (the
+// reference's low-sun far crowns have less direct separation). At tLowSun the canopy's direct
+// sun term (ndl plus the backlit transmission, both * sunLow) is what made the lit tops too hot;
+// scaling it down while the ambient/ground-bounce fill stays leaves the shadowed crowns alone.
+// Same-exe 2560x1267 sweep on the Wave 20 baseline (band-gate build DD443505, TW_CLOW=x,0.12,0.42
+// + TW_CWGAM, both applied to canopy.frag/canopy_imp.frag; lowK is night-gated in the shaders so
+// the moon keeps sunLow=1):
+//   x=0        tLowSun 23.43/0.5729  crop(0,300,700,560) 26.70
+//   x=-0.25    tLowSun 23.25/0.5766  crop 26.67
+//   x=-0.45    tLowSun 23.26/0.5748  crop 26.31   (+ gamma 0.08; the shipped pair)
+//   x=-0.50    tLowSun 23.14/0.5799  crop 26.81   (full SSIM best, crop worse)
+//   x=-0.60    tLowSun 23.12/0.5811  crop 26.93
+//   x=-0.45,gamma 0.08 -> sunset 11.97/0.8374 (bit-identical), sunsetWest 27.46/0.7434
+//                          (27.48 before), swashAbove 27.08/0.5578 (unchanged, lowK=0 at 0.455),
+//                          night-beach 31.79/0.6698 (unchanged, night-gated).
+// gamma 0.08 lifts the crop darks a little (26.68 -> 26.31) while the negative gain keeps the
+// highlights from blooming; larger gammas (0.15/0.25) lifted the crop but dropped full SSIM
+// by 0.014/0.030, so 0.08 is the compromise.
+static float g_lowSunGain = -0.45f, g_lowSunZ0 = 0.12f, g_lowSunZ1 = 0.42f;
 static float g_canopyNoHill = 0.0f;
 static float g_impAoFloor = 0.26f, g_impAmbFloor = 0.45f;
 static float g_impSkyK = 0.55f, g_impBounceK = 1.0f;
@@ -64,7 +83,7 @@ static float g_shadowDisable = 0.0f;   // TW_CSHD: 0..1, canopies ignore the cas
 // 0.4415 -> 0.4443 at the same RMSE 25.74, palms 30.36 -> 30.49 (still < 30.75). 0 disables.
 static float g_hiSunShade = 0.55f, g_hiSunZ0 = 0.62f, g_hiSunZ1 = 0.68f, g_hiSunNoise = 0.8f;
 static float g_warmAmb = 0.0f, g_warmZ0 = 0.09f, g_warmZ1 = 0.13f, g_warmAdd = 0.0f;
-static float g_warmGamma = 0.0f;
+static float g_warmGamma = 0.08f;
 
 static bool loadVariants(const std::string& path)
 {
