@@ -1,3 +1,4 @@
+# Gitee Go workflow. The GitHub Actions equivalent is .github/workflows/ci.yml.
 version: '1.0'
 name: osgverse-ci
 displayName: osgVerse CI

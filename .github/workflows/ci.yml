@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Linux GCC build + CTest smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            build-essential cmake pkg-config python3-pip \
+            libgl1-mesa-dev libglu1-mesa-dev \
+            libx11-dev libxext-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxi-dev libxmu-dev libxft-dev \
+            libfontconfig1-dev
+
+      - name: Initialize osgVerse submodules
+        run: |
+          for attempt in 1 2 3; do
+            git submodule sync --recursive
+            git submodule update --init --recursive && exit 0
+            echo "Submodule update failed (attempt $attempt), retrying..."
+            sleep 5
+          done
+          exit 1
+
+      - name: Prepare OpenSceneGraph source
+        run: |
+          if [ ! -d ../OpenSceneGraph ]; then
+            git clone --depth 1 --branch OpenSceneGraph-3.6.5 \
+              https://github.com/openscenegraph/OpenSceneGraph.git ../OpenSceneGraph
+          fi
+
+      - name: Build OpenSceneGraph and osgVerse (DEFAULT)
+        run: |
+          ./Setup.sh DEFAULT 2>&1 | tee setup.log
+
+      - name: Run CTest smoke tests
+        run: |
+          cd build/verse_def
+          ctest -C Release -L smoke --output-on-failure \
+            --output-junit "$GITHUB_WORKSPACE/ctest-results.xml" 2>&1 | tee "$GITHUB_WORKSPACE/ctest.log"
+
+      - name: Write job summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          summary = os.environ['GITHUB_STEP_SUMMARY']
+          status = os.environ.get('JOB_STATUS', 'unknown')
+          lines = [
+              '## osgVerse CI (Linux GCC)',
+              '',
+              f'- Workflow job status: **{status}**',
+              '- Build mode: `./Setup.sh DEFAULT`',
+              '- Smoke tests: `ctest -C Release -L smoke`',
+          ]
+          xml_path = os.path.join(os.environ['GITHUB_WORKSPACE'], 'ctest-results.xml')
+          if os.path.exists(xml_path):
+              root = ET.parse(xml_path).getroot()
+              try:
+                  total = int(root.attrib.get('tests', 0))
+                  failures = int(root.attrib.get('failures', 0))
+                  skipped = int(root.attrib.get('skipped', 0))
+                  passed = max(total - failures - skipped, 0)
+                  lines.append(f'- Result: **{passed} passed, {failures} failed, {skipped} skipped** (total {total})')
+              except ValueError:
+                  lines.append('- Result: parsed JUnit report (see artifact)')
+              lines += ['', '| Test | Status | Time (s) |', '|---|---|---|']
+              for case in root.findall('testcase'):
+                  name = case.attrib.get('name', '?')
+                  failed = case.find('failure') is not None or case.find('error') is not None
+                  was_skipped = case.find('skipped') is not None
+                  state = 'failed' if failed else ('skipped' if was_skipped else 'passed')
+                  lines.append(f"| `{name}` | {state} | {case.attrib.get('time', '?')} |")
+                  if failed:
+                      print(f'::error title=CTest failed::{name}')
+          else:
+              lines.append('- Test results: not produced (build failed before CTest)')
+          with open(summary, 'a', encoding='utf-8') as f:
+              f.write('\n'.join(lines) + '\n')
+          PY
+
+      - name: Upload test results and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-gcc-smoke-results
+          path: |
+            ctest-results.xml
+            ctest.log
+            setup.log
+            build/verse_def/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
